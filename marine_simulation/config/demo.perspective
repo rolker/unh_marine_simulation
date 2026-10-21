@@ -116,11 +116,34 @@
             }
           },
           "keys": {}
+        },
+        "plugin__rqt_sim_tide__rqt_sim_tide__SimTidePlugin__1": {
+          "groups": {
+            "dock_widget__": {
+              "groups": {},
+              "keys": {
+                "dock_widget_title": {
+                  "repr": "'Tide and reset'",
+                  "type": "repr"
+                }
+              }
+            },
+            "plugin": {
+              "groups": {},
+              "keys": {
+                "config_yaml": {
+                  "repr": "''",
+                  "type": "repr"
+                }
+              }
+            }
+          },
+          "keys": {}
         }
       },
       "keys": {
         "running-plugins": {
-          "repr": "{'rqt_coverage/rqt_coverage/CoveragePlugin': [1], 'rqt_ping_profile/rqt_ping_profile/PingProfilePlugin': [1, 2, 3, 4]}",
+          "repr": "{'rqt_coverage/rqt_coverage/CoveragePlugin': [1], 'rqt_ping_profile/rqt_ping_profile/PingProfilePlugin': [1, 2, 3, 4], 'rqt_sim_tide/rqt_sim_tide/SimTidePlugin': [1]}",
           "type": "repr"
         }
       }

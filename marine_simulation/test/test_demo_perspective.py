@@ -99,10 +99,19 @@ def test_the_coverage_plugin_is_there_on_the_scorers_topic():
     assert config['topic'] == 'coverage_assessment'
 
 
+def test_the_tide_panel_is_there_on_the_plugins_own_defaults():
+    groups = _instances(json.loads(SHIPPED.read_text()))
+    (tide,) = [g for n, g in groups.items() if n.startswith('plugin__rqt_sim_tide__')]
+    assert _value(tide['groups']['dock_widget__']['keys']['dock_widget_title']) == \
+        dp.SIM_TIDE_TITLE
+    assert _value(tide['groups']['plugin']['keys']['config_yaml']) == ''
+
+
 def test_running_plugins_list_every_instance_exactly_once():
     data = json.loads(SHIPPED.read_text())
     running = _value(data['groups']['pluginmanager']['keys']['running-plugins'])
     assert running[dp.COVERAGE_PLUGIN_ID] == [1]
+    assert running[dp.SIM_TIDE_PLUGIN_ID] == [1]
     assert running[dp.PING_PROFILE_PLUGIN_ID] == list(range(1, len(boat_names()) + 1))
     expected = {dp.instance_name(plugin, serial)
                 for plugin, serials in running.items() for serial in serials}
@@ -122,7 +131,7 @@ def test_the_plugin_ids_are_the_ones_the_plugin_packages_declare():
             break
     else:
         pytest.skip('rqt_operator_tools is not in this workspace')
-    for plugin_id in (dp.COVERAGE_PLUGIN_ID, dp.PING_PROFILE_PLUGIN_ID):
+    for plugin_id in (dp.COVERAGE_PLUGIN_ID, dp.PING_PROFILE_PLUGIN_ID, dp.SIM_TIDE_PLUGIN_ID):
         package, _, klass = plugin_id.partition('/')
         text = (candidate / package / 'plugin.xml').read_text()
         assert 'class name="%s"' % klass in text
