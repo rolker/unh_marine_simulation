@@ -200,7 +200,14 @@ generated at launch:
   the operator changes in CAMP's colormap menu is not kept, only the window and view are). CAMP
   reads these keys in `GridMap::readSettings`: `colormap`, `range_mode` (`manual`; without it
   CAMP stretches the palette over each message's own extents, so the colours would shift as
-  the survey grows), `range_min`, `range_max`, `visible`. The numbers are negative because the
+  the survey grows), `range_min`, `range_max`, `visible`, and the bathymetry render mode's keys
+  (`render_mode=bathymetry`: CAMP draws one composite of the grid's `elevation` and
+  `uncertainty` layers, the colour with a hill shade under it, and the CUBE uncertainty shown as
+  quality against the demo's survey standard, the same `a = 0.5 m, b = 0.013` IHO S-44 test the
+  scorer applies, with `water_surface=-29.4` giving the depth: to standard is the full colour,
+  up to twice the allowance it greys out, up to four times it fades to a quarter opacity, so a
+  first ping is faint and grey and repeat passes firm up and colour in; see CAMP's
+  `docs/bathymetry_render_design.md`). The numbers are negative because the
   grid's `elevation` layer is the seabed's height in the `demo_survey` frame, which like every
   `<boat>/map` is anchored at WGS84 ellipsoid altitude 0 (`mru_transform`'s `MapFrame`), so it
   is the ellipsoid height in metres, positive up, not a depth: over 17 m of water at Portsmouth

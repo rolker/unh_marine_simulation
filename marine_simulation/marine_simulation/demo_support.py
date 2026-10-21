@@ -200,10 +200,24 @@ def grid_layer_key(topic: str) -> str:
 # The template section holding what the fused grid's layer is seeded with; it is not a CAMP
 # section (it is removed from the profile and written into that layer's ``MapItem`` group).
 GRID_LAYER_SECTION = 'BathymetryGridLayer'
-# The keys CAMP's ``GridMap::readSettings`` (and ``SonarLiveCacheLayer::readSettings``) share
-# that the demo seeds: the palette, and the colormap range (``manual`` needs both bounds, else
-# CAMP falls back to its data-driven auto range).
-COLOUR_LAYER_KEYS = ('colormap', 'range_mode', 'range_min', 'range_max')
+# The keys CAMP's ``GridMap::readSettings`` reads that the demo seeds: the palette and the
+# colormap range (``manual`` needs both bounds, else CAMP falls back to its data-driven auto
+# range), and the bathymetry render mode's keys (``bathymetry_render.h``: the composite of
+# the elevation and uncertainty layers, quality against the survey standard, hill shade).
+COLOUR_LAYER_KEYS = ('colormap', 'range_mode', 'range_min', 'range_max',
+                     'render_mode', 'colour_layer', 'quality_layer', 'water_surface',
+                     'quality_ramp_kind', 'quality_a', 'quality_b', 'quality_multiple',
+                     'quality_lo', 'quality_hi', 'grey_end', 'alpha_floor', 'hillshade',
+                     'hillshade_azimuth', 'hillshade_altitude', 'hillshade_exaggeration',
+                     'shade_min')
+# Numeric render-mode keys and the range each must lie in (CAMP clamps or falls back on its
+# side; a value outside is a mistake in the template, refused here where it is read).
+_RENDER_NUMBERS = {'water_surface': (None, None), 'quality_a': (0.0, None),
+                   'quality_b': (0.0, None), 'quality_multiple': (1.0, None),
+                   'quality_lo': (0.0, None), 'quality_hi': (0.0, None),
+                   'grey_end': (1.0, None), 'alpha_floor': (0.0, 1.0),
+                   'hillshade_azimuth': (None, None), 'hillshade_altitude': (1.0, 90.0),
+                   'hillshade_exaggeration': (0.0, None), 'shade_min': (0.0, 1.0)}
 # GridMap topics CAMP would also make a layer of, hidden so one grid shows (demo_cube).
 HIDDEN_GRID_TOPICS = (demo_cube.TILES_TOPIC, demo_cube.COVERAGE_GRID_TOPIC)
 
@@ -237,6 +251,7 @@ def colour_layer_defaults(lines: Sequence[str], section: str = GRID_LAYER_SECTIO
         if not (math.isfinite(low) and math.isfinite(high) and low < high):
             raise ValueError('[%s]: range_min %r must be below range_max %r, both finite'
                              % (section, low, high))
+    _check_render_mode(values, section)
     if 'colormap' in values and not values['colormap']:
         raise ValueError('[%s]: colormap is empty' % section)
     return ['%s=%s' % (key, values[key]) for key in COLOUR_LAYER_KEYS if key in values]
@@ -299,6 +314,49 @@ def has_saved_view(saved: Optional[Dict[str, List[str]]]) -> bool:
     """Return True when ``saved`` (from ``carry_over``) holds a whole map view."""
     window = (saved or {}).get('MainWindow', [])
     return _usable_view([line for line in window if _key_of(line) in SAVED_VIEW_KEYS])
+
+
+def _check_render_mode(values: Dict[str, str], section: str) -> None:
+    """Refuse a render-mode key CAMP would clamp, ignore or fall back from."""
+    mode = values.get('render_mode', 'plain')
+    if mode not in ('plain', 'bathymetry'):
+        raise ValueError("[%s]: render_mode must be 'plain' or 'bathymetry', got %r"
+                         % (section, mode))
+    kind = values.get('quality_ramp_kind', 'standard')
+    if kind not in ('standard', 'manual'):
+        raise ValueError("[%s]: quality_ramp_kind must be 'standard' or 'manual', got %r"
+                         % (section, kind))
+    numbers: Dict[str, float] = {}
+    for key, (low, high) in _RENDER_NUMBERS.items():
+        if key not in values:
+            continue
+        try:
+            number = float(values[key])
+        except ValueError:
+            raise ValueError('[%s]: %s must be a number, got %r' % (section, key, values[key]))
+        if not math.isfinite(number) or (low is not None and number < low) or \
+                (high is not None and number > high):
+            raise ValueError('[%s]: %s = %r is outside what CAMP accepts'
+                             % (section, key, values[key]))
+        numbers[key] = number
+    if kind == 'manual':
+        if 'quality_lo' not in numbers or 'quality_hi' not in numbers:
+            raise ValueError('[%s]: a manual quality ramp needs quality_lo and quality_hi'
+                             % section)
+        if not numbers['quality_hi'] > numbers['quality_lo']:
+            raise ValueError('[%s]: quality_hi must be above quality_lo' % section)
+    elif numbers.get('quality_a', 0.5) == 0.0 and numbers.get('quality_b', 0.013) == 0.0:
+        raise ValueError('[%s]: a standard with a = b = 0 allows no uncertainty at all'
+                         % section)
+    if values.get('hillshade', 'true') not in ('true', 'false'):
+        raise ValueError("[%s]: hillshade must be 'true' or 'false', got %r"
+                         % (section, values['hillshade']))
+    for key in ('colour_layer', 'quality_layer'):
+        if key in values and not values[key]:
+            raise ValueError('[%s]: %s is empty' % (section, key))
+    if mode == 'bathymetry' and values.get('range_mode', 'auto') != 'manual':
+        raise ValueError('[%s]: the bathymetry render mode needs a manual range, or the '
+                         'colours shift as the survey grows' % section)
 
 
 def build_profile(template: str, boats: Sequence, view_lat: Optional[float] = None,

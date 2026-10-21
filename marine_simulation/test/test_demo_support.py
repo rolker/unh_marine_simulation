@@ -210,6 +210,16 @@ def test_the_grid_layer_is_seeded_with_the_fixed_range_and_the_colormap():
     # deep end is range_min, and the sea surface (about -29.4 m at Portsmouth) is the top
     assert high - low == pytest.approx(30.0)
     assert -31.0 < high < -28.0
+    # the bathymetry render mode: quality against the scorer's own standard, the water
+    # surface at the top of the range, hill shade on
+    assert values['render_mode'] == 'bathymetry'
+    assert float(values['water_surface']) == pytest.approx(high)
+    assert values['quality_ramp_kind'] == 'standard'
+    # the demo's survey standard, IHO S-44 Order 1a as publish_survey_area.py ships it
+    assert (float(values['quality_a']), float(values['quality_b'])) == (0.5, 0.013)
+    assert float(values['quality_multiple']) > float(values['grey_end']) > 1.0
+    assert 0.0 < float(values['alpha_floor']) < 1.0
+    assert values['hillshade'] == 'true'
 
 
 def test_the_seeded_colormap_is_one_marine_colormap_registers():
@@ -239,6 +249,9 @@ def test_the_grid_layer_seed_is_read_back_by_qt_as_camp_reads_it(tmp_path):
     assert settings.value('range_mode') == 'manual' and settings.value('colormap') == 'viridis'
     assert settings.contains('range_min') and settings.contains('range_max')
     assert settings.value('visible', type=bool) is True
+    assert settings.value('render_mode') == 'bathymetry'
+    assert settings.value('hillshade', type=bool) is True
+    assert settings.value('quality_b', type=float) == pytest.approx(0.013)
     # CAMP calls QVariant::toFloat(&ok) on these; a plain number string converts
     low = settings.value('range_min', type=float)
     high = settings.value('range_max', type=float)
@@ -260,6 +273,18 @@ def test_the_grid_layer_seed_is_read_back_by_qt_as_camp_reads_it(tmp_path):
     (['range_mode=manual', 'range_min=3', 'range_max=2'], 'below range_max'),
     (['range_mode=manual', 'range_min=nan', 'range_max=2'], 'below range_max'),
     (['colormap='], 'colormap is empty'),
+    (['render_mode=fancy'], 'render_mode'),
+    (['render_mode=bathymetry'], 'manual range'),
+    (['quality_ramp_kind=steep'], 'quality_ramp_kind'),
+    (['quality_a=x'], 'must be a number'),
+    (['quality_multiple=0.5'], 'outside what CAMP accepts'),
+    (['alpha_floor=2'], 'outside what CAMP accepts'),
+    (['grey_end=nan'], 'outside what CAMP accepts'),
+    (['quality_ramp_kind=manual', 'quality_lo=1'], 'quality_lo and quality_hi'),
+    (['quality_ramp_kind=manual', 'quality_lo=2', 'quality_hi=1'], 'above quality_lo'),
+    (['quality_a=0', 'quality_b=0'], 'a = b = 0'),
+    (['hillshade=yes'], 'hillshade'),
+    (['colour_layer='], 'colour_layer is empty'),
 ])
 def test_a_bad_grid_layer_seed_is_refused(lines, message):
     with pytest.raises(ValueError, match=message):
