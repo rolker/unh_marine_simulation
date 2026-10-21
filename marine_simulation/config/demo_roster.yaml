@@ -11,34 +11,40 @@
 # documentation only (it names the colour of the GameSir G7 SE that drives the
 # boat); `color` is the platform colour CAMP draws, chosen to match the pad.
 #
-# Start poses: Portsmouth Harbour, 100 m north of Ben's usual start (the cod rock
-# position in asv_sim/dynamics.py), 40 m apart on an east-west line, all heading
-# 60 degrees like Ben. Depth from the packaged mbes_sim/data/US5NH02M.tiff
+# Start poses: a starting line in Portsmouth Harbour just outside the south-west
+# edge of the survey area, north of the Coast Guard station: the operator's red
+# trackline of 2026-10-21, from 43.073147 N 70.714359 W to 43.072590 N
+# 70.712094 W (194 m, bearing 109 degrees), read off the CAMP screen against the
+# survey polygon's vertices (about 2 m). The boats sit at 1/8, 3/8, 5/8 and 7/8
+# of the line, west to east, 48.6 m apart (the 15 m hulls leave 33 m between
+# them), all heading 19 degrees: square to the line, facing the survey area.
+# Depth from the demo truth grid ~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif
 # (metres, positive down), sampled with mbes_sim.bathy_grid at each start and as
-# the shallowest of a 3 x 3 grid at +-30 m around it:
-#   bluefin   16.6 m here, >= 16.1 m within 30 m
-#   clownfish 17.1 m here, >= 15.4 m within 30 m
-#   urchin    16.9 m here, >= 14.2 m within 30 m
-#   beluga    16.6 m here, >= 15.6 m within 30 m
-# Ben's own start is on a 5.1 m patch of the grid, so it is not used.
+# the shallowest of an 11 x 11 grid at +-25 m around it:
+#   bluefin    8.8 m here, >= 5.5 m within 25 m
+#   clownfish  6.0 m here, >= 5.1 m within 25 m
+#   urchin     7.3 m here, >= 4.8 m within 25 m
+#   beluga     6.6 m here, >= 4.6 m within 25 m
+# (The previous starts, 100 m north of the cod rock on an east-west line heading
+# 60, were bluefin 43.074296 -70.71128, then 40 m steps east.)
 
 boats:
   - name: bluefin
     pad: blue
     color: {red: 0.1, green: 0.35, blue: 1.0}
-    start: {lat: 43.074296, lon: -70.71128, heading: 60.0}
+    start: {lat: 43.073078, lon: -70.714076, heading: 19.0}
 
   - name: clownfish
     pad: orange
     color: {red: 1.0, green: 0.5, blue: 0.0}
-    start: {lat: 43.074296, lon: -70.710788, heading: 60.0}
+    start: {lat: 43.072938, lon: -70.713509, heading: 19.0}
 
   - name: urchin
     pad: purple
     color: {red: 0.6, green: 0.2, blue: 0.8}
-    start: {lat: 43.074296, lon: -70.710296, heading: 60.0}
+    start: {lat: 43.072799, lon: -70.712943, heading: 19.0}
 
   - name: beluga
     pad: white
     color: {red: 1.0, green: 1.0, blue: 1.0}
-    start: {lat: 43.074296, lon: -70.709804, heading: 60.0}
+    start: {lat: 43.072659, lon: -70.712377, heading: 19.0}
