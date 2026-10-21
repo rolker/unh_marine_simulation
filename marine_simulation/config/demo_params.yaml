@@ -5,16 +5,42 @@
 # platform colour, joystick device) is set per boat by the launch from
 # demo_roster.yaml and demo_joysticks.yaml.
 
-# helm_manager: pass the manual (joystick) helm through to asv_helm, and start in
+# helm_manager: pass the manual (joystick) helm through to asv_helm as a Helm message
+# (throttle and rudder straight to the boat: the arcade feel), and the autonomous
+# cmd_vel of nav2 through as a Twist, which asv_helm closes a speed loop on (its PID
+# against the odometry speed) -- output_type dual publishes each input on its own
+# output. With output_type helm the nav2 velocity would be turned into an open-loop
+# throttle (speed / max_speed), and the demo's prop drive is far from linear in
+# throttle, so a 20 m/s request would run the boat at its 100 m/s top speed. max_speed
+# and max_yaw_speed are the clamps on the autonomous twist: the survey speed (20 m/s,
+# see demo_watchdog below) and the boat model's 30 deg/s turn cap (0.52 rad/s). Start in
 # manual so the first stick movement drives the boat. Nothing changes the mode unless
-# something publishes on <boat>/piloting_mode (the self-test and a hand-sent mission do; the
-# pad's mode buttons go to marine/send_command and there is no command_bridge to receive them).
+# something publishes on <boat>/piloting_mode (the watchdog, the self-test and a
+# hand-sent mission do; the pad's mode buttons go to marine/send_command and there is no
+# command_bridge to receive them).
 /**/helm_manager:
   ros__parameters:
-    output_type: helm
+    output_type: dual
     initial_piloting_mode: manual
-    max_yaw_speed: 0.5
-    max_speed: 2.75
+    max_yaw_speed: 0.52
+    max_speed: 20.0
+
+# asv_helm: the Helm input is passed through (manual); the Twist input (autonomous) is a
+# PID on the odometry speed whose output is the throttle, clamped to [-1, 1]. The gains
+# are for the demo's prop drive at 20 m/s: kp 0.1 per m/s of error is full throttle until
+# within 10 m/s of the target, and ki 0.02 holds the steady throttle (about 0.36 at 20 m/s
+# for the demo model, so an integral of about 18 m, inside the windup limit). The rudder is
+# -yaw_rate / max_yaw_speed, so max_yaw_speed matches helm_manager's (and the model's cap);
+# max_speed only scales the open-loop throttle used while no odometry is fresh.
+/**/asv_helm:
+  ros__parameters:
+    max_speed: 20.0
+    max_yaw_speed: 0.52
+    pid:
+      kp: 0.1
+      ki: 0.02
+      kd: 0.0
+      windup_limit: 50.0
 
 # joy_to_helm: stated explicitly rather than relying on the node defaults. These are
 # the xpad (Xbox layout, "XInput mode") axes as reported by joy_linux:
@@ -96,23 +122,28 @@
 # surveys its section of the target area by itself, and the first touch of the pad hands it back.
 # Activity is a button or an axis farther than activity_threshold from the pad's rest, or an axis
 # that moved more than that since the last message (joy_linux repeats an untouched pad at
-# 10 Hz, so message times say nothing). The lines are line_spacing metres apart (about the
-# 120 degree sonar's swath at 16 m, less the overlap, would be 90 m), edge_margin shorter at both
-# ends of a line, driven at survey_speed_knots (below the boat's 2.75 m/s top speed);
-# line_heading_deg NaN means along the long side of the area. A finished section repeats after
+# 10 Hz, so message times say nothing). The lines are line_spacing metres apart (60 m: the
+# 150 degree sonar's swath is about 96 m wide in 13 m of water and 45 m in 6 m, so 60 m
+# overlaps in the channel and leaves gaps on the shallow edges), edge_margin shorter at both
+# ends of a line (40 m: room for the turn-around inside the area, see the README), driven at
+# survey_speed_knots (38.9 kn = 20.0 m/s, the crabbing path follower's hard upper bound on
+# default_speed; the boat model's top speed is 100 m/s); line_heading_deg NaN means along
+# the long side of the area. idle_timeout 5 s is the demo's quick hand-over to the survey for
+# the nav rehearsal (it was 30 s, which is what a real pad-less boat would want). A finished
+# section repeats after
 # repeat_delay seconds (on_complete: hold stays), or failed_repeat_delay seconds when every
 # line of it failed. section_index/section_count, boat and
 # map_frame come from the launch (the boats that run, in roster order).
 /**/demo_watchdog:
   ros__parameters:
-    idle_timeout: 30.0
+    idle_timeout: 5.0
     missing_pad_grace: 10.0
     pad_lost_timeout: 3.0
     activity_threshold: 0.05
-    line_spacing: 80.0
-    edge_margin: 15.0
+    line_spacing: 60.0
+    edge_margin: 40.0
     min_line_length: 30.0
-    survey_speed_knots: 4.0
+    survey_speed_knots: 38.9
     on_complete: repeat
     repeat_delay: 10.0
     failed_repeat_delay: 120.0

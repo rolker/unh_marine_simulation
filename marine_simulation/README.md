@@ -780,7 +780,28 @@ real boats run, from the real launch files:
   `waypoint_follower`, `docking_server`, the costmap nodes `local_costmap/local_costmap` and
   `global_costmap/global_costmap`, and nav2's own `lifecycle_manager_navigation`. That include sits
   outside the boat's namespace group because it pushes the namespace itself. `velocity_smoother`
-  publishes `piloting_mode/autonomous/cmd_vel`, which `helm_manager` passes through in `autonomous`.
+  publishes `piloting_mode/autonomous/cmd_vel`, which `helm_manager` passes through in `autonomous`
+  as a Twist (`output_type: dual` in `config/demo_params.yaml`: the pad's Helm goes straight to the
+  boat, the nav2 Twist goes to `asv_helm`, whose PID on the odometry speed makes the throttle, so
+  the survey speed is closed-loop; with the old `helm` output the Twist became an open-loop
+  `speed / max_speed` throttle, which on the demo's prop drive is nowhere near the asked speed).
+
+  The speed chain is sized for the survey (60 m lines, 20 m/s), derived not measured: the
+  shipped target is about 29.6 km of lines, 7.4 km per boat, about 6 minutes plus turns. Every
+  limit between the follower and the helm is raised from Ben's 2.75 m/s, in two places:
+  `marine_simulation.demo_nav` (the nav2 delta: `FollowPath.default_speed` 20, a 2 s look-ahead,
+  the anticipatory turn slow-down at a 60 m path radius to 30 %, `max_yaw_rate` 0.52 rad/s, the
+  cross-track gain schedule referenced to the 2.75 m/s the gains were tuned at,
+  `xy_goal_tolerance` 10 m, and the velocity smoother at 20 m/s, 3 m/s^2, 0.52 rad/s; the
+  comment above the constants gives each key's old value and reason) and `config/demo_params.yaml`
+  (`helm_manager` and `asv_helm` at 20 m/s and 0.52 rad/s, the `asv_helm` PID gains). 20 m/s, not
+  the 25 first wanted: it is the crabbing path follower's hard upper bound on `default_speed`
+  (a higher mission speed is refused by its parameter set); raising it is a change to
+  `unh_marine_navigation`. The turn-around: at the model's 30 deg/s cap the radius is speed /
+  0.52 rad/s, 38 m at 20 m/s (a 76 m U-turn, wider than the 60 m to the next line) and 11 m at
+  the slowed 6 m/s, which fits; `edge_margin` 40 m is the run-out that keeps the slowed turn
+  inside the area. None of this has run live yet: the nav-on rehearsal is where the follower's
+  line tracking at 20 m/s, the slow-down into the turns and the hand-over are judged.
 
 The boats start in `manual` as before; nothing in the demo sets `autonomous` yet. To drive one by
 hand, the way CAMP does (`mission_manager` reads the plan from `<boat>/marine/mission_manager/command`):
@@ -839,7 +860,9 @@ With `enable_nav`, each boat also runs `demo_watchdog.py` (switch it off with
 nothing without nav). It decides who drives the boat:
 
 - While somebody touches the boat's pad, the boat stays in `manual`.
-- When nobody has for `idle_timeout` (30 s), or no pad has sent anything `missing_pad_grace`
+- When nobody has for `idle_timeout` (5 s: the demo's quick hand-over for the nav rehearsal;
+  the watchdog's own default, what a real pad-less boat would want, is 30 s), or no pad has
+  sent anything `missing_pad_grace`
   (10 s) after the start, or the pad stops sending for `pad_lost_timeout` (3 s), it publishes
   `autonomous` on `<boat>/piloting_mode` and sends the boat's section of the target area to
   `mission_manager`.
@@ -862,14 +885,17 @@ nothing; only the content does. The pad's mode buttons stay inert (there is no `
 The section: the target area (the latched `/survey_area`, the first area by id) is cut across the
 survey lines into as many bands of equal area as there are boats that run, the *i*-th boat in
 roster order getting the *i*-th band. Inside its band a boat runs parallel lines `line_spacing`
-apart (80 m), along the long side of the area unless `line_heading_deg` says otherwise, pulled in
-from the boundary by `edge_margin` (15 m) at both ends (measured square to the edge, so the
-clearance is the margin at an oblique boundary too), alternating direction, and sends them as a CAMP
-`SurveyPattern` (one `TrackLine` per segment; a concave outline gives several segments on one
-line) at `survey_speed_knots` (4): the plan `mission_manager` reads from
-`marine/mission_manager/command`, so a real boat would run the same thing. The shipped target
-(1.77 km2) for four boats is 3 to 6 lines and 5 to 6 km per boat, about three quarters of an
-hour at 4 knots; a finished section repeats after `repeat_delay` (10 s; `on_complete: hold`
+apart (60 m: the 150 degree swath is about 96 m wide in 13 m of water and 45 m in 6 m, so the
+lines overlap in the channel and leave gaps on the shallow edges), along the long side of the
+area unless `line_heading_deg` says otherwise, pulled in from the boundary by `edge_margin`
+(40 m, the run-out for the turn-around at speed, see the nav section; measured square to the
+edge, so the clearance is the margin at an oblique boundary too), alternating direction, and
+sends them as a CAMP `SurveyPattern` (one `TrackLine` per segment; a concave outline gives
+several segments on one line) at `survey_speed_knots` (38.9, that is 20.0 m/s): the plan
+`mission_manager` reads from `marine/mission_manager/command`, so a real boat would run the same
+thing. The shipped target (1.78 km2) at 60 m is about 29.6 km of lines, 7.4 km per boat over
+four boats, about 6 minutes at 20 m/s plus the turns (derived, not measured); a finished section
+repeats after `repeat_delay` (10 s; `on_complete: hold`
 stays). Every send has its own label (`<boat>_<nonce>_s<n>`, the nonce being the start time of
 that watchdog process), so feedback of an earlier send, or of the process before a respawn, is
 never taken for the current one.

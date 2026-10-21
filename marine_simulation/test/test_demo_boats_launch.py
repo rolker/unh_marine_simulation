@@ -1019,7 +1019,10 @@ def test_the_watchdog_parameters_name_the_boat_its_frame_and_its_place(roster):
 def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
     from marine_simulation import watchdog_core
     params = yaml.safe_load(PARAMS.read_text())['/**/demo_watchdog']['ros__parameters']
-    assert params['idle_timeout'] == 30.0 and params['missing_pad_grace'] == 10.0
+    # 5 s is the demo's quick hand-over for the nav rehearsal (the watchdog's own default,
+    # for a real pad-less boat, stays 30 s in watchdog_core.Params)
+    assert params['idle_timeout'] == 5.0 and params['missing_pad_grace'] == 10.0
+    assert watchdog_core.Params().idle_timeout == 30.0
     known = set(watchdog_core.Params.__dataclass_fields__) | {
         'line_spacing', 'edge_margin', 'min_line_length', 'survey_speed_knots',
         'line_heading_deg'}

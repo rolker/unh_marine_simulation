@@ -65,6 +65,27 @@ planner_server:
       plugin: "nav2_smac_planner::SmacPlannerHybrid"
       tolerance: 1.5
       minimum_turning_radius: 5.0
+controller_server:
+  ros__parameters:
+    controller_frequency: 5.0
+    general_goal_checker:
+      stateful: true
+      xy_goal_tolerance: 4.5
+      yaw_goal_tolerance: 5.0
+    FollowPath:
+      plugin: "marine_nav_crabbing_path_follower::CrabbingPathFollower"
+      default_speed: 2.75
+      visualization: true
+      pid:
+        p: -6.0
+        i: -0.5
+velocity_smoother:
+  ros__parameters:
+    smoothing_frequency: 10.0
+    max_velocity: [2.75, 0.0, 0.45]
+    min_velocity: [-0.5, 0.0, -0.45]
+    max_accel: [0.8, 0.0, 0.2]
+    max_decel: [-0.45, 0.0, -0.2]
 """)
 
 
@@ -94,7 +115,65 @@ def test_everything_outside_the_delta_is_the_source():
     expected['global_costmap']['global_costmap']['ros__parameters'].update(
         width=demo_nav.GLOBAL_COSTMAP_SIZE_M, height=demo_nav.GLOBAL_COSTMAP_SIZE_M,
         resolution=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M)
+    controller = expected['controller_server']['ros__parameters']
+    controller['FollowPath'].update(demo_nav.FOLLOW_PATH_DELTA)
+    controller['FollowPath']['pid'].update(demo_nav.FOLLOW_PATH_PID_DELTA)
+    controller['general_goal_checker']['xy_goal_tolerance'] = demo_nav.XY_GOAL_TOLERANCE_M
+    expected['velocity_smoother']['ros__parameters'].update(demo_nav.VELOCITY_SMOOTHER_DELTA)
     assert out == expected
+
+
+# -- the speed chain (60 m lines at 20 m/s) ---------------------------------------------
+
+def test_the_follower_is_set_up_for_the_survey_speed_old_to_new():
+    follow = demo_nav.nav2_params(SOURCE)['controller_server']['ros__parameters']['FollowPath']
+    assert SOURCE['controller_server']['ros__parameters']['FollowPath']['default_speed'] == 2.75
+    assert follow['default_speed'] == demo_nav.SURVEY_SPEED_MPS == 20.0
+    # the follower refuses a default_speed above its own bound of 20 m/s
+    assert demo_nav.SURVEY_SPEED_MPS <= 20.0
+    assert follow['lookahead_time'] == 2.0 and follow['lookahead_min_distance'] == 10.0
+    assert follow['turn_speed_curvature_min_radius'] == 60.0
+    assert follow['turn_speed_min_factor'] == 0.3
+    assert follow['max_yaw_rate'] == demo_nav.MAX_YAW_RATE_RADS
+    # Ben's cross-track gains are kept and scheduled against the speed they were tuned at
+    assert follow['pid'] == {'p': -6.0, 'i': -0.5, 'gain_ref_speed': 2.75}
+    assert follow['plugin'] == 'marine_nav_crabbing_path_follower::CrabbingPathFollower'
+
+
+def test_the_turn_round_fits_between_the_lines_only_slowed():
+    """At the model's 30 deg/s cap the turn radius is speed / 0.52; the slowed turn fits."""
+    import math
+    spacing = 60.0
+    cap = math.radians(30.0)
+    assert demo_nav.MAX_YAW_RATE_RADS == pytest.approx(cap, abs=0.01)
+    full = demo_nav.SURVEY_SPEED_MPS / cap
+    slowed = demo_nav.SURVEY_SPEED_MPS * demo_nav.FOLLOW_PATH_DELTA['turn_speed_min_factor'] / cap
+    assert 2.0 * full > spacing            # a U-turn at full speed overshoots the next line
+    assert 2.0 * slowed < spacing          # the slowed one fits
+    assert demo_nav.FOLLOW_PATH_DELTA['turn_speed_curvature_min_radius'] >= spacing
+    # the section planner's run-out leaves room for the slowed turn inside the area
+    assert 40.0 >= slowed * 2.0
+
+
+def test_the_goal_tolerance_is_wider_than_one_control_step_at_speed():
+    out = demo_nav.nav2_params(SOURCE)['controller_server']['ros__parameters']
+    step = demo_nav.SURVEY_SPEED_MPS / out['controller_frequency']
+    assert out['general_goal_checker']['xy_goal_tolerance'] == demo_nav.XY_GOAL_TOLERANCE_M
+    assert demo_nav.XY_GOAL_TOLERANCE_M > 2.0 * step
+    assert out['general_goal_checker']['yaw_goal_tolerance'] == 5.0     # untouched
+
+
+def test_the_velocity_smoother_is_raised_to_the_survey_speed_old_to_new():
+    old = SOURCE['velocity_smoother']['ros__parameters']
+    new = demo_nav.nav2_params(SOURCE)['velocity_smoother']['ros__parameters']
+    assert old['max_velocity'] == [2.75, 0.0, 0.45]
+    assert new['max_velocity'] == [20.0, 0.0, demo_nav.MAX_YAW_RATE_RADS]
+    assert new['min_velocity'] == [-2.0, 0.0, -demo_nav.MAX_YAW_RATE_RADS]
+    assert new['max_accel'] == [3.0, 0.0, 0.5] and new['max_decel'] == [-3.0, 0.0, -0.5]
+    assert new['smoothing_frequency'] == 10.0                            # untouched
+    # the lists in the module constant are not shared with the output
+    new['max_velocity'][0] = 1.0
+    assert demo_nav.VELOCITY_SMOOTHER_DELTA['max_velocity'][0] == 20.0
 
 
 def test_the_planner_keeps_its_id_and_tolerance_but_is_navfn():
@@ -123,6 +202,13 @@ def test_the_source_is_not_changed():
         'chart_layer'),
     lambda p: p['global_costmap']['global_costmap']['ros__parameters'].pop('width'),
     lambda p: p['global_costmap']['global_costmap']['ros__parameters'].pop('resolution'),
+    lambda p: p.pop('controller_server'),
+    lambda p: p['controller_server']['ros__parameters'].pop('FollowPath'),
+    lambda p: p['controller_server']['ros__parameters']['FollowPath'].pop('default_speed'),
+    lambda p: p['controller_server']['ros__parameters'].pop('general_goal_checker'),
+    lambda p: p['controller_server']['ros__parameters']['FollowPath'].update(pid='x'),
+    lambda p: p.pop('velocity_smoother'),
+    lambda p: p['velocity_smoother']['ros__parameters'].pop('max_accel'),
 ])
 def test_a_source_that_no_longer_fits_the_delta_is_refused_not_ignored(mutate):
     broken = copy.deepcopy(SOURCE)

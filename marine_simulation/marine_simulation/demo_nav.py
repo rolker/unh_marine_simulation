@@ -108,6 +108,62 @@ GLOBAL_COSTMAP_RESOLUTION_M = 2.0
 # NavFn plans a straight line in open water in a moment; the planner id (GridBased) is kept.
 PLANNER_PLUGIN = 'nav2_navfn_planner::NavfnPlanner'
 
+# The speed chain under nav, sized for the demo's survey (60 m lines, 20 m/s; a section of
+# the shipped target is about 7.4 km of lines, 6 minutes plus turns, derived not measured).
+# Ben's file is tuned for a 2.75 m/s boat; every limit between the follower and the helm
+# would otherwise clamp the demo at that. 20 m/s is the crabbing path follower's hard upper
+# bound on FollowPath.default_speed (kDefaultSpeedMax in marine_nav_crabbing_path_follower):
+# a mission speed above it is refused by the parameter set, so the survey speed is 20, not
+# the 25 m/s first asked for; raising that bound is a change to unh_marine_navigation.
+# Each key: Ben's value -> the demo's, and why.
+#   controller_server.FollowPath.default_speed 2.75 -> 20.0: the speed before the first task's
+#     own speed arrives (the task sets it per line through the SetControllerSpeed BT node).
+#   FollowPath.lookahead_time 0.0 -> 2.0 s, lookahead_min_distance 1.0 -> 10.0 m: the follower's
+#     look-ahead scales with speed (40 m at 20 m/s), which the anticipatory turn-speed
+#     regulation below needs (it is off without a look-ahead).
+#   FollowPath.turn_speed_curvature_min_radius 0.0 (off) -> 60.0 m, turn_speed_min_factor
+#     0.3 (kept): the boat slows to 30 % (6 m/s) when the path ahead bends tighter than 60 m,
+#     which is every turn-around (the lines are 60 m apart). At the model's 30 deg/s cap the
+#     turn radius is speed / 0.52 rad/s: 38 m at 20 m/s (a U-turn of 76 m, wider than the
+#     60 m to the next line, so the boat would overshoot and S-turn back) and 11 m at 6 m/s,
+#     which fits. The 40 m edge_margin of the section planner (demo_watchdog) is the run-out
+#     that keeps that slowed turn inside the target area; nav2 plans the transit between the
+#     end of one line and the start of the next (NavFn, a straight path), the follower turns.
+#   FollowPath.max_yaw_rate pi -> 0.52 rad/s: the heading loop's clamp, the model's cap.
+#   FollowPath.pid.gain_ref_speed 0.0 (off) -> 2.75: Ben's cross-track gains were tuned at
+#     2.75 m/s; the schedule scales the crab angle by 2.75 / speed, so the same metre of
+#     error asks for a seventh of the crab at 20 m/s (lateral speed is speed x sin(crab)).
+#   general_goal_checker.xy_goal_tolerance 4.5 -> 10.0 m: at 20 m/s and the 5 Hz controller
+#     a boat moves 4 m per cycle, so 4.5 m could be stepped over; 10 m is a sixth of the spacing.
+#   velocity_smoother.max_velocity [2.75, 0, 0.45] -> [20.0, 0, 0.52], min_velocity
+#     [-0.5, 0, -0.45] -> [-2.0, 0, -0.52], max_accel [0.8, 0, 0.2] -> [3.0, 0, 0.5], max_decel
+#     [-0.45, 0, -0.2] -> [-3.0, 0, -0.5]: the smoother clamps the follower's command before
+#     the helm; 3 m/s^2 is a third of what the demo hull can do (0 to 20 m/s in 7 s) and keeps
+#     the trim small; the yaw figures are the 30 deg/s cap.
+# Not changed: controller_frequency 5 Hz (four boats already ran the controllers CPU-bound at
+# 2.6 to 4 Hz; a higher target would not be met), the local costmap (350 m window, 7 s of
+# travel to its edge at 20 m/s, updated at 5 Hz), the collision monitor (no scan source in
+# the simulation; unchanged from the Stage 2 runs). helm_manager and asv_helm, the rest of the
+# chain, are set in config/demo_params.yaml (output_type dual: the autonomous twist is
+# closed on the odometry speed by asv_helm's PID).
+SURVEY_SPEED_MPS = 20.0
+MAX_YAW_RATE_RADS = 0.52
+FOLLOW_PATH_DELTA = {
+    'default_speed': SURVEY_SPEED_MPS,
+    'lookahead_time': 2.0,
+    'lookahead_min_distance': 10.0,
+    'turn_speed_curvature_min_radius': 60.0,
+    'turn_speed_min_factor': 0.3,
+    'max_yaw_rate': MAX_YAW_RATE_RADS,
+}
+FOLLOW_PATH_PID_DELTA = {'gain_ref_speed': 2.75}
+XY_GOAL_TOLERANCE_M = 10.0
+VELOCITY_SMOOTHER_DELTA = {
+    'max_velocity': [SURVEY_SPEED_MPS, 0.0, MAX_YAW_RATE_RADS],
+    'min_velocity': [-2.0, 0.0, -MAX_YAW_RATE_RADS],
+    'max_accel': [3.0, 0.0, 0.5],
+    'max_decel': [-3.0, 0.0, -0.5],
+}
 # Ben's chart layer needs the S57 ENC tree and one ``s57_grids`` node per boat; the demo has
 # neither, and its boats are put on open water.
 CHART_LAYER = 'chart_layer'
@@ -137,9 +193,11 @@ def nav2_params(source: dict) -> dict:
 
     The delta: the chart layer is removed from both costmaps (no ENC tree, no ``s57_grids``),
     the global costmap is ``GLOBAL_COSTMAP_SIZE_M`` square at ``GLOBAL_COSTMAP_RESOLUTION_M``
-    instead of 5000 m at 1 m, and the ``GridBased`` planner is ``PLANNER_PLUGIN``. Raises
-    ``ValueError`` when the source does not have the shape the delta needs, so a platform
-    change cannot make it a silent no-op.
+    instead of 5000 m at 1 m, the ``GridBased`` planner is ``PLANNER_PLUGIN``, and the speed
+    chain is the demo's (``FOLLOW_PATH_DELTA``, ``FOLLOW_PATH_PID_DELTA``,
+    ``XY_GOAL_TOLERANCE_M``, ``VELOCITY_SMOOTHER_DELTA``; the reasoning is in the comment
+    above them). Raises ``ValueError`` when the source does not have the shape the delta
+    needs, so a platform change cannot make it a silent no-op.
     """
     params = copy.deepcopy(source)
     for costmap in ('local_costmap', 'global_costmap'):
@@ -175,6 +233,30 @@ def nav2_params(source: dict) -> dict:
         'use_astar': True,
         'allow_unknown': True,
     }
+    try:
+        controller = params['controller_server']['ros__parameters']
+        follow = controller['FollowPath']
+        checker = controller['general_goal_checker']
+        if 'default_speed' not in follow or 'xy_goal_tolerance' not in checker:
+            raise KeyError('FollowPath.default_speed / general_goal_checker.xy_goal_tolerance')
+    except (KeyError, TypeError) as error:
+        raise ValueError('the nav2 parameters have no controller_server FollowPath and '
+                         'general_goal_checker with the keys the delta sets (%s)'
+                         % error) from None
+    follow.update(FOLLOW_PATH_DELTA)
+    follow.setdefault('pid', {})
+    if not isinstance(follow['pid'], dict):
+        raise ValueError('the nav2 parameters have a FollowPath.pid that is not a mapping')
+    follow['pid'].update(FOLLOW_PATH_PID_DELTA)
+    checker['xy_goal_tolerance'] = XY_GOAL_TOLERANCE_M
+    try:
+        smoother = params['velocity_smoother']['ros__parameters']
+        for key in VELOCITY_SMOOTHER_DELTA:
+            if key not in smoother:
+                raise KeyError(key)
+    except (KeyError, TypeError) as error:
+        raise ValueError('the nav2 parameters have no velocity_smoother with %s' % error) from None
+    smoother.update(copy.deepcopy(VELOCITY_SMOOTHER_DELTA))
     return params
 
 
