@@ -231,6 +231,24 @@ This belongs in `ros2launch_session` as a scoped-shutdown call (the design's opt
 attribution tag, the per-pid shutdown and the handler cleanup are launch mechanics, not
 manager logic. It is not changed in this package's PR.
 
+## Exiting, hung or not
+
+A manager configured with `exit_when_all_stopped` ends when every group is at rest. Seen
+on the demo computer (2026-10-21): after the last group's processes had been SIGKILLed by
+launch, the manager neither logged `every group is stopped` nor exited, answered no signal
+for eleven minutes, and held its caller's lock; a thread was spinning in Fast DDS on an
+empty shared-memory port file a kill had left behind, and the main thread sat in a join
+behind it, where no Python signal handler can run. `manager.ExitGuard` is the answer: a
+timer thread armed when the exit is due (`STOP_GRACE_S` = 20 s from `every group is
+stopped`; `TEARDOWN_GRACE_S` = 45 s from the launch loop ending or from a SIGTERM/SIGHUP),
+disarmed when the exit completes, and otherwise printing every thread's stack and ending
+the process with `os._exit(3)`. A second SIGTERM or SIGHUP during a stop ends it at once.
+The teardown itself is bounded too: the executor is given 5 s to leave a blocked callback,
+and `rclpy.shutdown()` is skipped when the spin thread is still alive.
+`test/test_exit_guard.py` covers the guard and the handler; `test_launch_manager.py`'s
+stubborn-process case covers launch's SIGINT, SIGTERM, SIGKILL escalation ending in a clean
+exit.
+
 ## Deviations from the design document
 
 | Design | Here | Why |

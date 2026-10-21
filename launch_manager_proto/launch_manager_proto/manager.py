@@ -46,6 +46,7 @@ import faulthandler
 import json
 import os
 import signal
+import sys
 import threading
 import time
 from typing import Callable, Deque, Dict, List, Optional, Set, Tuple
@@ -92,6 +93,75 @@ class _GroupSession(LaunchSession):
                 launch.LaunchDescriptionSource(launch_description=launch_description))])
 
 
+# How long the exit guard gives the rest of the manager once an exit is due: the launch
+# loop's own end after every group has stopped (STOP_GRACE_S), and the teardown after the
+# loop has ended (TEARDOWN_GRACE_S: thread joins of 5 s, the leftover escalation of up to
+# 14 s, the executor and spinner of 5 s each, with margin).
+STOP_GRACE_S = 20.0
+TEARDOWN_GRACE_S = 45.0
+EXIT_GUARD_STATUS = 3
+
+
+class ExitGuard:
+    """
+    A deadline on the way out: the process ends within the grace, hung or not.
+
+    Seen 2026-10-21: after every group had stopped (the nav2 containers had to be killed,
+    launch logged the last SIGKILL) the manager neither logged "every group is stopped" nor
+    exited, answered no SIGINT or SIGTERM for 11 minutes, and held the demo lock, so nothing
+    could be restarted. A thread of the manager was spinning in Fast DDS on a shared-memory
+    port file an earlier kill had left empty, and the main thread sat in a join behind it. A
+    Python signal handler runs on the main thread only, so no signal could have ended it. The
+    guard is a thread of its own: armed when the exit is due, it waits the grace, then prints
+    every thread's stack (where it hung is the one thing worth knowing) and ends the process
+    with ``os._exit``, which no lock or join can hold. Disarmed when the exit completes on its
+    own, which is every run that is not stuck.
+    """
+
+    def __init__(self, hard_exit: Callable[[int], None] = os._exit,
+                 dump: Callable[[], None] = None, log: Callable[[str], None] = None):
+        self._hard_exit = hard_exit
+        self._dump = dump or (lambda: faulthandler.dump_traceback(all_threads=True))
+        self._log = log or LOG.error
+        self._lock = threading.Lock()
+        self._timer: Optional[threading.Timer] = None
+        self._reason = ''
+
+    def arm(self, grace: float, reason: str) -> None:
+        """Start (or restart) the deadline: ``grace`` seconds from now, named by ``reason``."""
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._reason = reason
+            self._timer = threading.Timer(grace, self._expire)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def disarm(self) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+
+    @property
+    def armed(self) -> bool:
+        with self._lock:
+            return self._timer is not None and self._timer.is_alive()
+
+    def _expire(self) -> None:
+        self._log("the manager did not exit %s; ending it now (every thread's stack follows)"
+                  % self._reason)
+        try:
+            self._dump()
+        except Exception:  # noqa: B902  the exit is what matters
+            pass
+        try:
+            sys.stderr.flush()
+        except Exception:  # noqa: B902
+            pass
+        self._hard_exit(EXIT_GUARD_STATUS)
+
+
 def shutdown_if_running(service: launch.LaunchService) -> bool:
     """
     Shut the launch service down; return False (and do nothing) if its loop is not running yet.
@@ -115,18 +185,34 @@ def _has_group_tag(pid: int, group: str) -> bool:
         return False
 
 
-def make_signal_handler(service: launch.LaunchService):
+def make_signal_handler(service: launch.LaunchService, guard: Optional[ExitGuard] = None,
+                        hard_exit: Callable[[int], None] = os._exit):
     """
     Return a signal handler that asks the launch service to shut down, without taking a lock.
+
+    The first signal queues the ``Shutdown`` and arms ``guard`` (the orderly stop then has
+    ``TEARDOWN_GRACE_S``); a second one ends the process at once, as a second ctrl-c does in
+    launch. Both only run when the main thread gets to run Python again, which is why the
+    guard, a thread, is what a stuck main thread is ended by.
 
     It runs on the main thread, which is also the launch loop's thread. ``shutdown()`` holds a
     lock while it waits for that loop, so a handler that called it could deadlock against the
     manager thread doing the same; queueing the ``Shutdown`` event directly cannot. It also
     works before the loop has started: the event waits in the queue and ends the run at once.
     """
+    seen = []
+
     def handler(signum, frame):
+        name = signal.Signals(signum).name
+        if seen:
+            LOG.error('second signal (%s) during the stop: ending the manager now' % name)
+            hard_exit(EXIT_GUARD_STATUS)
+            return
+        seen.append(name)
+        if guard is not None:
+            guard.arm(TEARDOWN_GRACE_S, 'within %.0f s of %s' % (TEARDOWN_GRACE_S, name))
         service.context.emit_event_sync(launch.events.Shutdown(
-            reason='signal %s' % signal.Signals(signum).name, due_to_sigint=False))
+            reason='signal %s' % name, due_to_sigint=False))
     return handler
 
 
@@ -430,11 +516,12 @@ class ManagerNode(Node):
     """Publishes ``~/status``, takes ``~/command`` and ticks the core."""
 
     def __init__(self, spec: ManagerSpec, runner: LaunchRunner,
-                 on_finished: Callable[[], bool]):
+                 on_finished: Callable[[], bool], guard: Optional[ExitGuard] = None):
         super().__init__(spec.name)
         self.spec = spec
         self._runner = runner
         self._on_finished = on_finished
+        self._guard = guard
         self.backend = RclpyBackend(self, query_timeout=spec.converge.query_timeout)
         self.core = mc.ManagerCore(
             spec, runner, RclpyServices(self, self.backend, spec, self._log), time.monotonic,
@@ -488,6 +575,9 @@ class ManagerNode(Node):
             if self._on_finished():
                 self._finished = True
                 self.get_logger().info('every group is stopped: the manager is done')
+                if self._guard is not None:
+                    self._guard.arm(STOP_GRACE_S, 'within %.0f s of every group being stopped'
+                                    % STOP_GRACE_S)
 
     def _publish(self, force: bool = False) -> None:
         snapshot = self.core.status()
@@ -517,13 +607,15 @@ def run_manager(spec: ManagerSpec, node_environment: Optional[Dict[str, str]] = 
     """
     service = launch.LaunchService(noninteractive=True)
     runner = LaunchRunner(service)
+    guard = ExitGuard()
     service.include_launch_description(runner.base_description())
     # rclpy's own SIGINT handler would replace launch's, and ctrl-c would then stop nothing.
     saved = {name: os.environ.get(name) for name in (node_environment or {})}
     os.environ.update(node_environment or {})
     try:
         rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
-        node = ManagerNode(spec, runner, on_finished=lambda: shutdown_if_running(service))
+        node = ManagerNode(spec, runner, on_finished=lambda: shutdown_if_running(service),
+                           guard=guard)
     finally:
         for name, value in saved.items():
             if value is None:
@@ -550,19 +642,24 @@ def run_manager(spec: ManagerSpec, node_environment: Optional[Dict[str, str]] = 
     # arrive and queues a Shutdown event, like ctrl-c. launch's own SIGTERM handler also runs
     # and cancels the run task, so on SIGTERM the orderly stop can be cut short: whatever is
     # still running afterwards is stopped by pid in close() below.
-    handler = make_signal_handler(service)
+    handler = make_signal_handler(service, guard)
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, handler)
     try:
         return service.run(shutdown_when_idle=False)
     finally:
+        # the loop has ended: whatever the teardown below waits on, the process ends in time
+        guard.arm(TEARDOWN_GRACE_S, 'within %.0f s of the launch loop ending' % TEARDOWN_GRACE_S)
         runner.events.append(('shutdown', '', 0, '', None, False))   # the core must know
         runner.close()
-        executor.shutdown()
+        # a tick that is blocked (seen: in Fast DDS) must not block the exit with it
+        if not executor.shutdown(timeout_sec=5.0):
+            LOG.warning('the manager thread is still inside a callback; not waiting for it')
         spinner.join(timeout=5.0)
         if spinner.is_alive():
             LOG.warning('the manager thread did not stop; leaving its node undestroyed')
         else:
             node.destroy_node()
-        if rclpy.ok():
+        if rclpy.ok() and not spinner.is_alive():
             rclpy.shutdown()
+        guard.disarm()
