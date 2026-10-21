@@ -50,10 +50,11 @@ def _write_platform_file(path, extra=None):
     # asv_sim defaults to a 1 m/s current; drift would swamp the isolation
     # checks, so switch it off.
     params = {'platforms': list(PLATFORMS), 'environment.current.speed': 0.0}
-    params.update(extra or {})
     demo = yaml.safe_load(DEMO_CONFIG.read_text())['asv_sim']['ros__parameters']
     for key, value in demo.items():
         params[key.replace('models.demo.', 'models.demo_fast.', 1)] = value
+    # ``extra`` overrides everything, the demo file's node-level keys included.
+    params.update(extra or {})
     params['models.demo_fast.max_speed'] = FAST_MAX_SPEED
     for name, (lat, lon, heading) in PLATFORMS.items():
         params['platforms.%s.model' % name] = MODELS[name]
@@ -424,6 +425,17 @@ def test_collision_boats_false_lets_boats_pass(tmp_path):
         bravo = r.fresh_fix('bravo')
         assert alpha[1] > bravo[1], 'they passed through each other'
         assert r.collisions == []
+    finally:
+        r.close()
+
+
+@pytest.mark.parametrize('value', [False, True])
+def test_collision_stop_on_terrain_is_declared_and_reaches_the_resolver(
+        tmp_path, value):
+    r = Rig(tmp_path, {'collision.stop_on_terrain': value})
+    try:
+        assert r.sim.has_parameter('collision.stop_on_terrain')
+        assert r.sim.collisions.stop_on_terrain is value
     finally:
         r.close()
 

@@ -108,6 +108,14 @@ class AsvSim(rclpy.node.Node):
             ParameterDescriptor(
                 description='Boats block each other (no interpenetration, '
                 'sliding allowed). False lets them pass through.')).value
+        stop_on_terrain = self.declare_parameter(
+            'collision.stop_on_terrain', False,
+            ParameterDescriptor(
+                description='A boat that touches the bottom or the shore '
+                'stops dead, whatever the angle (it can back off or turn '
+                'away next step). False: it keeps the part of its speed '
+                'along the shore and slides. Boats and charted objects '
+                'always slide. Read once at start.')).value
         grid_file = self.declare_parameter(
             'collision.grid_file', '',
             ParameterDescriptor(
@@ -162,7 +170,8 @@ class AsvSim(rclpy.node.Node):
             QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE))
         return asv_sim.collision.Collisions(
             grid=grid, boats=boats, emit=self._publishCollision,
-            logger=self.get_logger(), objects=objects)
+            logger=self.get_logger(), objects=objects,
+            stop_on_terrain=stop_on_terrain)
 
     def _publishCollision(self, event: dict) -> None:
         msg = Collision()

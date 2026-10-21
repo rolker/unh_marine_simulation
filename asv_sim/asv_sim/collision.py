@@ -482,11 +482,15 @@ class Collisions:
     :param objects: A :class:`ChartedObjectSource`, or ``None``.
     :param emit: Called with one dict per contact onset.
     :param logger: Object with ``info`` and ``warning``.
+    :param stop_on_terrain: ``True`` stops a boat dead on any terrain
+        contact instead of letting it slide along the shore at a glancing
+        angle; boats and charted objects keep the sliding rule.
     """
 
     def __init__(self, grid=None, boats=True, emit=None, logger=None,
-                 objects=None):
+                 objects=None, stop_on_terrain=False):
         self.dynamics = {}
+        self.stop_on_terrain = bool(stop_on_terrain)
         self.emit = emit
         self.logger = logger
         self.sources = []
@@ -584,6 +588,12 @@ class Collisions:
                 # boat as the wall it faces does, and the many hops and
                 # passes of one grind along a buoy do not compound.
                 keep = min(keep, 1.0 - along * along)
+        if self.stop_on_terrain and any(
+                c.kind == KIND_TERRAIN for c in contacts.values()):
+            # The shore is a wall, not a rail: the arcade demo wants the
+            # boat to stop where it hits, whatever the angle. Thrust still
+            # acts next step, so backing off or turning away is free.
+            keep = 0.0
         dyn.speed = speed0 * keep
         if reverted:
             dyn.yaw_rate = 0.0
