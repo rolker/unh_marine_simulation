@@ -1194,3 +1194,80 @@ def test_fresh_is_not_consumed_by_a_start_that_failed(monkeypatch, tmp_path, ros
     monkeypatch.setattr(demo, 'seed_camp_settings', real)
     conf, text = _start_camp(monkeypatch, tmp_path, roster, fresh=True)
     assert 'geometry=' not in conf and any('--camp-fresh' in t for t in text)
+
+
+# -- shared memory left by dead participants -------------------------------------------------
+
+def _shm(tmp_path, now):
+    """Build a fake /dev/shm: a stale empty port, a fresh one, a live segment, two locks."""
+    shm = tmp_path / 'shm'
+    shm.mkdir()
+    (shm / 'fastrtps_port7011').write_bytes(b'')            # stale, empty: the culprit
+    os.utime(shm / 'fastrtps_port7011', (now - 600, now - 600))
+    (shm / 'fastrtps_port7012').write_bytes(b'')            # empty but being created now
+    os.utime(shm / 'fastrtps_port7012', (now - 2, now - 2))
+    (shm / 'fastrtps_0139ba1f').write_bytes(b'x' * 64)      # a live segment
+    os.utime(shm / 'fastrtps_0139ba1f', (now - 600, now - 600))
+    (shm / 'fastrtps_0139ba1f_el').write_bytes(b'')         # lock files are empty by design
+    (shm / 'fastrtps_port7011_sl').write_bytes(b'')
+    for name in ('fastrtps_0139ba1f_el', 'fastrtps_port7011_sl'):
+        os.utime(shm / name, (now - 600, now - 600))
+    (shm / 'other_thing').write_bytes(b'')
+    os.utime(shm / 'other_thing', (now - 600, now - 600))
+    return shm
+
+
+class _Run:
+    def __init__(self, stdout='', returncode=0, error=None):
+        self.calls = []
+        self.stdout, self.returncode, self.error = stdout, returncode, error
+
+    def __call__(self, args, **kwargs):
+        self.calls.append((args, kwargs))
+        if self.error:
+            raise self.error
+        return type('R', (), {'stdout': self.stdout, 'returncode': self.returncode})()
+
+
+def test_clean_shared_memory_runs_the_tool_and_removes_only_stale_empty_segments(tmp_path):
+    now = 1_000_000.0
+    shm = _shm(tmp_path, now)
+    run = _Run('47 segments in use\n12 zombie ports cleaned\n14 zombie segments cleaned\n')
+    line = demo.clean_shared_memory(str(shm), run=run, which=lambda n: '/opt/ros/bin/' + n,
+                                    now=now)
+    assert run.calls[0][0] == ['/opt/ros/bin/fastdds', 'shm', 'clean']
+    assert run.calls[0][1]['timeout'] == 60
+    assert line == ('shared memory: fastdds cleaned 12 zombie ports and 14 zombie segments, '
+                    '47 in use; removed 1 never-initialised segment file')
+    assert sorted(p.name for p in shm.iterdir()) == [
+        'fastrtps_0139ba1f', 'fastrtps_0139ba1f_el', 'fastrtps_port7011_sl',
+        'fastrtps_port7012', 'other_thing']
+
+
+def test_clean_shared_memory_without_the_tool_still_removes_stale_segments_and_says_so(
+        tmp_path):
+    now = 1_000_000.0
+    shm = _shm(tmp_path, now)
+    run = _Run()
+    line = demo.clean_shared_memory(str(shm), run=run, which=lambda n: None, now=now)
+    assert run.calls == []
+    assert line.startswith('shared memory: fastdds is not on the PATH')
+    assert line.endswith('removed 1 never-initialised segment file')
+    assert not (shm / 'fastrtps_port7011').exists()
+
+
+@pytest.mark.parametrize('run', [
+    _Run(error=OSError('no exec')), _Run(stdout='', returncode=3),
+    _Run(error=__import__('subprocess').TimeoutExpired('fastdds', 60))])
+def test_clean_shared_memory_never_raises_on_a_failing_tool(tmp_path, run):
+    now = 1_000_000.0
+    shm = _shm(tmp_path, now)
+    line = demo.clean_shared_memory(str(shm), run=run, which=lambda n: '/x/fastdds', now=now)
+    assert line.startswith('shared memory: fastdds shm clean ')
+    assert line.endswith('removed 1 never-initialised segment file')
+
+
+def test_clean_shared_memory_reports_an_unreadable_directory(tmp_path):
+    line = demo.clean_shared_memory(str(tmp_path / 'absent'), run=_Run('1 segments in use\n'),
+                                    which=lambda n: '/x/fastdds', now=0.0)
+    assert 'cannot read' in line and line.endswith('removed 0 never-initialised segment files')

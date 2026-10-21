@@ -652,7 +652,37 @@ def run_manager_spy(monkeypatch, tmp_path, held_locks):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(demo_manager, 'check_layout_tool', lambda layout: None)
     monkeypatch.setattr(demo_support, 'running_camp_pids', lambda *a, **k: [])
+    # the real clean would run fastdds on this computer's /dev/shm
+    monkeypatch.setattr(demo_support, 'clean_shared_memory', lambda: 'shared memory: (test)')
     return seen
+
+
+def test_the_shared_memory_is_cleaned_after_the_lock_and_before_the_manager(
+        run_manager_spy, monkeypatch, capsys):
+    order = []
+    from launch_manager_proto import manager
+    real_run = manager.run_manager
+    monkeypatch.setattr(manager, 'run_manager',
+                        lambda spec, node_environment=None: (order.append('manager'),
+                                                             real_run(spec, node_environment))[1])
+    monkeypatch.setattr(demo_support, 'clean_shared_memory',
+                        lambda: (order.append('clean'), 'shared memory: cleaned (test)')[1])
+    assert demo_manager.main(['--no-joysticks']) == 0
+    assert order == ['clean', 'manager']
+    assert 'shared memory: cleaned (test)' in capsys.readouterr().err
+
+
+def test_a_refused_start_cleans_nothing(monkeypatch, tmp_path, held_locks):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    cleaned = []
+    monkeypatch.setattr(demo_support, 'clean_shared_memory', lambda: cleaned.append(1))
+    proc = _other_process_holding(_lock_path(tmp_path))
+    try:
+        assert demo_manager.main(['--no-joysticks']) == 2          # the lock is held
+    finally:
+        _release(proc)
+    assert demo_manager.main(['--profile', 'nope']) == 2             # refused later
+    assert cleaned == []
 
 
 def test_the_default_demo_starts_every_part_with_the_installed_files(run_manager_spy):

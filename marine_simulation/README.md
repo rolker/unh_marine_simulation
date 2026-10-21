@@ -58,7 +58,8 @@ TO START THE DEMO
      its part.
 
 TO STOP EVERYTHING: close the map window (the big one). Everything else
-shuts down by itself; wait until the terminal window says "Press ENTER to
+shuts down by itself (with the navigation stack on, that takes about a
+minute); wait until the terminal window says "Press ENTER to
 close this window", then press ENTER. (If that does not work: click the
 terminal and press CTRL and C together.)
 
@@ -1223,6 +1224,28 @@ aground and must back out. Contacts are announced on `/asv_sim/collisions`
 copy of `demo.yaml`). Charted objects (piers, pontoons, piles,
 buoys, beacons, rocks, wrecks of the S-57 cells in `asv_sim/enc`) block the boats too
 (`charted_objects:=false` turns them off); a contact names the S-57 class in the event. Details: `asv_sim/README.md`.
+
+### When the demo does not come up, or does not stop
+
+- **Nothing starts, `asv_sim` is silent.** The boats group waits and then fails (`group boats
+  FAILED: not ready after 180 s: 8 of 36 expected lifecycle nodes seen`) and the `asv_sim`
+  process logs nothing after `process started`, not even its parameters. Every new ROS
+  process on the computer is stuck creating its DDS participant. Cause, seen 2026-10-21: a
+  Fast DDS shared-memory port file under `/dev/shm` that an earlier kill left EMPTY
+  (`fastrtps_port7011`, 0 bytes); every later participant opens it and waits forever for a
+  header its dead creator never wrote. `demo_manager.py` now cleans this on every start, right
+  after it takes the demo lock (`fastdds shm clean`, then the empty segment files older than
+  30 s; the lock files `*_el`/`*_sl` are empty by design and are kept) and prints one
+  `shared memory: ...` line. By hand, with no demo running:
+  `fastdds shm clean; find /dev/shm -maxdepth 1 -name 'fastrtps_*' -size 0 ! -name '*_el' ! -name '*_sl' -delete`.
+- **The demo does not stop, and a new start says another demo is running.** With the
+  navigation stack on, nav2's containers ignore SIGINT and SIGTERM under load, so launch
+  escalates to SIGKILL (about a minute from closing the map to the last process). The manager
+  then has to exit by itself; since 2026-10-21 an exit guard ends it within 20 s of every
+  group being stopped (45 s after a signal or once the launch loop has ended), printing every
+  thread's stack first and exiting 3, so the lock (an `flock`, released with the process) is
+  never held by a hung manager. A second SIGINT or SIGTERM to the manager ends it at once.
+  `kill -USR1 <manager pid>` prints the stacks of a manager that is still running.
 
 ### Known limits
 

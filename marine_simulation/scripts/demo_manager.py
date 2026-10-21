@@ -409,6 +409,11 @@ def main(argv: List[str] = None) -> int:
             node_environment = {demo_support.SUPER_CLIENT_VARIABLE: 'TRUE'}
             # a super client exported in the caller's shell must not reach the groups either
             os.environ.pop(demo_support.SUPER_CLIENT_VARIABLE, None)
+        # The lock is ours and every check has passed: no other demo is starting or
+        # stopping on this computer, so what dead participants left in shared memory is
+        # nobody's but ours to clear (a stale empty port file stalls every new participant
+        # on the host, see clean_shared_memory). Just before the groups start.
+        print(demo_support.clean_shared_memory(), file=sys.stderr)
         return run_manager(spec, node_environment)
     finally:
         shutil.rmtree(state_dir, ignore_errors=True)

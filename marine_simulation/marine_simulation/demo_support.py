@@ -48,8 +48,10 @@ import os
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
+import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ament_index_python.packages import get_package_prefix
@@ -1103,6 +1105,73 @@ def discovery_server_address(domain: int) -> str:
 def discovery_server_command(port: int) -> List[str]:
     """Return the command line of the server: first of the list (id 0), this host only."""
     return ['fastdds', 'discovery', '-i', '0', '-l', DISCOVERY_SERVER_HOST, '-p', str(port)]
+
+
+SHM_DIR = '/dev/shm'
+# A segment file this old and still empty was never initialised: its creator died in the
+# middle (a SIGKILL during a start or a stop). A file being created right now is empty too,
+# for milliseconds, so the age keeps a live start out of reach.
+SHM_STALE_AGE_S = 30.0
+
+
+def clean_shared_memory(shm_dir: str = SHM_DIR, run=subprocess.run, which=shutil.which,
+                        now: float = None, stale_age: float = SHM_STALE_AGE_S) -> str:
+    """
+    Clean up what dead Fast DDS participants left in shared memory; return one line about it.
+
+    Every ROS process is a Fast DDS participant, and the shared-memory transport keeps a
+    segment file and a port file per participant under ``/dev/shm``. A process that dies
+    leaves them; ``fastdds shm clean`` removes the ones it can tell are zombies. It cannot
+    tell a port file that is still EMPTY: its creator was killed before writing the header,
+    and every later participant on the host opens that port, finds no header and spins
+    forever waiting for one (seen 2026-10-21: ``asv_sim`` never reached its node, the
+    manager never exited, both stuck on ``fastrtps_port7011`` of 0 bytes). Those are removed
+    here when they are older than ``stale_age``; the lock files (``_el``, ``_sl``) are empty
+    by design and are left alone. Never raises: a missing tool or an unreadable directory
+    is reported in the line, and the demo goes on.
+    """
+    parts = []
+    tool = which('fastdds')
+    if tool is None:
+        parts.append('fastdds is not on the PATH, zombie segments not cleaned')
+    else:
+        try:
+            result = run([tool, 'shm', 'clean'], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as error:
+            parts.append('fastdds shm clean failed (%s)' % error)
+        else:
+            counts = {label: count for count, label in re.findall(
+                r'(\d+) (zombie ports|zombie segments|segments in use)', result.stdout or '')}
+            if result.returncode != 0:
+                parts.append('fastdds shm clean exited %d' % result.returncode)
+            else:
+                parts.append('fastdds cleaned %s zombie ports and %s zombie segments, %s in use'
+                             % (counts.get('zombie ports', '0'),
+                                counts.get('zombie segments', '0'),
+                                counts.get('segments in use', '0')))
+    removed = 0
+    now = time.time() if now is None else now
+    try:
+        names = os.listdir(shm_dir)
+    except OSError as error:
+        parts.append('cannot read %s (%s)' % (shm_dir, error))
+        names = []
+    for name in sorted(names):
+        if not name.startswith('fastrtps_') or name.endswith(('_el', '_sl')):
+            continue
+        path = os.path.join(shm_dir, name)
+        try:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_size != 0 \
+                    or now - info.st_mtime < stale_age:
+                continue
+            os.unlink(path)
+        except OSError:
+            continue
+        removed += 1
+    parts.append('removed %d never-initialised segment file%s'
+                 % (removed, '' if removed == 1 else 's'))
+    return 'shared memory: ' + '; '.join(parts)
 
 
 def check_discovery_tool() -> None:
