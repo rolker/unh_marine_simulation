@@ -86,3 +86,25 @@ asv_sim:
     models.demo.length:                 35.0
     models.demo.beam:                   15.0
     models.demo.draft:                  0.4
+
+    # Tidal current (git-bug 4f8744a, spatial form): three stations on the
+    # channel axis, traced 2026-10-21 from the demo truth grid
+    # (~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif: cells deeper than 14 m
+    # inside the survey area, depth-weighted centreline, flood direction = the
+    # local channel axis pointing upriver, from the harbour mouth east of
+    # Portsmouth Harbor Light north-west then west). Speed and direction are
+    # blended separately by inverse distance squared, driven by the tide's
+    # rate of change (slack at high and low water, strongest mid-tide, the ebb
+    # reversed), weaker in water shallower than channel_depth. 5 m/s is an
+    # arcade peak (the Piscataqua runs about 2 m/s): an idle boat drifts about
+    # 290 m over one half of a 3-minute tide cycle (5 x 90 x 2 / pi) and back.
+    # The steady current is the launch's current_speed (0 in the demo).
+    environment.current.tidal.enabled:                   true
+    environment.current.tidal.stations.latitudes:        [43.071413, 43.075804, 43.077392]
+    environment.current.tidal.stations.longitudes:       [-70.702483, -70.704945, -70.711008]
+    environment.current.tidal.stations.flood_directions: [344.0, 314.0, 303.0]   # mouth, mid-harbour, upriver
+    environment.current.tidal.stations.peak_speeds:      [5.0, 5.0, 5.0]
+    environment.current.tidal.ebb_factor:                1.0
+    environment.current.tidal.influence_m:               1500.0
+    environment.current.tidal.channel_depth:             15.0    # full speed at 15 m and deeper
+    environment.current.tidal.shallow_floor:             0.2     # never below a fifth
