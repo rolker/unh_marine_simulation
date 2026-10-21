@@ -84,7 +84,7 @@ asv_sim:
     # turn. At the 30 deg/s turn cap: 14 deg at 10 m/s (14 deg
     # unclamped), 25 deg at 30 m/s (clamped from 29), 25 deg at 100.
     # Trim is trim_factor times atan(surge acceleration / g) bow up (bow down
-    # when braking), about 6 deg under the 10 m/s2 launch, plus running_trim_deg
+    # when braking), about 4.6 deg under the 10 m/s2 launch (0.1 x atan(10 / 9.8)), plus running_trim_deg
     # bow up at top speed (scaled by the speed squared), lagged and clamped
     # likewise. Smooth driving keeps both small; the sonar lays its swath with
     # the true attitude and a short latency, so the roll of a hard turn is what

@@ -138,7 +138,7 @@ in degrees (trim bow-up positive) beside `wave_roll` and `wave_pitch`.
 
 The demo sets `heel_factor` 0.5 with `max_heel` 25: at its 30 deg/s turn cap
 that is 14 deg of heel at 10 m/s and the clamp from 30 m/s up; `trim_factor`
-0.1 (about 6 deg under the 10 m/s2 launch) and 3 deg of running trim. The
+0.1 (about 4.6 deg under the 10 m/s2 launch (0.1 x atan(10 / 9.8))) and 3 deg of running trim. The
 sonar (`mbes_sim`) lays its swath with the true attitude and a short latency,
 so a hard turn's roll is what degrades the data, and smooth driving does not.
 
