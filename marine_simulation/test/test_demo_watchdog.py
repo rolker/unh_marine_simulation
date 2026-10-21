@@ -262,6 +262,31 @@ def test_only_this_boats_terrain_and_object_contacts_reach_the_core(node, monkey
     assert calls == ['aground', 'held by SLCONS']
 
 
+def test_a_repeated_mode_is_logged_at_a_change_and_then_once_a_minute(node, monkeypatch):
+    lines = []
+
+    class Logger:
+        def info(self, text):
+            lines.append(text)
+
+        def warning(self, text):
+            lines.append(text)
+
+    monkeypatch.setattr(node, 'get_logger', lambda: Logger())
+    clock = [1000.0]
+    monkeypatch.setattr(node.module.time, 'monotonic', lambda: clock[0])
+    node.perform([('mode', 'autonomous')])
+    for _ in range(10):                      # the core asks again every 5 s
+        clock[0] += 5.0
+        node.perform([('mode', 'autonomous')])
+    assert lines.count('piloting_mode autonomous') == 1
+    clock[0] += 60.0
+    node.perform([('mode', 'autonomous')])
+    assert lines.count('piloting_mode autonomous') == 2
+    node.perform([('mode', 'manual')])           # a change is logged at once
+    assert lines[-1] == 'piloting_mode manual'
+
+
 def test_a_helm_action_is_published_to_the_helm_topic(node):
     assert node.helm_pub.topic_name.endswith('/marine/control/helm')
     node.perform([('helm', '-0.5 0.0')])                         # no exception: published

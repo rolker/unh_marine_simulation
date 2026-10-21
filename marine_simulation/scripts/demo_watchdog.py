@@ -82,6 +82,8 @@ from std_msgs.msg import Bool, String
 TICK_SECONDS = 0.1
 STATE_SECONDS = 1.0
 AREA_RETRY_SECONDS = 30.0
+# a mode the helm is asked for again and again is logged once a minute, a change at once
+MODE_LOG_REPEAT_S = 60.0
 
 # The demo's values (config/demo_params.yaml sets the same; the launch may override a few).
 # 60 m lines against a 150 degree swath (about 96 m wide in 13 m of water), a 40 m margin so
@@ -112,6 +114,7 @@ class DemoWatchdog(Node):
 
     def __init__(self):
         super().__init__('demo_watchdog')
+        self._last_mode_log = (None, float('-inf'))
         from marine_interfaces.msg import Heartbeat, SurveyArea
         from marine_nav_interfaces.msg import TaskFeedback
         from sensor_msgs.msg import Joy
@@ -366,7 +369,14 @@ class DemoWatchdog(Node):
         for kind, text in actions:
             if kind == 'mode':
                 self.mode_pub.publish(String(data=text))
-                self.get_logger().info('piloting_mode %s' % text)
+                # the core re-asks the helm every few seconds until it answers; the log
+                # line is for a CHANGE (a hand-over) and once a minute while it waits,
+                # not every ask (seen: 391 lines in 30 min while nav was down)
+                now = time.monotonic()
+                last_text, last_at = self._last_mode_log
+                if text != last_text or now - last_at >= MODE_LOG_REPEAT_S:
+                    self._last_mode_log = (text, now)
+                    self.get_logger().info('piloting_mode %s' % text)
             elif kind == 'command':
                 self.command_pub.publish(String(data=text))
                 self.get_logger().info('mission_manager command: %s' % text[:60])
