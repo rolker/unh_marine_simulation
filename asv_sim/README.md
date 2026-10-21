@@ -22,9 +22,21 @@ node cannot keep makes it fall behind its own clock until `max_step` /
 `max_substeps` drop simulated time. `ros2 param set /asv_sim update_rate 25`
 is refused as a type mismatch (the parameter is a double): send `25.0`.
 
-The demo (`config/demo.yaml`) sets the divisor to 1, 20 Hz navigation: odom
-follows each navigation message and the simulated multibeam places each ping
-at the last odom, so the navigation rate is what spaces pings along the track.
+Each platform also publishes its **truth pose** on `<namespace>/sim/truth_pose`
+(`geographic_msgs/GeoPoseStamped`) on EVERY dynamics update, independent of the
+divisor: the true latitude, longitude and ellipsoidal altitude and the true
+roll, pitch and heading as a quaternion in the IMU's ENU convention (yaw
+counter-clockwise from east, `euler2quat(90 deg - heading, pitch, roll)`), no
+sensor noise, stamped with the update time, `frame_id` =
+`platforms.<name>.base_link_frame` (default `<name>/base_link`). It is for
+consumers that are part of the simulation (`mbes_sim` lays its swath from it);
+`platforms.<name>.publish_truth_pose` (default true) removes the publisher.
+
+The demo (`config/demo.yaml`) steps at 30 Hz with the divisor at 3: the
+simulated multibeam places each ping from the 30 Hz truth pose, while the
+10 Hz navigation fixes are what the rest of the stack sees, so the soundings
+projection interpolates between fixes and a hard turn at speed costs data
+quality through navigation error between fixes.
 
 ## Environment: the current, and the tidal current
 
@@ -85,6 +97,50 @@ stations are read up to the shortest array.
 `<asv_sim>/<boat>/diagnostics/current_speed` and `.../current_direction`, and, with
 the tidal current on, `.../tide_signal` (`s`), all `std_msgs/Float64`; plot them with
 `rqt_plot` or `ros2 topic echo` next to `<asv_sim>/environment/tide_level`.
+
+## Attitude: waves, heel and trim
+
+Roll and pitch are REP-103 about the boat's own axes: roll positive lifts the
+port side (starboard down), pitch positive is bow DOWN (a right-handed rotation
+about +y, port). The IMU and the truth pose publish them as they are;
+`cube_bathymetry`'s projector flips pitch to its own bow-up convention at its
+boundary. Three things add up to the attitude:
+
+- **Waves**: the `environment.waves.{heave,roll,pitch}.{amplitudes,periods,phases}`
+  harmonic components, multiplied by `environment.waves.scale` (default 1.0;
+  0 is flat calm, 0.5 calmer, 2 lively; live).
+- **Heel in a turn**: `heel_sign * heel_factor * atan2(speed * yaw_rate, g)`,
+  the apparent-gravity angle of the lateral acceleration, clamped to
+  `max_heel`. A positive yaw rate is a turn to starboard, so `heel_sign` `+1`
+  leans the boat into the turn (starboard down, a planing hull) and `-1`
+  outward (a displacement hull).
+- **Trim under throttle**: `trim_factor * atan2(a, g)` bow up while
+  accelerating and bow down while braking, plus `running_trim_deg *
+  (speed / max_speed)^2` bow up, clamped to `max_trim`.
+
+Heel and trim each follow their target with a first-order lag
+(`heel_time_constant`, `trim_time_constant`; implicit step, so a long gap lands
+between the old value and the target, never past it), and `set_pose` / a reset
+puts both back to 0. The factors default to 0, so every existing model's
+attitude is the waves alone. The per-boat diagnostics carry `heel` and `trim`
+in degrees (trim bow-up positive) beside `wave_roll` and `wave_pitch`.
+
+| Key | Default | Range | Meaning |
+|-----|---------|-------|---------|
+| `heel_factor` | `0.0` | 0 to 10 | Fraction of the apparent-gravity angle the boat rolls in a turn; 1 banks like a level turn |
+| `heel_sign` | `1.0` | `1.0` or `-1.0` | `+1` into the turn, `-1` outward |
+| `heel_time_constant` | `0.5` s | 0 to 60 | Lag of the heel behind its target; 0 = at once |
+| `max_heel` | `45.0` deg | 0 to 90 | Clamp on the heel target, either way |
+| `trim_factor` | `0.0` | 0 to 10 | Fraction of `atan2(surge acceleration, g)` the bow rises (or drops when braking) |
+| `running_trim_deg` | `0.0` deg | -45 to 45 | Bow-up trim at `max_speed`, scaled by the speed squared |
+| `trim_time_constant` | `0.5` s | 0 to 60 | Lag of the trim behind its target; 0 = at once |
+| `max_trim` | `20.0` deg | 0 to 60 | Clamp on the trim target, either way |
+
+The demo sets `heel_factor` 0.5 with `max_heel` 25: at its 30 deg/s turn cap
+that is 14 deg of heel at 10 m/s and the clamp from 30 m/s up; `trim_factor`
+0.1 (about 6 deg under the 10 m/s2 launch) and 3 deg of running trim. The
+sonar (`mbes_sim`) lays its swath with the true attitude and a short latency,
+so a hard turn's roll is what degrades the data, and smooth driving does not.
 
 ## Stepping and numerical robustness
 

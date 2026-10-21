@@ -9,6 +9,7 @@ import math
 import random
 from typing import Callable, List, Optional
 
+from rcl_interfaces.msg import FloatingPointRange
 from rcl_interfaces.msg import Parameter
 from rcl_interfaces.msg import ParameterDescriptor
 from rcl_interfaces.msg import SetParametersResult
@@ -194,6 +195,15 @@ class Environment(object):
                 ParameterDescriptor(
                     description=f'Wave {axis} phases in radians'))
 
+        node.declare_parameter(
+            'environment.waves.scale', 1.0,
+            ParameterDescriptor(
+                description='Sea state: multiplies every wave amplitude '
+                '(heave, roll and pitch) when the waves are evaluated; '
+                '1 = the amplitudes as listed, 0 = flat calm.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=100.0, step=0.0)]))
+
         self.parameters_ready = True
         # The file's set is checked as a whole once, with the enabled flag
         # the file gave (an inconsistent station set must not start a node).
@@ -214,6 +224,15 @@ class Environment(object):
         passes through one array at a time; until the set agrees again the
         stations are read up to the shortest array.
         """
+        for p in parameters:
+            if p.name == 'environment.waves.scale' and not (
+                    isinstance(p.value, (int, float))
+                    and not isinstance(p.value, bool)
+                    and math.isfinite(p.value) and p.value >= 0.0):
+                return SetParametersResult(
+                    successful=False,
+                    reason='environment.waves.scale must be a finite number, '
+                    '0 or more, got %r' % (p.value,))
         values = {p.name: p.value for p in parameters
                   if p.name.startswith(_TIDAL_PREFIX)}
         if not values:
@@ -335,6 +354,8 @@ class Environment(object):
                 self.tide_speed_factor = param.value
 
             # Wave parameters
+            if param.name == 'environment.waves.scale':
+                self.wave_scale = float(param.value)
             for axis in ('heave', 'roll', 'pitch'):
                 prefix = f'environment.waves.{axis}'
                 if param.name == f'{prefix}.amplitudes':
@@ -536,10 +557,11 @@ class Environment(object):
             self.wave_pitch_periods,
             self.wave_pitch_phases, t_sec)
 
+        scale = self.wave_scale
         return {
-            'heave': heave,
-            'roll': math.radians(roll_deg),
-            'pitch': math.radians(pitch_deg),
+            'heave': heave * scale,
+            'roll': math.radians(roll_deg * scale),
+            'pitch': math.radians(pitch_deg * scale),
         }
 
     def getEllipsoidalAltitude(self, timestamp: rclpy.time.Time) -> float:

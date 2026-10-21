@@ -23,6 +23,10 @@ from . import environment, geodesic, model
 _LOG_INTERVAL = 5.0
 
 
+# Standard gravity, for the apparent-gravity angles of heel and trim.
+G = 9.80665
+
+
 class _Excursion(Exception):
     """A state value left the finite numbers (or an operation failed on it)."""
 
@@ -102,12 +106,23 @@ class Dynamics(object):
         self.bucket_position = 0.0
         self.speed = 0.0
         self.yaw_rate = 0.0
+        self.heel = 0.0
+        self.trim = 0.0
         self.longitude = math.radians(lon)
         self.latitude = math.radians(lat)
 
         self.heading = math.radians(heading)
+        # Attitude, REP-103 about the boat's own axes: roll positive lifts
+        # the port side (starboard down), pitch positive is bow DOWN (a
+        # right-handed rotation about +y, port). The IMU publishes them as
+        # they are; cube_bathymetry's projector flips pitch to its bow-up
+        # convention at its own boundary.
         self.pitch = 0.0
         self.roll = 0.0
+        # The driving-induced parts of the attitude (heel in a turn, trim
+        # under throttle), each a lagged state in radians; the waves add.
+        self.heel = 0.0
+        self.trim = 0.0
         self.altitude = 0.0
 
         self.sog = 0.0
@@ -197,6 +212,12 @@ class Dynamics(object):
             self._recover('arithmetic failure', '{}: {}'.format(
                 type(e).__name__, e))
 
+        # Attitude from the boat's own driving: heel in a turn and trim under
+        # throttle, each lagged toward its target (implicit first-order step,
+        # so a long gap lands between the old value and the target, never
+        # past it). Both are 0 while their factors are 0.
+        self._update_heel_and_trim(delta_t, diagnostics)
+
         # Update altitude, roll, and pitch from environment
         if self.environment is not None:
             try:
@@ -212,15 +233,60 @@ class Dynamics(object):
                         self.name, type(e).__name__, e))
             else:
                 self.altitude = altitude
-                self.roll = waves['roll']
-                self.pitch = waves['pitch']
+                self.roll = waves['roll'] + self.heel
+                self.pitch = waves['pitch'] + self.trim
                 diagnostics['altitude'] = self.altitude
                 diagnostics['tide'] = tide
                 diagnostics['heave'] = waves['heave']
                 diagnostics['wave_roll'] = math.degrees(waves['roll'])
                 diagnostics['wave_pitch'] = math.degrees(waves['pitch'])
+        else:
+            self.roll = self.heel
+            self.pitch = self.trim
 
         return diagnostics
+
+    def _update_heel_and_trim(self, delta_t, diagnostics):
+        """Advance the heel and trim states toward their targets.
+
+        Heel: ``heel_sign * heel_factor * atan2(speed * yaw_rate, g)``, the
+        apparent-gravity angle of the lateral acceleration, clamped to
+        ``max_heel``. A positive yaw rate is a turn to starboard, and a
+        positive roll is starboard side down, so ``heel_sign`` +1 leans the
+        boat into the turn and -1 outward.
+
+        Trim: ``-(trim_factor * atan2(a, g) + running_trim * (v/vmax)^2)``,
+        clamped to ``max_trim``; the minus sign because pitch is positive
+        bow DOWN here (REP-103) and both terms are bow-up quantities.
+        """
+        m = self.model
+        heel_target = 0.0
+        if m.heel_factor > 0.0:
+            heel_target = (m.heel_sign * m.heel_factor
+                           * math.atan2(self.speed * self.yaw_rate, G))
+            cap = math.radians(m.max_heel)
+            heel_target = max(-cap, min(cap, heel_target))
+        trim_target = 0.0
+        if m.trim_factor > 0.0 or m.running_trim_deg != 0.0:
+            bow_up = m.trim_factor * math.atan2(self.a, G)
+            if m.max_speed > 0.0:
+                bow_up += (math.radians(m.running_trim_deg)
+                           * (self.speed / m.max_speed) ** 2)
+            cap = math.radians(m.max_trim)
+            trim_target = -max(-cap, min(cap, bow_up))
+        self.heel = self._lag(self.heel, heel_target, m.heel_time_constant,
+                              delta_t)
+        self.trim = self._lag(self.trim, trim_target, m.trim_time_constant,
+                              delta_t)
+        diagnostics['heel'] = math.degrees(self.heel)
+        diagnostics['trim'] = -math.degrees(self.trim)    # bow up positive
+
+    @staticmethod
+    def _lag(value, target, tau, delta_t):
+        """One implicit first-order step of ``value`` toward ``target``."""
+        if delta_t is None or tau <= 0.0:
+            return target
+        return value + (target - value) * delta_t / (tau + delta_t)
 
     def _resolve_contact(self, last_lat, last_long, delta_t, last_heading):
         """Let the contact resolver correct the sub-step just taken.

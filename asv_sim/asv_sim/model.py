@@ -113,6 +113,70 @@ class Model:
                 'capped at max_turn_rate.',
                 floating_point_range=[FloatingPointRange(
                     from_value=0.0, to_value=60.0, step=0.0)]))
+        # Attitude from the boat's own driving (issue #87 arcade feel, but
+        # physics-shaped): heel in a turn from the apparent-gravity angle of
+        # the lateral acceleration, trim from the surge acceleration and the
+        # speed. All default to 0 = off, so every existing model is unchanged.
+        node.declare_parameter(
+            self.ns('heel_factor'), 0.0,
+            ParameterDescriptor(
+                description='Roll in a turn as a fraction of the apparent-'
+                'gravity angle atan2(speed * yaw_rate, g); 0 = no heel (the '
+                'historical behaviour), 1 = the boat banks like a level '
+                'turn. Added to the wave roll.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=10.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('heel_sign'), 1.0,
+            ParameterDescriptor(
+                description='+1: the boat leans INTO the turn (a planing '
+                'hull, starboard side down in a turn to starboard); -1: '
+                'it leans outward (a displacement hull). Only +1 and -1 '
+                'are accepted.'))
+        node.declare_parameter(
+            self.ns('heel_time_constant'), 0.5,
+            ParameterDescriptor(
+                description='Seconds the heel takes to follow its target '
+                '(first-order lag, integrated implicitly; 0 = at once).',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=60.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('max_heel'), 45.0,
+            ParameterDescriptor(
+                description='Largest heel in degrees, either way, the '
+                'target is clamped to.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=90.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('trim_factor'), 0.0,
+            ParameterDescriptor(
+                description='Pitch under throttle as a fraction of '
+                'atan2(surge acceleration, g): bow up while accelerating, '
+                'bow down while braking; 0 = none. Added to the wave '
+                'pitch.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=10.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('running_trim_deg'), 0.0,
+            ParameterDescriptor(
+                description='Bow-up trim in degrees at max_speed, scaled '
+                'by (speed / max_speed)^2; negative trims the bow down.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=-45.0, to_value=45.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('trim_time_constant'), 0.5,
+            ParameterDescriptor(
+                description='Seconds the trim takes to follow its target '
+                '(first-order lag, integrated implicitly; 0 = at once).',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=60.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('max_trim'), 20.0,
+            ParameterDescriptor(
+                description='Largest trim in degrees, either way, the '
+                'target is clamped to.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=60.0, step=0.0)]))
         node.declare_parameter(
             self.ns('yaw_inertia_coefficient'), 1.0,
             ParameterDescriptor(
@@ -216,6 +280,24 @@ class Model:
                 reason='models.{}: yaw_time_constant must be a finite '
                 'number of seconds, 0 or more, got {!r}'.format(
                     self.name, tau))
+        sign = values.get(self.ns('heel_sign'), 1.0)
+        if not (isinstance(sign, (int, float)) and not isinstance(sign, bool)
+                and sign in (1.0, -1.0)):
+            return SetParametersResult(
+                successful=False,
+                reason='models.{}: heel_sign must be 1.0 (into the turn) '
+                'or -1.0 (outward), got {!r}'.format(self.name, sign))
+        for key in ('heel_factor', 'heel_time_constant', 'max_heel',
+                    'trim_factor', 'running_trim_deg', 'trim_time_constant',
+                    'max_trim'):
+            v = values.get(self.ns(key))
+            if v is not None and not (
+                    isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and math.isfinite(v)):
+                return SetParametersResult(
+                    successful=False,
+                    reason='models.{}: {} must be a finite number, got '
+                    '{!r}'.format(self.name, key, v))
         n = values.get(self.ns('drag_exponent'), 3.0)
         if not (isinstance(n, (int, float)) and not isinstance(n, bool)
                 and math.isfinite(n) and 1.0 <= n <= 4.0):
@@ -289,6 +371,11 @@ class Model:
                 self.yaw_inertia_coefficient = param.value
             if param.name == self.ns('yaw_time_constant'):
                 self.yaw_time_constant = param.value
+            for key in ('heel_factor', 'heel_sign', 'heel_time_constant',
+                        'max_heel', 'trim_factor', 'running_trim_deg',
+                        'trim_time_constant', 'max_trim'):
+                if param.name == self.ns(key):
+                    setattr(self, key, float(param.value))
             if param.name == self.ns('thrust_noise'):
                 self.thrust_noise = param.value
                 need_update = True
