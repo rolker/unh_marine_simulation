@@ -10,8 +10,10 @@
 # demo launch reads length and beam from here for platform_sender); the drive
 # is arcade (umbrella #87): a prop, no idle and no clutch (a released stick
 # gives no thrust and the stopped prop brakes the boat, so it does not coast for
-# hundreds of metres as the cubic drag alone would let it), a 100 m/s top
-# speed to try (the 10 m/s tuning is kept in the comments), power scaled with
+# hundreds of metres as the cubic drag alone would let it), a 40 m/s top
+# speed (100 was tried on 2026-10-21: with linear drag the coast time constant
+# is max_speed over the peak acceleration, 10 s, and a released stick felt
+# like no brake; the 10 m/s tuning is kept in the comments), power scaled with
 # the speed (peak acceleration is max_power / max_speed / mass), the full-rpm
 # wash 1.5 times the top speed (max_rpm / prop_pitch) so a stopped prop brakes
 # at about 0.8 of the peak acceleration at top speed (it fades with speed
@@ -41,12 +43,12 @@ asv_sim:
     nav_update_divisor:                 3
 
     models.demo.max_rpm:                3200.0
-    models.demo.max_power:              2000000.0 # 20 kN at 100 m/s: 10 m/s2 on 2000 kg (10 m/s: 77000.0)
+    models.demo.max_power:              800000.0  # 20 kN at 40 m/s: 10 m/s2 on 2000 kg (10 m/s: 77000.0; 100 m/s: 2000000.0)
     models.demo.idle_rpm:               0.0       # stick released = no thrust
     models.demo.clutch_engagement_rpm:  0.0       # no clutch: thrust from the first rpm
     models.demo.gearbox_ratio:          1.0
     models.demo.propulsion_type:        prop
-    models.demo.prop_pitch:             21.333    # 3200 rpm / 21.333 = 150 m/s wash (10 m/s: 213.333)
+    models.demo.prop_pitch:             53.333    # 3200 rpm / 53.333 = 60 m/s wash, 1.5 x top speed (10 m/s: 213.333; 100 m/s: 21.333)
     # Reverse thrust as a fraction of forward. In reverse the wash is
     # wash * sqrt(fraction), so at speed v the reverse thrust is
     # prop_coefficient * (fraction * wash^2 + v^2): at 100 m/s and 0.2 that
@@ -56,14 +58,16 @@ asv_sim:
     models.demo.bucket_efficiency:      0.6
     models.demo.bucket_change_rate:     0.5
     models.demo.max_rpm_change_rate:    6400.0    # 0.5 s from stop to full rpm
-    models.demo.max_speed:              100.0     # (10 m/s: 10.0)
+    models.demo.max_speed:              40.0      # (10 m/s: 10.0; 100 m/s: 100.0)
     # Linear hull drag instead of the cubic law, so a released stick slows
     # the boat at every speed, not only near the top: the coast-down and the
     # launch then share one time constant, max_speed / (max_force / mass) =
-    # max_speed^2 * mass / max_power: 10 s at this file's 100 m/s and
-    # 10 m/s^2 (from 30 m/s to 3 m/s in 23 s). Shorten both by lowering
-    # max_speed or raising max_power, e.g. 60 m/s with max_power 1440000.0
-    # and prop_pitch 35.556 (wash 1.5 x top speed) gives 5 s; all live.
+    # max_speed^2 * mass / max_power: 4 s at this file's 40 m/s and 10 m/s^2
+    # (the speed halves every 2.8 s; from 30 m/s to 3 m/s in 9 s). At 100 m/s
+    # it was 10 s, which read as no brake. Shorten or lengthen by moving
+    # max_speed with max_power and prop_pitch together (wash 1.5 x top
+    # speed); all live. The coast-down cannot be shorter than the launch with
+    # linear drag; a separate throttle-off brake would decouple them.
     models.demo.drag_exponent:          1.0
     models.demo.mass:                   2000.0
     models.demo.max_rudder_angle:       33.0
