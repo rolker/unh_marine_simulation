@@ -855,9 +855,10 @@ def generate_launch_description():
         declare('line_spacing', TextSubstitution(text=''),
                 'Watchdog: metres between survey lines. Empty: the demo value in '
                 'config/demo_params.yaml.'),
-        declare('tide_speed_factor', TextSubstitution(text='10'),
-                'Tide speed multiplier (10 = ~75 min cycle, 3600 = ~12 sec cycle, '
-                '1 = real-time, 0 = a frozen tide).'),
+        declare('tide_speed_factor', TextSubstitution(text='248'),
+                'Tide speed multiplier on the constituent speeds: 248 = one M2 cycle every '
+                '3.0 minutes (745.2 min / 248), 10 = about 75 min, 1 = real time, '
+                '0 = a frozen tide.'),
         declare('charted_objects', TextSubstitution(text='true'),
                 'true: piers, pontoons, piles, buoys, beacons, rocks and wrecks of the ENC cells '
                 'installed with asv_sim block the boats; false: they do not.'),
@@ -870,8 +871,11 @@ def generate_launch_description():
                 'else the packaged 5 m chart grid.' % DEMO_GRID),
         declare('ping_interval', TextSubstitution(text='0.2'),
                 'Seconds between simulated multibeam pings.'),
-        declare('beam_count', TextSubstitution(text='120'),
-                'Beams per simulated multibeam ping.'),
+        declare('beam_count', TextSubstitution(text='60'),
+                'Beams per simulated multibeam ping. At the demo cell size of 2 m a 150 degree '
+                'swath is about 96 m wide in 13 m of water, so 60 beams is 1.6 m across-track '
+                'spacing, still finer than a cell everywhere shallower than about 25 m, and it '
+                'halves the sounding rate into the one CUBE.'),
         declare('swath_angle', TextSubstitution(text='150'),
                 'Full swath angle of the simulated multibeam in degrees (0 < angle < 180). '
                 'The demo opens it from the mbes_sim default of 120 so the boats paint the '

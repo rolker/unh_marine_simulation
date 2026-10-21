@@ -787,10 +787,15 @@ def test_every_boat_feeds_the_one_cube_and_runs_no_cube_of_its_own(
                for d in soundings)
 
 
-def test_cell_size_is_the_cube_launchs_argument_not_this_ones():
+def test_the_demo_defaults_pin_the_tide_and_the_beam_count():
     declared = {a.name: a for a in demo.generate_launch_description().entities
                 if isinstance(a, DeclareLaunchArgument)}
-    assert 'cell_size' not in declared
+    # 248: one M2 cycle (745.24 min at 28.984 degrees per hour) every 3.0 minutes
+    assert declared['tide_speed_factor'].default_value[0].text == '248'
+    assert 745.24 / 248 == pytest.approx(3.0, abs=0.01)
+    # 60 beams over a 150 degree swath: 1.6 m across-track in 13 m of water, under the 2 m cell
+    assert declared['beam_count'].default_value[0].text == '60'
+    assert 'cell_size' not in declared          # the cube launch's, not this one's
 
 
 # -- the lifecycle guard (issue 96) ----------------------------------------------------------
