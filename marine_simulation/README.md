@@ -168,6 +168,9 @@ headless` would start duplicates of the boats (stop the orphans first).
 ### CAMP starts in a known state
 
 CAMP keeps its view, layer lists and layer settings in a Qt settings file.
+(CAMP also starts with its left column snapped shut, CAMP's `--hide-left-panel`, so the map
+has the window: `camp_hide_left_panel:=false` on `demo_camp_launch.py` keeps it open. CAMP
+never remembers this; it keeps no splitter state.)
 The demo gives CAMP its own settings directory (`demo_camp_launch.py`, the manager's `camp` group)
 (`XDG_CONFIG_HOME=~/.local/state/marine_simulation_demo/xdg_config`) and writes
 that file on every start (from the template, keeping only what CAMP saved of its window

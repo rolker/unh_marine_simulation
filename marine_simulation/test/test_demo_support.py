@@ -539,8 +539,8 @@ def test_camp_actions_seed_the_private_settings_and_empty_the_tile_cache(
         monkeypatch, tmp_path, roster):
     monkeypatch.setenv('HOME', str(tmp_path))
     started = []
-    monkeypatch.setattr(demo, 'camp_node', lambda home, project='': started.append(
-        (home, project)) or 'camp-node')
+    monkeypatch.setattr(demo, 'camp_node', lambda home, project='', hide_left_panel=False:
+                        started.append((home, project, hide_left_panel)) or 'camp-node')
     cache = pathlib.Path(demo.cache_dir(str(tmp_path)))
     cache.mkdir(parents=True)
     (cache / demo.ROOT_MARKER).write_text('x')
@@ -552,7 +552,7 @@ def test_camp_actions_seed_the_private_settings_and_empty_the_tile_cache(
                                  CAMP_LAYOUT)
 
     actions = start(POLYGON)
-    assert started == [(demo.settings_root(str(tmp_path)), POLYGON)]
+    assert started == [(demo.settings_root(str(tmp_path)), POLYGON, False)]
     assert actions[-1] == 'camp-node'
     assert any(isinstance(a, LogInfo) and 'CAMP map view' in ''.join(
         getattr(part, 'text', '') for part in a.msg) for a in actions)
@@ -562,6 +562,31 @@ def test_camp_actions_seed_the_private_settings_and_empty_the_tile_cache(
     for boat in roster:
         assert demo.live_layer_key(boat.name) + '\\live_enabled=true' in conf
     assert not (cache / 'old_tile.bin').exists() and (cache / demo.ROOT_MARKER).is_file()
+
+
+def test_camp_actions_pass_the_hidden_left_panel_to_the_node(monkeypatch, tmp_path, roster):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    started = []
+    monkeypatch.setattr(demo, 'camp_node', lambda home, project='', hide_left_panel=False:
+                        started.append(hide_left_panel) or 'camp-node')
+    demo.camp_actions(roster, str(CONFIG / 'demo_camp_profile.conf'),
+                      str(CONFIG / 'demo_camp_view.yaml'), hide_left_panel=True)
+    assert started == [True]
+
+
+def test_the_camp_node_hides_the_left_panel_only_when_asked(monkeypatch, tmp_path):
+    monkeypatch.setattr(demo, 'get_package_share_directory', lambda p: str(tmp_path / p))
+    plain = demo.camp_node(str(tmp_path), 'target.json').cmd
+    hidden = demo.camp_node(str(tmp_path), 'target.json', hide_left_panel=True).cmd
+
+    def texts(cmd):
+        return [''.join(getattr(part, 'text', '') for part in piece) for piece in cmd]
+
+    assert demo.CAMP_HIDE_LEFT_PANEL not in texts(plain)
+    flagged = texts(hidden)
+    assert demo.CAMP_HIDE_LEFT_PANEL in flagged
+    # the option comes before the files, where CAMP's main.cpp reads options first
+    assert flagged.index(demo.CAMP_HIDE_LEFT_PANEL) < flagged.index('target.json')
 
 
 def test_camp_actions_refuse_a_missing_profile(tmp_path, roster):
@@ -844,7 +869,7 @@ def test_the_scale_is_clamped_to_camps_limits():
 def test_camp_actions_fit_the_view_to_the_polygon_in_the_settings_it_writes(
         monkeypatch, tmp_path, roster):
     monkeypatch.setenv('HOME', str(tmp_path))
-    monkeypatch.setattr(demo, 'camp_node', lambda home, project='': 'camp-node')
+    monkeypatch.setattr(demo, 'camp_node', lambda *a, **k: 'camp-node')
     monkeypatch.setattr(demo, 'camp_window_size', lambda layout, runner=None: (BIG_SCREEN, 'x'))
     demo.camp_actions(roster, str(CONFIG / 'demo_camp_profile.conf'),
                       str(CONFIG / 'demo_camp_view.yaml'), POLYGON,
@@ -945,7 +970,7 @@ def test_without_a_saved_view_the_view_is_generated_and_a_saved_window_still_kep
 
 def _start_camp(monkeypatch, tmp_path, roster, fresh=False):
     monkeypatch.setenv('HOME', str(tmp_path))
-    monkeypatch.setattr(demo, 'camp_node', lambda home, project='': 'camp-node')
+    monkeypatch.setattr(demo, 'camp_node', lambda *a, **k: 'camp-node')
     actions = demo.camp_actions(roster, PROFILE_TEMPLATE,
                                 str(CONFIG / 'demo_camp_view.yaml'), POLYGON, CAMP_LAYOUT,
                                 fresh=fresh)
@@ -1087,7 +1112,7 @@ def test_a_refused_reset_touches_nothing(monkeypatch, tmp_path):
 def test_fresh_is_not_consumed_by_a_start_that_failed(monkeypatch, tmp_path, roster):
     _write_saved(tmp_path)
     monkeypatch.setenv('HOME', str(tmp_path))
-    monkeypatch.setattr(demo, 'camp_node', lambda home, project='': 'camp-node')
+    monkeypatch.setattr(demo, 'camp_node', lambda *a, **k: 'camp-node')
     real = demo.seed_camp_settings
 
     def failing(root, profile, home=None):

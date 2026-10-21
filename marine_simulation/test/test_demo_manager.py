@@ -233,15 +233,16 @@ def _camp_start(monkeypatch, tmp_path, **arguments):
     monkeypatch.setattr(demo, 'running_camp_pids', lambda *a, **k: [])
     started = []
     monkeypatch.setattr(demo, 'camp_node',
-                        lambda settings_home, project_file='': started.append(
-                            (settings_home, project_file)) or 'camp-node')
+                        lambda settings_home, project_file='', hide_left_panel=False:
+                        started.append((settings_home, project_file, hide_left_panel))
+                        or 'camp-node')
     demo.release_demo_locks()
     context = LaunchContext()
     values = {'boats': '', 'roster_file': str(ROSTER),
               'camp_profile': str(PACKAGE / 'config' / 'demo_camp_profile.conf'),
               'camp_view_config': str(PACKAGE / 'config' / 'demo_camp_view.yaml'),
               'layout_config': str(PACKAGE / 'config' / 'demo_layout.yaml'), 'camp_fresh': 'false',
-              'target_area_file': str(POLYGON)}
+              'camp_hide_left_panel': 'true', 'target_area_file': str(POLYGON)}
     values.update(arguments)
     context.launch_configurations.update(values)
     try:
@@ -259,7 +260,8 @@ def test_the_camp_group_runs_the_demo_camp_launch(spec):
 
 def test_manager_camp_gets_the_private_settings_directory(monkeypatch, tmp_path):
     demo, actions, started = _camp_start(monkeypatch, tmp_path)
-    assert started == [(demo.settings_root(str(tmp_path)), str(POLYGON))]
+    # the demo's default: the left panel snapped shut (camp_hide_left_panel true)
+    assert started == [(demo.settings_root(str(tmp_path)), str(POLYGON), True)]
     assert actions[-1] == 'camp-node'
     conf = pathlib.Path(demo.settings_root(str(tmp_path)), 'UNH-CCOMJHC',
                         'CCOMAutonomousMissionPlanner.conf')
@@ -330,7 +332,7 @@ def test_manager_camp_restarts_keep_the_manager_lock(monkeypatch, tmp_path, held
             'camp_profile': str(PACKAGE / 'config' / 'demo_camp_profile.conf'),
             'camp_view_config': str(PACKAGE / 'config' / 'demo_camp_view.yaml'),
             'layout_config': str(PACKAGE / 'config' / 'demo_layout.yaml'), 'camp_fresh': 'false',
-            'target_area_file': str(POLYGON)})
+            'camp_hide_left_panel': 'true', 'target_area_file': str(POLYGON)})
         assert module.launch_setup(context)[-1] == 'camp-node'
     del first, second
     import gc
@@ -338,6 +340,21 @@ def test_manager_camp_restarts_keep_the_manager_lock(monkeypatch, tmp_path, held
     with open(_lock_path(tmp_path), 'w') as other:    # still held: a third party is refused
         with pytest.raises(BlockingIOError):
             fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_the_manager_can_keep_the_left_panel_open(monkeypatch, tmp_path):
+    demo, actions, started = _camp_start(monkeypatch, tmp_path, camp_hide_left_panel='false')
+    assert started[0][2] is False
+
+
+def test_the_camp_launch_declares_the_hidden_left_panel_on_by_default():
+    from launch.actions import DeclareLaunchArgument
+    from launch import LaunchContext
+    module = _camp_launch_module()
+    declared = {e.name: e for e in module.generate_launch_description().entities
+                if isinstance(e, DeclareLaunchArgument)}
+    default = declared['camp_hide_left_panel'].default_value
+    assert ''.join(s.perform(LaunchContext()) for s in default) == 'true'
 
 
 def test_the_camp_launch_does_not_take_the_lock():

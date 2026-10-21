@@ -779,9 +779,22 @@ def write_scorer_parameters(template_path: str, boats: Sequence, out_dir: str) -
 
 # --- CAMP and window placement ------------------------------------------------------
 
-def camp_node(settings_home: str, project_file: str = '') -> Node:
-    """Return CAMP started like ``camp_launch.py`` does, on the demo settings."""
+CAMP_HIDE_LEFT_PANEL = '--hide-left-panel'   # CAMP's only option (camp main.cpp)
+
+
+def camp_node(settings_home: str, project_file: str = '', hide_left_panel: bool = False) -> Node:
+    """
+    Return CAMP started like ``camp_launch.py`` does, on the demo settings.
+
+    ``hide_left_panel`` starts CAMP with its left column (logo, ROS link, platforms, mission
+    and layer trees) snapped shut, so the map has the window. CAMP keeps no splitter state
+    (its ``MainWindow/state`` is toolbars and docks), so this is per start and never
+    remembered: ``carry_over`` can copy nothing of it, and a start without the option opens
+    the column as the operator last left it.
+    """
     arguments = [os.path.join(get_package_share_directory('camp'), 'workspace') + '/']
+    if hide_left_panel:
+        arguments.append(CAMP_HIDE_LEFT_PANEL)
     if project_file:
         arguments.append(project_file)  # main.cpp opens an argument ending in .json
     return Node(package='camp', executable='CCOMAutonomousMissionPlanner', name='camp',
@@ -793,7 +806,8 @@ _FRESH_APPLIED: List[bool] = []   # set once --camp-fresh has been honoured in t
 
 
 def camp_actions(boats: Sequence, camp_profile: str, camp_view_config: str,
-                 target_file: str = '', layout_config: str = '', fresh: bool = False) -> list:
+                 target_file: str = '', layout_config: str = '', fresh: bool = False,
+                 hide_left_panel: bool = False) -> list:
     """
     Return the actions that start CAMP on the demo's own settings and tile cache.
 
@@ -801,7 +815,8 @@ def camp_actions(boats: Sequence, camp_profile: str, camp_view_config: str,
     live tile cache, so nothing of the operator's settings or of an earlier session's coverage
     shows. What CAMP saved of its own window (geometry, state) and map view when it last closed
     is carried over, unless ``fresh``; the view is generated (fitted to the target) only when
-    none is saved. Used by the launch manager's ``camp`` group (``demo_camp_launch.py``); the
+    none is saved. ``hide_left_panel`` is passed to :func:`camp_node` (per start, never
+    remembered). Used by the launch manager's ``camp`` group (``demo_camp_launch.py``); the
     last action is the CAMP node.
     """
     require_file(camp_profile, 'camp_profile')
@@ -825,7 +840,7 @@ def camp_actions(boats: Sequence, camp_profile: str, camp_view_config: str,
     if fresh:
         _FRESH_APPLIED.append(True)       # consumed only once the start has really happened
     reset_state_dir(cache_dir(), CACHE_DIR_NAME)
-    camp = camp_node(root, target_file)
+    camp = camp_node(root, target_file, hide_left_panel=hide_left_panel)
     view_text = ('CAMP map view: %s' % how if lat is None else
                  'CAMP map view: %.6f, %.6f at scale %.4f, %s' % (lat, lon, scale, how))
     return [LogInfo(msg='CAMP settings: %s' % root),

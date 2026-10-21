@@ -68,7 +68,8 @@ def launch_setup(context, *args, **kwargs):
     return demo_support.camp_actions(
         boats, arg('camp_profile'), arg('camp_view_config'), target_file,
         os.path.abspath(os.path.expanduser(arg('layout_config'))) if arg('layout_config') else '',
-        fresh=roster.parse_bool(arg('camp_fresh'), 'camp_fresh'))
+        fresh=roster.parse_bool(arg('camp_fresh'), 'camp_fresh'),
+        hide_left_panel=roster.parse_bool(arg('camp_hide_left_panel'), 'camp_hide_left_panel'))
 
 
 def generate_launch_description():
@@ -97,5 +98,9 @@ def generate_launch_description():
             description='true: discard the window and view CAMP saved last time (a first start).'),
         DeclareLaunchArgument('target_area_file', default_value=TextSubstitution(text=''),
                               description='Saved CAMP .json to open (optional).'),
+        DeclareLaunchArgument(
+            'camp_hide_left_panel', default_value='true',
+            description='true: CAMP starts with its left column snapped shut (the map has '
+                        'the window). Per start, never remembered by CAMP.'),
         OpaqueFunction(function=launch_setup),
     ])
