@@ -14,7 +14,9 @@
 # wash 1.5 times the top speed (max_rpm / prop_pitch) so a stopped prop brakes
 # at about 0.8 of the peak acceleration at top speed (it fades with speed
 # squared, so the stick pulled back is the real brake), and fast rpm and
-# rudder slews.
+# rudder slews. The prop yaw rate is capped at max_turn_rate and follows the
+# rudder with a yaw_time_constant lag, and a boat that touches the shore
+# stops dead (collision.stop_on_terrain) instead of sliding along it.
 # Every key here is a declared Model parameter, so it can be changed live with
 #   ros2 param set /asv_sim models.demo.<name> <value>
 # (Dynamics reads the Model attributes on every update). asv_sim/test/
@@ -39,24 +41,34 @@ asv_sim:
     models.demo.gearbox_ratio:          1.0
     models.demo.propulsion_type:        prop
     models.demo.prop_pitch:             21.333    # 3200 rpm / 21.333 = 150 m/s wash (10 m/s: 213.333)
-    models.demo.bucket_efficiency:      0.2       # reverse thrust fraction (brake + astern)
+    # Reverse thrust as a fraction of forward. In reverse the wash is
+    # wash * sqrt(fraction), so at speed v the reverse thrust is
+    # prop_coefficient * (fraction * wash^2 + v^2): at 100 m/s and 0.2 that
+    # was barely more than the stopped-prop brake alone (56.6 vs 45.9 m/s
+    # left after 5 s), which read as "reverse does nothing". 1.0 makes
+    # reverse as strong as forward.
+    models.demo.bucket_efficiency:      0.6
     models.demo.bucket_change_rate:     0.5
     models.demo.max_rpm_change_rate:    6400.0    # 0.5 s from stop to full rpm
     models.demo.max_speed:              100.0     # (10 m/s: 10.0)
     models.demo.mass:                   2000.0
     models.demo.max_rudder_angle:       33.0
     models.demo.max_rudder_change_rate: 90.0      # 0.37 s to full rudder
-    # The prop yaw rate is rudder_coefficient * water speed over the rudder
-    # * sin(rudder) / rudder_distance: at 10 m/s about 39 deg/s, at 3 m/s 12;
-    # at 100 m/s the turn radius is speed / rate, so 0.25 gives a 15 m radius
-    # only on paper: the rudder slew and the hull footprint set it in practice.
-    # (max_turn_rate only shapes the jet branch; kept for a switch back.)
+    # The rudder asks for rudder_coefficient * water speed over the rudder
+    # * sin(rudder) / rudder_distance (a fixed 15 m radius with 0.25: 39 deg/s
+    # at 10 m/s, 373 at 100, far too snappy at speed). max_turn_rate caps
+    # that, so above about 4 m/s the radius grows with the speed (190 m at
+    # 100 m/s), and yaw_time_constant is the lag the boat follows it with.
     models.demo.rudder_coefficient:     0.25
-    models.demo.max_turn_rate:          25.0
+    models.demo.max_turn_rate:          30.0      # deg/s cap on the yaw rate
+    models.demo.yaw_time_constant:      0.5       # s to follow the rudder (0: at once)
     models.demo.rudder_distance:        2.0
 
     # Contact footprint and draft (issue #111): the C-Worker 4 hull, as in
     # cw4.yaml. A boat grounds where grid depth + tide is less than the draft.
+    # A boat that touches the shore stops dead (any angle) rather than
+    # sliding along it at speed, which at 100 m/s looked like no collision.
+    collision.stop_on_terrain:          true
     models.demo.length:                 4.0
     models.demo.beam:                   1.7
     models.demo.draft:                  0.4
