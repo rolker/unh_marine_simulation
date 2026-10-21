@@ -15,6 +15,15 @@
 
 asv_sim:
   ros__parameters:
+    # Dynamics at 20 Hz and the navigation outputs on EVERY update (20 Hz nav,
+    # against the node default of every 4th = 5 Hz). mru_transform publishes
+    # odom per nav message and mbes_sim positions each ping from the last odom,
+    # so the nav rate is what places pings along the track: at 5 Hz a boat at
+    # 10 m/s pinged faster than that stacks pings 2 m apart on the same spot.
+    # 25.0 is the next thing to try (live: ros2 param set /asv_sim update_rate 25.0).
+    update_rate:                        20.0
+    nav_update_divisor:                 1
+
     models.demo.max_rpm:                3200.0
     models.demo.max_power:              21300.0
     models.demo.idle_rpm:               750.0
