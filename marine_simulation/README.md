@@ -893,7 +893,7 @@ area unless `line_heading_deg` says otherwise, pulled in from the boundary by `e
 (40 m, the run-out for the turn-around at speed, see the nav section; measured square to the
 edge, so the clearance is the margin at an oblique boundary too), alternating direction, and
 sends them as a CAMP `SurveyPattern` (one `TrackLine` per segment; a concave outline gives
-several segments on one line) at `survey_speed_knots` (38.9, that is 20.0 m/s): the plan
+several segments on one line) at `survey_speed_knots` (38.8, that is 19.96 m/s; 38.9 came to 20.012 m/s, which the follower's hard 20.0 m/s bound rejected on the first live run, leaving its own default): the plan
 `mission_manager` reads from `marine/mission_manager/command`, so a real boat would run the same
 thing. The shipped target (1.78 km2) at 60 m is about 29.6 km of lines, 7.4 km per boat over
 four boats, about 6 minutes at 20 m/s plus the turns (derived, not measured); a finished section

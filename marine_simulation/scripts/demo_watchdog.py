@@ -74,13 +74,13 @@ AREA_RETRY_SECONDS = 30.0
 
 # The demo's values (config/demo_params.yaml sets the same; the launch may override a few).
 # 60 m lines against a 150 degree swath (about 96 m wide in 13 m of water), a 40 m margin so
-# the turn-around stays inside the area, 38.9 knots = 20.0 m/s (the crabbing path follower's
-# upper bound on default_speed).
+# the turn-around stays inside the area, 38.8 knots = 19.96 m/s, just under the crabbing path
+# follower's hard 20.0 m/s upper bound on default_speed (38.9 kn = 20.012 m/s was rejected).
 SECTION_DEFAULTS = {
     'line_spacing': 60.0,
     'edge_margin': 40.0,
     'min_line_length': 30.0,
-    'survey_speed_knots': 38.9,
+    'survey_speed_knots': 38.8,
     'line_heading_deg': float('nan'),
 }
 

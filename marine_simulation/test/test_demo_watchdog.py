@@ -146,7 +146,11 @@ def test_the_demo_file_sizes_the_survey_for_60_m_lines_at_20_m_per_s():
     values = _demo_watchdog_values()
     assert values['line_spacing'] == 60.0
     assert values['edge_margin'] == 40.0            # run-out for the slowed turn-around
-    assert values['survey_speed_knots'] * 0.514444 == pytest.approx(20.0, abs=0.05)
+    speed = values['survey_speed_knots'] * 0.514444
+    assert speed == pytest.approx(20.0, abs=0.05)
+    # the crabbing path follower refuses FollowPath.default_speed above 20.0 exactly (seen
+    # live with 38.9 kn = 20.012 m/s), so the configured speed must convert to at most 20.0
+    assert speed <= 20.0
     assert values['idle_timeout'] == 5.0            # the rehearsal's quick hand-over
 
 

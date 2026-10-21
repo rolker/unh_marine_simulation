@@ -126,7 +126,7 @@
 # 150 degree sonar's swath is about 96 m wide in 13 m of water and 45 m in 6 m, so 60 m
 # overlaps in the channel and leaves gaps on the shallow edges), edge_margin shorter at both
 # ends of a line (40 m: room for the turn-around inside the area, see the README), driven at
-# survey_speed_knots (38.9 kn = 20.0 m/s, the crabbing path follower's hard upper bound on
+# survey_speed_knots (38.8 kn = 19.96 m/s, just under the crabbing path follower's hard upper bound of 20.0 m/s on
 # default_speed; the boat model's top speed is 100 m/s); line_heading_deg NaN means along
 # the long side of the area. idle_timeout 5 s is the demo's quick hand-over to the survey for
 # the nav rehearsal (it was 30 s, which is what a real pad-less boat would want). A finished
@@ -143,7 +143,7 @@
     line_spacing: 60.0
     edge_margin: 40.0
     min_line_length: 30.0
-    survey_speed_knots: 38.9
+    survey_speed_knots: 38.8
     on_complete: repeat
     repeat_delay: 10.0
     failed_repeat_delay: 120.0
