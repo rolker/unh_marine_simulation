@@ -609,6 +609,49 @@ def test_the_recoveries_are_limited_per_hand_over_and_reset_by_the_next_one():
     assert b.core.on_aground(b.now)[0] == ('mode', 'standby')
 
 
+def test_out_of_recoveries_a_stuck_boat_goes_back_to_its_start_and_is_handed_over_again():
+    b = _surveying(recover_reverse_s=1.0, recover_max=1, teleport_when_stuck=True)
+    assert b.core.on_aground(b.now)[0] == ('mode', 'standby')
+    b.run(2.0)
+    b.tasks(2)
+    b.take()
+    actions = b.core.on_aground(b.now)
+    assert actions[0] == ('mode', 'manual') and actions[-1] == ('reset', '')
+    assert ('command', 'clear_tasks') in actions
+    assert b.core.state == wc.MANUAL and b.core.mission_state == wc.NOT_LOADED
+    assert any('stuck, back to the start' in line for line in b.log)
+    assert b.core.snapshot(b.now)['recoveries'] == 0
+    assert b.core.snapshot(b.now)['teleports'] == 1
+    b.run(4.0)                                                   # the idle time runs
+    assert b.core.state == wc.MANUAL
+    b.run(2.0)
+    assert b.core.state == wc.AUTONOMOUS and b.core.reason == wc.REASON_IDLE
+    b.tasks(3)
+    assert b.core.on_aground(b.now)[0] == ('mode', 'standby')      # a fresh budget
+
+
+def test_a_section_whose_every_line_failed_goes_back_to_the_start_at_once():
+    b = Boat(missing_pad_grace=1.0, failed_repeat_delay=100.0, teleport_when_stuck=True)
+    b.run(3.0, joy=None)
+    b.take()
+    b.tasks(1, failed=(0, 1, 2))
+    out = b.take()
+    assert ('reset', '') in out and out[0] == ('mode', 'manual')
+    assert b.core.snapshot(b.now)['teleports'] == 1
+    b.run(3.0, joy=None)                        # no pad: handed over again at once
+    assert b.core.state == wc.AUTONOMOUS and len(b.sent) == 2
+
+
+def test_without_teleport_the_exhausted_and_failed_cases_behave_as_before():
+    b = _surveying(recover_reverse_s=1.0, recover_max=1)
+    b.core.on_aground(b.now)
+    b.run(2.0)
+    b.tasks(2)
+    b.take()
+    assert b.core.on_aground(b.now) == []
+    assert b.core.state == wc.AUTONOMOUS and b.core.snapshot(b.now)['teleports'] == 0
+
+
 def test_a_touch_of_the_pad_during_a_recovery_hands_the_boat_back():
     b = _surveying(recover_reverse_s=4.0)
     b.do(b.core.on_aground(b.now))

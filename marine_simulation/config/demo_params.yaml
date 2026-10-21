@@ -156,12 +156,19 @@
 # object contact from asv_sim, or a line the navigator gives up) is recovered: helm in
 # standby, mission cleared, recover_reverse_s of half reverse (6 s: a 35 m hull at about
 # 2.7 m/s2 astern backs off some 50 m), then the section again, at most recover_max (6)
-# times per hand-over; the boat keeper (400 m outside the area) is the backstop. With
-# costmap_yaml (the launch passes the nav2 map it built, with the origin it was built at)
-# the lines are also clipped to that map's free cells with map_clearance_m (20 m) to spare:
-# the depth clip is one-dimensional along the line, the map's obstacles are grown in two,
-# and on run 5 of 2026-10-21 a line end 27 m from the nearest shallow cell passed the depth
-# clip and sat on an occupied cell, where the planner refused every plan.
+# times per hand-over; then, with teleport_when_stuck, the boat is sent back to its start
+# (the simulator's per-boat reset, the keeper's topic) and handed over again after the
+# idle time, as it is when a section ends with every line failed (run 6 of 2026-10-21:
+# 'section ... complete (7 lines, 7 failed)' with the boat on the beach for good); the
+# boat keeper (400 m outside the area) is the backstop. With costmap_yaml (the launch
+# passes the nav2 map it built, with the origin it was built at) the lines are also
+# clipped to the map's free cells with map_clearance_m to spare: the depth clip is
+# one-dimensional along the line, the map's obstacles are grown in two, and on run 5 of
+# 2026-10-21 a line end 27 m from the nearest shallow cell passed the depth clip and sat
+# on an occupied cell, where the planner refused every plan. 60 m (was 20): the follower
+# runs a line to its end at 20 m/s and the next transit is planned from wherever the
+# boat coasts to, so the end wants two boat lengths of free water beyond the map's
+# caution band (which is itself 30 m).
 # section_index/section_count, boat, map_frame and grid_file come from the launch (the boats
 # that run, in roster order; the resolved mbes_grid_file).
 /**/demo_watchdog:
@@ -176,9 +183,10 @@
     survey_speed_knots: 38.8
     min_depth_m: 2.0
     shore_margin_m: 50.0
-    map_clearance_m: 20.0
+    map_clearance_m: 60.0
     recover_reverse_s: 6.0
     recover_max: 6
+    teleport_when_stuck: true
     on_complete: repeat
     repeat_delay: 10.0
     failed_repeat_delay: 120.0

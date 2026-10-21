@@ -330,6 +330,15 @@ def test_the_costmap_map_clips_the_lines_through_the_planner(node, monkeypatch, 
 
 def test_the_map_clearance_is_a_demo_value_the_script_knows():
     values = _demo_watchdog_values()
-    assert values['map_clearance_m'] == 20.0
-    # the recovery budget of the demo: six tries of six seconds of half reverse
+    # two boat lengths of free water past the map's 30 m caution band (run 6, 2026-10-21)
+    assert values['map_clearance_m'] == 60.0
+    # the recovery budget of the demo: six tries of six seconds of half reverse, then the
+    # boat goes back to its start rather than sit on the beach
     assert values['recover_reverse_s'] == 6.0 and values['recover_max'] == 6
+    assert values['teleport_when_stuck'] is True
+
+
+def test_a_reset_action_is_published_on_the_simulators_per_boat_reset_topic(node):
+    assert node.reset_pub.topic_name == '/asv_sim/testboat/sim_reset'
+    node.perform([('reset', '')])                                 # no exception: published
+    assert node.core.p.teleport_when_stuck is False                # the core default

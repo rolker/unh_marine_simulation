@@ -77,7 +77,7 @@ from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 
 TICK_SECONDS = 0.1
 STATE_SECONDS = 1.0
@@ -100,8 +100,10 @@ SECTION_DEFAULTS = {
     'shore_margin_m': 50.0,
     # and, with costmap_yaml, to the free cells of the costmap map at least this far from
     # an obstacle (2-D, the same map nav2 plans on; the grid clip above is 1-D along the
-    # line and let a line end sit on an occupied cell, run 5 of 2026-10-21)
-    'map_clearance_m': 20.0,
+    # line and let a line end sit on an occupied cell, run 5 of 2026-10-21); 60 m: two boat
+    # lengths past the map's 30 m caution band, since the follower runs a line to its end
+    # at 20 m/s and the next transit is planned from wherever the boat coasts to (run 6)
+    'map_clearance_m': 60.0,
 }
 
 
@@ -167,6 +169,9 @@ class DemoWatchdog(Node):
         self._helm_type = Helm
         self.helm_pub = self.create_publisher(Helm, 'marine/control/helm', 10)
         self.command_pub = self.create_publisher(String, 'marine/mission_manager/command', 10)
+        # the simulator's per-boat reset (the boat keeper's topic too): a stuck boat goes
+        # back to its start; absolute, asv_sim is not in the boat's namespace
+        self.reset_pub = self.create_publisher(Bool, '/asv_sim/%s/sim_reset' % self.boat, 10)
         self.state_pub = self.create_publisher(
             String, 'demo_watchdog/state',
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
@@ -371,6 +376,9 @@ class DemoWatchdog(Node):
                 helm.header.stamp = self.get_clock().now().to_msg()
                 helm.throttle, helm.rudder = throttle, rudder
                 self.helm_pub.publish(helm)
+            elif kind == 'reset':
+                self.reset_pub.publish(Bool(data=True))
+                self.get_logger().info('sim_reset: the boat is back at its start')
 
 
 def main(args=None):

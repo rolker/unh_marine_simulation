@@ -39,16 +39,20 @@ This module is a state machine with no ROS in it. Time is passed in (seconds, an
 arrive through the ``on_*`` methods, and every method returns the actions the caller must
 perform, as a list of ``(kind, text)``: ``('mode', 'manual' | 'autonomous' | 'standby')`` is a
 String for ``<boat>/piloting_mode``, ``('command', text)`` one for
-``<boat>/marine/mission_manager/command``, and ``('helm', '<throttle> <rudder>')`` a Helm the
-boat is to be given directly (the aground recovery, below). Nothing here reads a clock or a
-topic, so the tests drive it with fake Joy messages.
+``<boat>/marine/mission_manager/command``, ``('helm', '<throttle> <rudder>')`` a Helm the
+boat is to be given directly (the aground recovery, below), and ``('reset', '')`` the
+simulator's per-boat reset (the boat reappears at its start, at rest). Nothing here reads a
+clock or a topic, so the tests drive it with fake Joy messages.
 
 A boat that runs aground while surveying (``on_aground``: a terrain or charted-object contact
 from the simulator, or a line the navigator recorded failed) is recovered: the helm is put in
 ``standby`` (so neither the pad nor nav2 drives), the mission is cleared, the boat is given
 reverse helm for ``recover_reverse_s``, then it is ``autonomous`` again and the section is sent
-again. At most ``recover_max`` recoveries per hand-over; after that the boat is left to the
-navigator's own failure handling (and the boat keeper, which resets a boat that strays).
+again. At most ``recover_max`` recoveries per hand-over; after that, with
+``teleport_when_stuck``, the boat is sent back to its start (``('reset', '')``, the
+simulator's per-boat reset) and handed over again after the usual idle time, as it is when a
+section ends with every line failed; without it the boat is left to the navigator's own
+failure handling (and the boat keeper, which resets a boat that strays).
 """
 
 import dataclasses
@@ -100,6 +104,7 @@ class Params:
     failed_repeat_delay: float = 120.0  # s before repeating a section whose every line failed
     recover_reverse_s: float = 4.0      # s of reverse helm after running aground (0: no recovery)
     recover_max: int = 3                # recoveries per hand-over before the boat is left alone
+    teleport_when_stuck: bool = False   # no recovery left, or every line failed: restart
 
     def validate(self) -> None:
         """Raise ``ValueError`` for a value the machine cannot work with."""
@@ -200,6 +205,7 @@ class WatchdogCore:
         self._recoveries = 0
         self._recover_until: Optional[float] = None
         self._recovery_exhausted_logged = False
+        self._teleports = 0
         self.changes = 0            # bumped on every change a state message should carry
 
     # -- inputs ------------------------------------------------------------------------------
@@ -280,6 +286,9 @@ class WatchdogCore:
             self._recoveries = 0
             self.log('section %s complete (%d lines, %d failed)'
                      % (self._set_id, len(self._line_ids), len(self._failed)))
+            if self.p.teleport_when_stuck and self._failed \
+                    and len(self._failed) >= len(self._line_ids):
+                return self._teleport(now, 'every line of the section failed')
             return []
         if newly_failed and self.mission_state == RUNNING:
             # the navigator gave a line up (no progress: the boat is held by something)
@@ -299,6 +308,9 @@ class WatchdogCore:
         if self.p.recover_reverse_s <= 0.0:
             return []
         if self._recoveries >= self.p.recover_max:
+            if self.p.teleport_when_stuck:
+                return self._teleport(now, '%s, no recovery left (%d of %d used)'
+                                      % (what, self._recoveries, self.p.recover_max))
             if not self._recovery_exhausted_logged:
                 self._recovery_exhausted_logged = True
                 self.log('%s: no recovery left (%d of %d used); leaving the boat to the '
@@ -313,6 +325,27 @@ class WatchdogCore:
         self.log('%s: backing off for %g s, then the section again (recovery %d of %d)'
                  % (what, self.p.recover_reverse_s, self._recoveries, self.p.recover_max))
         return [('mode', 'standby')] + self._clear(now) + [('helm', RECOVER_HELM)]
+
+    def _teleport(self, now: float, why: str) -> List[Action]:
+        """
+        Send a stuck boat back to its start: manual, the mission cleared, the simulator's reset.
+
+        The boat is then the pad's (at rest on the starting line) and the usual idle time
+        hands it over again, with a fresh recovery budget; the pad can also just take it.
+        """
+        self._teleports += 1
+        self.log('%s: stuck, back to the start (teleport %d)' % (why, self._teleports))
+        actions: List[Action] = [('mode', 'manual')] + self._clear(now) + [('reset', '')]
+        self._to(MANUAL, '', now)
+        self._mission_state(NOT_LOADED)
+        self._reset_mission()
+        self._mismatch_since = None
+        self._last_publish = now
+        self._last_activity = now          # the idle time runs from the reset
+        self._recoveries = 0
+        self._recover_until = None
+        self._recovery_exhausted_logged = False
+        return actions
 
     def on_area(self, now: float) -> List[Action]:
         """Note that the area to survey changed: a section already sent is replaced."""
@@ -404,7 +437,7 @@ class WatchdogCore:
             'helm_mode': self._heartbeat_mode,
             'navigator_unavailable': self.navigator_unavailable(now),
             'has_area': self.has_area, 'area_error': self.area_error,
-            'recoveries': self._recoveries,
+            'recoveries': self._recoveries, 'teleports': self._teleports,
         }
 
     def navigator_unavailable(self, now: float) -> bool:
