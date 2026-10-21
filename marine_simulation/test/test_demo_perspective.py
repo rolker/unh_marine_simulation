@@ -32,17 +32,23 @@ Unit tests for ``marine_simulation.demo_perspective`` and the shipped ``demo.per
 
 The perspective file is checked against the roster, so a boat added or renamed there fails here
 until ``python3 -m marine_simulation.demo_perspective`` regenerates the file. Boat names come
-from the shipped roster, never quoted.
+from the shipped roster, never quoted. The window-arrangement carry-over is checked against ini
+files Qt itself wrote (``QSettings``), and those tests skip where Qt is not importable.
 """
 
 import json
+import os
 import pathlib
 import re
 
 from marine_simulation import demo_perspective as dp
+from marine_simulation import demo_perspective_seed as seed
 from marine_simulation import roster
 import pytest
 import yaml
+
+QT = dp._qt_core()
+needs_qt = pytest.mark.skipif(QT is None, reason='Qt (QSettings) is not importable')
 
 PACKAGE = pathlib.Path(__file__).resolve().parents[1]
 SHIPPED = PACKAGE / 'config' / 'demo.perspective'
@@ -59,9 +65,17 @@ def boat_names():
 
 
 def _value(entry):
-    """Decode a value the way ``PerspectiveManager._import_value`` does (type ``repr``)."""
+    """Decode a value the way ``PerspectiveManager._import_value`` does."""
+    if entry['type'] == 'repr(QByteArray.hex)':
+        hexed = eval(entry['repr(QByteArray.hex)'].split('(', 1)[1][:-1])    # noqa: S307
+        return bytes.fromhex(hexed.decode('ascii'))
     assert entry['type'] == 'repr'
     return eval(entry['repr'])      # noqa: S307 - qt_gui does exactly this with the same data
+
+
+def _absent(tmp_path):
+    """Return a settings file that does not exist: a first start, nothing to carry over."""
+    return str(tmp_path / 'no-such-rqt_gui.ini')
 
 
 def _instances(data):
@@ -71,7 +85,7 @@ def _instances(data):
 # --- the shipped file against the roster ---------------------------------------------------
 
 def test_the_shipped_file_is_what_the_generator_writes_for_the_roster():
-    assert SHIPPED.read_text() == dp.perspective_text(boat_names()), (
+    assert SHIPPED.read_text() == dp.shipped_text(boat_names()), (
         'regenerate: python3 -m marine_simulation.demo_perspective '
         'config/demo_roster.yaml config/demo.perspective')
 
@@ -118,9 +132,35 @@ def test_running_plugins_list_every_instance_exactly_once():
     assert expected == set(_instances(data))
 
 
-def test_the_file_holds_no_monitor_specific_window_state():
-    text = SHIPPED.read_text()
-    assert 'mainwindow' not in text and 'geometry' not in text
+def test_the_shipped_file_carries_the_seed_arrangement_and_nothing_else_of_the_window():
+    data = json.loads(SHIPPED.read_text())
+    assert data['groups']['mainwindow'] == dp.seed_mainwindow()
+    assert 'geometry' not in json.dumps(data['groups']['pluginmanager'])
+    assert _value(data['groups']['mainwindow']['keys']['state']) == bytes.fromhex(seed.STATE_HEX)
+    assert _value(data['groups']['mainwindow']['keys']['geometry']) == \
+        bytes.fromhex(seed.GEOMETRY_HEX)
+    areas = data['groups']['mainwindow']['groups']['toolbar_areas']['keys']
+    assert {k: _value(v) for k, v in areas.items()} == seed.TOOLBAR_AREAS
+
+
+def test_the_seed_is_a_real_saved_window_and_names_its_toolbar():
+    assert len(bytes.fromhex(seed.GEOMETRY_HEX)) > 0 and len(bytes.fromhex(seed.STATE_HEX)) > 0
+    assert 'MinimizedDockWidgetsToolbar' in seed.TOOLBAR_AREAS
+    assert all(int(v) for v in seed.TOOLBAR_AREAS.values())
+
+
+def test_a_byte_array_is_written_the_way_rqt_exports_and_imports_one():
+    blob = b'\x00\xff\x00S\x00u\x00r\x00v\x00e\x00y\x01\x7f'
+    entry = dp._hex_repr(blob)
+    assert entry['type'] == 'repr(QByteArray.hex)'
+    assert entry['repr(QByteArray.hex)'] == "QtCore.QByteArray(b'%s')" % blob.hex()
+    assert entry['pretty-print'] == ' Survey '          # every second byte, printable or blank
+    assert _value(entry) == blob
+    if QT is not None:
+        # exactly what PerspectiveManager._import_value evaluates, QtCore bound as rqt binds it
+        QtCore = QT    # noqa: N806
+        restored = QtCore.QByteArray.fromHex(eval(entry['repr(QByteArray.hex)']))   # noqa: S307
+        assert bytes(restored) == blob
 
 
 def test_the_plugin_ids_are_the_ones_the_plugin_packages_declare():
@@ -222,23 +262,23 @@ def test_an_unreadable_settings_file_is_named_not_treated_as_a_first_start(tmp_p
 
 def test_the_generated_file_is_named_by_its_content_and_rewritten_only_when_missing(tmp_path):
     names = boat_names()
-    first = dp.generated_file(names, str(tmp_path / 'rqt'))
+    first = dp.generated_file(names, str(tmp_path / 'rqt'), _absent(tmp_path))
     assert re.fullmatch(r'demo-[0-9a-f]{8}\.perspective', pathlib.Path(first).name)
     assert pathlib.Path(first).read_text() == SHIPPED.read_text()
     stamp = pathlib.Path(first).stat().st_mtime_ns
-    assert dp.generated_file(names, str(tmp_path / 'rqt')) == first
+    assert dp.generated_file(names, str(tmp_path / 'rqt'), _absent(tmp_path)) == first
     assert pathlib.Path(first).stat().st_mtime_ns == stamp
     assert list((tmp_path / 'rqt').iterdir()) == [pathlib.Path(first)]    # no temporary left
 
 
 def test_another_set_of_boats_or_a_damaged_file_gets_the_right_content(tmp_path):
     names = boat_names()
-    whole = dp.generated_file(names, str(tmp_path))
-    part = dp.generated_file(names[:2], str(tmp_path))
+    whole = dp.generated_file(names, str(tmp_path), _absent(tmp_path))
+    part = dp.generated_file(names[:2], str(tmp_path), _absent(tmp_path))
     assert part != whole
     pathlib.Path(whole).write_text('damaged')
-    assert dp.generated_file(names, str(tmp_path)) == whole
-    assert pathlib.Path(whole).read_text() == dp.perspective_text(names)
+    assert dp.generated_file(names, str(tmp_path), _absent(tmp_path)) == whole
+    assert pathlib.Path(whole).read_text() == dp.shipped_text(names)
 
 
 def test_a_binary_name_list_with_no_perspective_keys_reads_as_a_first_start(tmp_path):
@@ -247,3 +287,182 @@ def test_a_binary_name_list_with_no_perspective_keys_reads_as_a_first_start(tmp_
     assert not dp.has_perspective(str(path), '@demo.perspective')
     path.write_text('[perspective]\r\n%40demo.perspective\\a=1\r\n')
     assert dp.has_perspective(str(path), '@demo.perspective')
+
+
+# --- the window arrangement carried across content versions ---------------------------------
+
+GEOMETRY = bytes.fromhex('01d9d0cb00030000000000000c87')
+STATE = bytes.fromhex('000000ff00000000fd000000010000000300000269')
+
+
+def _write_entry(path, name, geometry=GEOMETRY, state=STATE, areas=None, raw=None):
+    """Store a demo perspective's mainwindow group with QSettings, the way rqt writes it."""
+    settings = QT.QSettings(str(path), QT.QSettings.IniFormat)
+    base = 'perspective/%s/mainwindow/' % name
+    if raw is not None:
+        settings.setValue(base + 'geometry', raw)
+    else:
+        settings.setValue(base + 'geometry', QT.QByteArray(geometry))
+    settings.setValue(base + 'state', QT.QByteArray(state))
+    for key, area in (areas or {'MinimizedDockWidgetsToolbar': 8}).items():
+        settings.setValue(base + 'toolbar_areas/' + key, area)
+    settings.sync()
+    del settings
+    return str(path)
+
+
+def _mainwindow(path):
+    return json.loads(pathlib.Path(path).read_text())['groups']['mainwindow']
+
+
+@needs_qt
+def test_a_first_start_for_new_content_carries_the_stored_arrangement(tmp_path):
+    ini = _write_entry(tmp_path / 'rqt_gui.ini', '@demo-aaaaaaaa.perspective')
+    path = dp.generated_file(boat_names(), str(tmp_path / 'rqt'), ini)
+    assert _mainwindow(path) == dp.mainwindow_group(
+        GEOMETRY, STATE, {'MinimizedDockWidgetsToolbar': '8'})
+    assert _value(_mainwindow(path)['keys']['geometry']) == GEOMETRY
+
+
+@needs_qt
+def test_the_file_name_does_not_depend_on_the_arrangement(tmp_path):
+    ini = _write_entry(tmp_path / 'rqt_gui.ini', '@demo-aaaaaaaa.perspective')
+    carried = dp.generated_file(boat_names(), str(tmp_path / 'a'), ini)
+    seeded = dp.generated_file(boat_names(), str(tmp_path / 'b'), _absent(tmp_path))
+    assert pathlib.Path(carried).name == pathlib.Path(seeded).name
+    assert pathlib.Path(carried).name == 'demo-%s.perspective' % dp.content_digest(boat_names())
+    assert pathlib.Path(carried).read_text() != pathlib.Path(seeded).read_text()
+
+
+@needs_qt
+def test_the_newest_generated_content_version_is_the_one_carried(tmp_path):
+    directory = tmp_path / 'rqt'
+    directory.mkdir()
+    ini = _write_entry(tmp_path / 'rqt_gui.ini', '@demo-11111111.perspective', state=b'\x01old')
+    _write_entry(ini, '@demo-22222222.perspective', state=b'\x02new')
+    _write_entry(ini, '@demo-33333333.perspective', state=b'\x03gone')      # no file left
+    (directory / 'demo-11111111.perspective').write_text('x')
+    (directory / 'demo-22222222.perspective').write_text('x')
+    os.utime(directory / 'demo-11111111.perspective', ns=(1_000_000_000, 1_000_000_000))
+    os.utime(directory / 'demo-22222222.perspective', ns=(2_000_000_000, 2_000_000_000))
+    path = dp.generated_file(boat_names(), str(directory), ini)
+    assert _value(_mainwindow(path)['keys']['state']) == b'\x02new'
+
+
+def test_newest_first_orders_by_file_time_then_name_and_files_before_none(tmp_path):
+    names = ['@demo-aaaaaaaa.perspective', '@demo-bbbbbbbb.perspective',
+             '@demo-cccccccc.perspective']
+    for name, stamp in (('demo-aaaaaaaa.perspective', 5), ('demo-bbbbbbbb.perspective', 9)):
+        (tmp_path / name).write_text('x')
+        os.utime(tmp_path / name, ns=(stamp * 10**9, stamp * 10**9))
+    assert dp.newest_first(names, str(tmp_path)) == [
+        '@demo-bbbbbbbb.perspective', '@demo-aaaaaaaa.perspective', '@demo-cccccccc.perspective']
+    assert dp.newest_first(names, str(tmp_path / 'absent')) == sorted(names, reverse=True)
+
+
+@needs_qt
+def test_only_demo_perspectives_are_carried_else_the_seed(tmp_path):
+    ini = _write_entry(tmp_path / 'rqt_gui.ini', 'Default')
+    _write_entry(ini, '@other.perspective')
+    _write_entry(ini, 'demo')
+    path = dp.generated_file(boat_names(), str(tmp_path / 'rqt'), ini)
+    assert _mainwindow(path) == dp.seed_mainwindow()
+
+
+@needs_qt
+def test_a_malformed_entry_is_named_and_the_next_one_is_used(tmp_path, capsys):
+    directory = tmp_path / 'rqt'
+    directory.mkdir()
+    ini = _write_entry(tmp_path / 'rqt_gui.ini', '@demo-22222222.perspective', raw='not bytes')
+    _write_entry(ini, '@demo-11111111.perspective', state=b'\x01ok')
+    (directory / 'demo-22222222.perspective').write_text('x')     # the newest, and broken
+    path = dp.generated_file(boat_names(), str(directory), ini)
+    assert _value(_mainwindow(path)['keys']['state']) == b'\x01ok'
+    err = capsys.readouterr().err
+    assert '@demo-22222222.perspective' in err and 'geometry' in err and 'not carried' in err
+
+
+@needs_qt
+def test_a_malformed_only_entry_falls_back_to_the_seed_not_an_error(tmp_path, capsys):
+    ini = _write_entry(tmp_path / 'rqt_gui.ini', '@demo-aaaaaaaa.perspective', raw='x')
+    path = dp.generated_file(boat_names(), str(tmp_path / 'rqt'), ini)
+    assert _mainwindow(path) == dp.seed_mainwindow()
+    assert 'not carried' in capsys.readouterr().err
+
+
+@needs_qt
+def test_a_toolbar_area_that_is_not_a_number_is_left_out_not_fatal(tmp_path, capsys):
+    ini = _write_entry(tmp_path / 'rqt_gui.ini', '@demo-aaaaaaaa.perspective',
+                       areas={'MinimizedDockWidgetsToolbar': 8, 'Odd': 'top'})
+    path = dp.generated_file(boat_names(), str(tmp_path / 'rqt'), ini)
+    areas = _mainwindow(path)['groups']['toolbar_areas']['keys']
+    assert {k: _value(v) for k, v in areas.items()} == {'MinimizedDockWidgetsToolbar': '8'}
+    assert 'Odd' in capsys.readouterr().err
+
+
+@needs_qt
+def test_qts_own_ini_escaping_is_decoded(tmp_path):
+    # the first bytes of a real saveGeometry blob as rqt_gui.ini holds them (2026-10-21)
+    text = ('[perspective]\n'
+            '%40demo-aaaaaaaa.perspective\\mainwindow\\geometry='
+            '@ByteArray(\\x1\\xd9\\xd0\\xcb\\0\\x3\\0\\0\\0\\0\\f\\x87)\n'
+            '%40demo-aaaaaaaa.perspective\\mainwindow\\state=@ByteArray(\\0\\0\\0\\xff)\n'
+            '%40demo-aaaaaaaa.perspective\\mainwindow\\toolbar_areas\\'
+            'MinimizedDockWidgetsToolbar=8\n')
+    ini = tmp_path / 'rqt_gui.ini'
+    ini.write_text(text)
+    group = dp.carried_mainwindow(str(ini), str(tmp_path))
+    assert _value(group['keys']['geometry']) == bytes.fromhex('01d9d0cb0003000000000c87')
+    assert _value(group['keys']['state']) == bytes.fromhex('000000ff')
+    assert _value(group['groups']['toolbar_areas']['keys']['MinimizedDockWidgetsToolbar']) == '8'
+
+
+@needs_qt
+def test_reading_the_settings_never_touches_the_operators_file(tmp_path):
+    ini = _write_entry(tmp_path / 'rqt_gui.ini', '@demo-aaaaaaaa.perspective')
+    before = pathlib.Path(ini).read_bytes()
+    stamp = pathlib.Path(ini).stat().st_mtime_ns
+    dp.generated_file(boat_names(), str(tmp_path / 'rqt'), ini)
+    assert pathlib.Path(ini).read_bytes() == before
+    assert pathlib.Path(ini).stat().st_mtime_ns == stamp
+    assert not list(tmp_path.glob('*.lock'))
+
+
+def test_without_qt_the_seed_is_used_with_a_note_never_an_error(tmp_path, monkeypatch, capsys):
+    ini = tmp_path / 'rqt_gui.ini'
+    ini.write_text('[perspective]\n%40demo-aaaaaaaa.perspective\\mainwindow\\state=1\n')
+    monkeypatch.setattr(dp, '_qt_core', lambda: None)
+    path = dp.generated_file(boat_names(), str(tmp_path / 'rqt'), str(ini))
+    assert _mainwindow(path) == dp.seed_mainwindow()
+    assert 'Qt (QSettings) is not importable' in capsys.readouterr().err
+
+
+def test_an_unreadable_settings_file_is_noted_and_the_seed_used(tmp_path, capsys):
+    ini = tmp_path / 'dir.ini'
+    ini.mkdir()
+    assert dp.carried_mainwindow(str(ini), str(tmp_path)) is None
+
+
+@needs_qt
+def test_the_seed_module_is_regenerated_from_a_settings_file(tmp_path, capsys):
+    ini = _write_entry(tmp_path / 'rqt_gui.ini', '@demo-aaaaaaaa.perspective')
+    assert dp.main(['--seed-from', ini, '@demo-aaaaaaaa.perspective']) == 0
+    text = capsys.readouterr().out
+    namespace = {}
+    exec(compile(text, 'seed', 'exec'), namespace)       # noqa: S102 - our own generated text
+    assert bytes.fromhex(namespace['GEOMETRY_HEX']) == GEOMETRY
+    assert bytes.fromhex(namespace['STATE_HEX']) == STATE
+    assert namespace['TOOLBAR_AREAS'] == {'MinimizedDockWidgetsToolbar': '8'}
+    assert text.startswith('# Copyright') and seed.__doc__ in text
+    assert dp.main(['--seed-from', ini, '@demo-bbbbbbbb.perspective']) == 1
+    assert 'byte array' in capsys.readouterr().err
+
+
+@needs_qt
+def test_the_shipped_seed_is_what_the_generator_prints_for_its_source_entry(tmp_path):
+    ini = _write_entry(tmp_path / 'rqt_gui.ini', '@demo-5a8b03a2.perspective',
+                       geometry=bytes.fromhex(seed.GEOMETRY_HEX),
+                       state=bytes.fromhex(seed.STATE_HEX),
+                       areas={k: int(v) for k, v in seed.TOOLBAR_AREAS.items()})
+    assert dp.seed_module_text(ini, '@demo-5a8b03a2.perspective') == \
+        pathlib.Path(seed.__file__).read_text()
