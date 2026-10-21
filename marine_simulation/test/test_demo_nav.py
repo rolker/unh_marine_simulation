@@ -30,6 +30,7 @@
 """Unit tests for marine_simulation.demo_nav (the nav2 parameter delta and node names)."""
 
 import copy
+import pathlib
 import re
 
 from marine_simulation import demo_nav
@@ -59,7 +60,11 @@ global_costmap:
       inflation_layer: {plugin: "nav2_costmap_2d::InflationLayer"}
 planner_server:
   ros__parameters:
-    GridBased: {minimum_turning_radius: 5.0}
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "nav2_smac_planner::SmacPlannerHybrid"
+      tolerance: 1.5
+      minimum_turning_radius: 5.0
 """)
 
 
@@ -83,10 +88,25 @@ def test_everything_outside_the_delta_is_the_source():
         node = expected[costmap][costmap]['ros__parameters']
         node['plugins'] = ['inflation_layer']
         del node['chart_layer']
+    expected['planner_server']['ros__parameters']['GridBased'] = {
+        'plugin': demo_nav.PLANNER_PLUGIN, 'tolerance': 1.5, 'use_astar': True,
+        'allow_unknown': True}
     expected['global_costmap']['global_costmap']['ros__parameters'].update(
         width=demo_nav.GLOBAL_COSTMAP_SIZE_M, height=demo_nav.GLOBAL_COSTMAP_SIZE_M,
         resolution=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M)
     assert out == expected
+
+
+def test_the_planner_keeps_its_id_and_tolerance_but_is_navfn():
+    out = demo_nav.nav2_params(SOURCE)['planner_server']['ros__parameters']
+    assert out['planner_plugins'] == ['GridBased']
+    assert out['GridBased']['plugin'] == 'nav2_navfn_planner::NavfnPlanner'
+    assert out['GridBased']['tolerance'] == 1.5 and out['GridBased']['use_astar'] is True
+
+
+def test_the_window_covers_the_whole_demo_target_from_any_start():
+    # the target is about 1.8 km across and a boat can start at one corner of it
+    assert demo_nav.GLOBAL_COSTMAP_SIZE_M / 2.0 >= 1500.0
 
 
 def test_the_source_is_not_changed():
@@ -97,6 +117,7 @@ def test_the_source_is_not_changed():
 
 @pytest.mark.parametrize('mutate', [
     lambda p: p.pop('local_costmap'),
+    lambda p: p['planner_server']['ros__parameters'].pop('GridBased'),
     lambda p: p['global_costmap']['global_costmap']['ros__parameters'].pop('plugins'),
     lambda p: p['global_costmap']['global_costmap']['ros__parameters']['plugins'].remove(
         'chart_layer'),
@@ -173,3 +194,81 @@ def test_node_counts_and_names():
 
 def test_the_bond_timeout_is_longer_than_nav2s_default_of_four_seconds():
     assert demo_nav.BOND_TIMEOUT_S > 4.0
+
+
+# --- composed nav2 (issue 116) -------------------------------------------------------------
+
+def test_the_composed_nodes_are_the_nav2_servers_but_manda_coverage():
+    composed = [name for _, _, name, _ in demo_nav.COMPOSED_NODES]
+    assert sorted(composed + list(demo_nav.COMPOSED_SEPARATE)) == sorted(demo_nav.NAV2_SERVERS)
+    assert len(set(composed)) == len(composed)
+
+
+def test_the_container_is_named_inside_the_boats_namespace():
+    assert demo_nav.container_name('bluefin') == '/bluefin/nav2_container'
+
+
+def _ben_navigation_launch():
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        return pathlib.Path(get_package_share_directory('ben_project11'), 'launch',
+                            'navigation_launch.py').read_text()
+    except Exception:       # noqa: B902  the platform package is not part of every checkout
+        return None
+
+
+def _noncomposed_nodes(source):
+    """Return ``{name: (executable, {remapping pairs})}`` of ben's non-composed LifecycleNodes."""
+    import ast
+    nodes = {}
+    for call in ast.walk(ast.parse(source)):
+        if not (isinstance(call, ast.Call) and getattr(call.func, 'id', '') == 'LifecycleNode'):
+            continue
+        keywords = {k.arg: k.value for k in call.keywords}
+        pairs = {(t.elts[0].value, t.elts[1].value)
+                 for t in ast.walk(keywords.get('remappings', ast.Constant(None)))
+                 if isinstance(t, ast.Tuple) and len(t.elts) == 2
+                 and all(isinstance(e, ast.Constant) for e in t.elts)}
+        nodes[keywords['name'].value] = pairs
+    return nodes
+
+
+def test_the_composed_nodes_and_remappings_match_bens_noncomposed_bringup():
+    """A platform change that adds, drops or remaps a server must not leave the demo behind."""
+    source = _ben_navigation_launch()
+    if source is None:
+        pytest.skip('ben_project11 is not installed')
+    ben = _noncomposed_nodes(source)
+    mine = {name: set(remaps) for _, _, name, remaps in demo_nav.COMPOSED_NODES}
+    mine.update({name: set(remaps) for name, remaps in demo_nav.COMPOSED_SEPARATE.items()})
+    assert mine == ben
+
+
+def test_the_lifecycle_managers_list_is_bens_list_in_bens_order():
+    source = _ben_navigation_launch()
+    if source is None:
+        pytest.skip('ben_project11 is not installed')
+    import ast
+    names = None
+    for node in ast.walk(ast.parse(source)):
+        if (isinstance(node, ast.Assign)
+                and getattr(node.targets[0], 'id', '') == 'lifecycle_nodes'):
+            names = [e.value for e in node.value.elts]
+            break
+    assert names is not None, 'ben_project11 no longer has a lifecycle_nodes list'
+    assert names == list(demo_nav.NAV2_SERVERS)
+
+
+def test_the_port_offsets_step_by_boat_and_the_first_boat_keeps_its_ports():
+    assert [demo_nav.zmq_port_offset(i) for i in range(4)] == [0, 10, 20, 30]
+    with pytest.raises(ValueError):
+        demo_nav.zmq_port_offset(-1)
+
+
+def test_the_preload_has_the_shim_first_and_keeps_the_rest_once():
+    shim = '/p/libdemo_zmq_ports.so'
+    assert demo_nav.preload(shim) == shim
+    assert demo_nav.preload(shim, '/a.so:/b.so') == shim + ' /a.so /b.so'
+    assert demo_nav.preload(shim, shim + ' /a.so') == shim + ' /a.so'
+    assert demo_nav.zmq_shim_path('/prefix') == '/prefix/lib/marine_simulation/' + \
+        demo_nav.ZMQ_SHIM_LIBRARY

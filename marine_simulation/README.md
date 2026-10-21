@@ -50,6 +50,13 @@ TO START THE DEMO
      and one multibeam profile per boat. It comes up filled in the first time
      on a computer; if you rearrange it, close it and it is remembered.
 
+  7. With the navigation stack on (the demo started with --nav): a boat that
+     nobody drives for 30 seconds starts surveying its own part of the survey
+     box by itself, and a boat with no controller plugged in does that from the
+     start. Touch the stick (or any button) and the boat is yours at once; if
+     you leave it alone for 30 seconds it surveys again, from the beginning of
+     its part.
+
 TO STOP EVERYTHING: close the map window (the big one). Everything else
 shuts down by itself; wait until the terminal window says "Press ENTER to
 close this window", then press ENTER. (If that does not work: click the
@@ -522,6 +529,7 @@ The venue is Portsmouth Harbour. The simulated multibeams sample the demo truth 
 | `joystick_config` | `config/demo_joysticks.yaml` | Joystick device links; copy and edit per host. |
 | `enable_joysticks` | `true` | Start a `joy_linux` driver per boat. `joy_to_helm` runs either way, so `sensor_msgs/Joy` on `<boat>/joy` drives the boat. |
 | `enable_nav` | `false` | Run the navigation stack on every boat: `mission_manager` and the real `ben_project11` nav2 bring-up. See [The navigation stack](#the-navigation-stack). |
+| `nav_composition` | `true` | With `enable_nav`: compose each boat's nav2 servers into one container (`demo_nav2_composed_launch.py`) instead of one process per server (`ben_project11`'s bring-up with `use_composition: False`, as on the boat). |
 | `charted_objects` | `true` | The piers, pontoons, piles, buoys, beacons, rocks and wrecks of the ENC cells installed with `asv_sim` (`share/asv_sim/enc`) block the boats; `false` leaves them out. |
 | `tide_speed_factor` | `10` | Tide speed multiplier (10 = about a 75 minute cycle, 0 = a frozen tide). |
 | `current_speed` | `0.0` | Water current in m/s. `asv_sim` itself defaults to 1.0 m/s toward 090, which drifts an undriven boat east at about 2 knots. |
@@ -654,7 +662,7 @@ or any other config that sets `draft_dir` or `prior_store_dir` onto the demo**.
 `sensor_msgs/Joy` (8 axes, 11 buttons) to each `<boat>/joy`, with `joy_to_helm`,
 `helm_manager`, `asv_helm` and `asv_sim` in the loop, and checks the node set (one
 `asv_sim`, twelve nodes per boat, plus a `joy_node` each with `--joysticks`, and fourteen more per
-boat with `--nav`), every boat's TF frames, the graph
+boat with `--nav`, one more with `--watchdog`), every boat's TF frames, the graph
 check below, that driving one boat moves only that boat, that with all boats driven
 at once an idle boat stays put and only the boats given a rudder turn, and that
 every boat's `cube_bathymetry/coverage_catalog` and `coverage_tiles` deliver, and
@@ -668,7 +676,16 @@ self-test also checks that every nav2 lifecycle node of every boat is `active`, 
 set to `autonomous` and sent a one-line `SurveyPattern` as CAMP sends it, reports the mission's tasks
 on `marine/status/mission_tasks` and drives the line, that the other boats stay in `manual` and
 do not move, and that the nodes are still active afterwards (`--nav-seconds` is the time allowed
-for the line). It resets the boats at the end and exits non-zero if a check fails. It needs the
+for the line). With `--watchdog pad` or `--watchdog attract` (both imply `--nav` and need `--demo --start-launch`, which
+the self-test checks at once: the manager's target-area publisher gives the watchdog its area) the boats run the watchdog and the older
+scenarios are skipped, because the watchdog drives boats nobody is driving. `pad` simulates an
+untouched pad on the first boat (short idle timeout, no missing-pad rule): it must go
+autonomous, have its section mission taken and drive it; one active Joy message must hand it
+back to manual that moment and clear the mission; idle again must send the whole section anew
+(the next generation, line 0 first, nothing done); the boat without a pad stays put. `attract` has
+no pad at all: every boat must go autonomous, get a mission of its own and drive. Both end with
+every nav2 node still active.
+It resets the boats at the end and exits non-zero if a check fails. It needs the
 datum grids above: the launch refuses to start without them. Run it on a
 private `ROS_DOMAIN_ID` and leave discovery at its default: with
 `ROS_LOCALHOST_ONLY=1` (or `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`) a second
@@ -693,8 +710,11 @@ real boats run, from the real launch files:
 - `mission_manager` (`mission_manager_launch.py`, `map_frame` = the boat's own `<boat>/map`),
   one more lifecycle node the manager and the guard own (ten per boat), inside the boat's
   namespace;
-- `ben_project11/launch/nav2_bringup_launch.py` with the boat's namespace (`use_namespace`,
-  no composition, no respawn): the ten nav2 servers `controller_server` (the
+- the boat's nav2 stack, in the boat's namespace and without respawn: by default composed into
+  one container per boat (`nav_composition:=true`, see
+  [Discovery server and nav2 composition](#discovery-server-and-nav2-composition-issue-116)),
+  with `nav_composition:=false` the real `ben_project11/launch/nav2_bringup_launch.py`
+  (`use_namespace`, `use_composition: False`). Either way the same ten nav2 servers `controller_server` (the
   `CrabbingPathFollower`), `smoother_server`, `planner_server`, `behavior_server` (the hover
   plugin), `manda_coverage`, `velocity_smoother`, `collision_monitor`, `bt_task_navigator`,
   `waypoint_follower`, `docking_server`, the costmap nodes `local_costmap/local_costmap` and
@@ -716,15 +736,16 @@ The self-test `--nav` does the same with a one-line `SurveyPattern`. `marine_sim
 the one difference from Ben's nav2 parameters (`ben_project11/config/nav2_params.yaml`, read at
 every start and written, with the change, to `~/.local/state/marine_simulation_demo/nav/`): the
 `chart_layer` is removed from both costmaps (it needs the S57 ENC tree and one `s57_grids` node per
-boat, and the demo has neither), and the global costmap is 2400 m square at 2 m instead of 5000 m at 1 m (the
-local costmap is Ben's); the launch also sets nav2's `bond_timeout` to 30 s (default 4 s) for each
+boat, and the demo has neither), the global costmap is 3200 m square at 2 m instead of 5000 m at 1 m (the
+local costmap is Ben's), and the `GridBased` planner is NavFn instead of `SmacPlannerHybrid`,
+which gave up on the 700 m transit to a survey section's first line over the empty costmap; the launch also sets nav2's `bond_timeout` to 30 s (default 4 s) for each
 boat's stack. `mission_manager` converts a mission's latitude and longitude to the
 boat's own map frame, so the per-boat map origins need no change.
 
 nav2's lifecycle nodes are brought up by nav2's own lifecycle manager; the launch manager's `boats`
 group (`exclude` in `demo_manager.yaml`) and the guard (`--exclude`) leave them alone, so each node
 has one writer. nav2 takes its whole stack down when one of its nodes dies, and the boats' nodes
-are not respawned, so a nav2 failure shows as a dead boat navigator, not as a restart. Two things nothing
+are not respawned (composed, a crash of any server takes the container, lifecycle manager included, so the boat's whole nav2 is gone at once; `nav_composition:=false` is the way back), so a nav2 failure shows as a dead boat navigator, not as a restart. Two things nothing
 checks outside the self-test: the manager's `READY` for the boats counts `mission_manager` and
 not nav2 (which it does not own), so a boat whose nav2 bring-up failed still shows `READY`; and
 the launch's own guard (without the manager) exits once the nodes are up, so a `mission_manager`
@@ -750,6 +771,156 @@ at nav2's default settings: its lifecycle manager gave up on one boat's whole st
 global costmap, so the first mission line was marked failed. `demo_nav.BOND_TIMEOUT_S` (30 s) and
 the coarser global costmap are the answer; with them four boats passed the self-test through the
 launch manager. A slower computer than this one may still need fewer boats (`--boats`) with nav.
+
+### The joystick watchdog
+
+With `enable_nav`, each boat also runs `demo_watchdog.py` (switch it off with
+`enable_watchdog:=false` on the boats launch, `--no-watchdog` on `demo_manager.py`; it does
+nothing without nav). It decides who drives the boat:
+
+- While somebody touches the boat's pad, the boat stays in `manual`.
+- When nobody has for `idle_timeout` (30 s), or no pad has sent anything `missing_pad_grace`
+  (10 s) after the start, or the pad stops sending for `pad_lost_timeout` (3 s), it publishes
+  `autonomous` on `<boat>/piloting_mode` and sends the boat's section of the target area to
+  `mission_manager`.
+- The first Joy message that shows activity puts the boat back in `manual` (that message's turn:
+  `manual` first, then `clear_tasks`). **Handing the boat to autonomy again restarts the whole
+  section from its first line**: nothing is paused or resumed.
+- `run_demo.sh --nav --no-joysticks` is the unattended attract mode: no pad, so every boat
+  surveys its own section from the start.
+
+*Activity* of a Joy message is a button that is pressed or that changed since the previous message
+(a button counts whatever the learned rest state is, so one held while the pad appears takes the
+boat), an axis farther than `activity_threshold` (0.05) from its rest value, or an
+axis that moved more than that since the previous message. Rest is the first message after the
+pad appeared (so trigger rest values need no knowledge, and a pad that is merely plugged in does
+not take a boat); a pad that comes back within a minute keeps the rest state it had, so a stick
+held through a dropout is input, and `joy_linux` repeats an untouched pad at 10 Hz, so message times say
+nothing; only the content does. The pad's mode buttons stay inert (there is no `command_bridge`);
+`joy_to_helm` still turns the sticks into helm commands while the boat is `manual`.
+
+The section: the target area (the latched `/survey_area`, the first area by id) is cut across the
+survey lines into as many bands of equal area as there are boats that run, the *i*-th boat in
+roster order getting the *i*-th band. Inside its band a boat runs parallel lines `line_spacing`
+apart (80 m), along the long side of the area unless `line_heading_deg` says otherwise, pulled in
+from the boundary by `edge_margin` (15 m) at both ends (measured square to the edge, so the
+clearance is the margin at an oblique boundary too), alternating direction, and sends them as a CAMP
+`SurveyPattern` (one `TrackLine` per segment; a concave outline gives several segments on one
+line) at `survey_speed_knots` (4): the plan `mission_manager` reads from
+`marine/mission_manager/command`, so a real boat would run the same thing. The shipped target
+(1.77 km2) for four boats is 3 to 6 lines and 5 to 6 km per boat, about three quarters of an
+hour at 4 knots; a finished section repeats after `repeat_delay` (10 s; `on_complete: hold`
+stays). Every send has its own label (`<boat>_<nonce>_s<n>`, the nonce being the start time of
+that watchdog process), so feedback of an earlier send, or of the process before a respawn, is
+never taken for the current one.
+
+What the watchdog does about the things that go wrong:
+
+- No target area yet (`NO_AREA` in its state, `has_area` false): the boat stays `manual` (it is
+  not announced `autonomous` until there is a section to run) and the section is sent when an
+  area arrives (the `boats` profile of the manager has none, the `demo` and `headless` profiles
+  have the target-area publisher). The area is a latched sample that reaches the node when its
+  publisher is discovered, which with a hundred processes on one computer takes tens of seconds
+  (up to a minute for a late joiner, measured); after 30 s without one the node logs that it is
+  waiting and subscribes again. An area that cannot be split (`area_error` in the state) is not
+  retried until a new area arrives. A copy of an area with an older stamp than the one held does
+  not replace it.
+- `mission_manager` dies on a plan sent before TF `earth -> <boat>/map` exists, so the first send
+  waits for that frame (settled for 3 s). A goal sent while nav2 is still starting is rejected
+  by it for good, so an unacknowledged send is repeated every 15 s (the acknowledgement is the
+  section's tasks appearing on `marine/status/mission_tasks`); after 120 s the state says
+  `navigator_unavailable`, and it keeps trying.
+- A running mission that goes silent for 60 s is sent again; a helm that comes back in `manual`
+  (it respawned) is told again after 2 s; a helm that reports `standby` is left alone until the
+  pad is touched (idle or a missing pad do not override it: nothing is announced or sent).
+- A takeover always sends `clear_tasks` when a plan may still be held, even when the state says
+  nothing is loaded (the area changed, or a resend was pending), and sends it twice more at
+  `command_gap` intervals (the topic is volatile and a lost one would leave the old survey
+  running). An area change that leaves the new area unsplittable clears the loaded mission too.
+- The launch respawns a watchdog that dies (`respawn=True`). The new process cannot know what its
+  predecessor left in `mission_manager`, so it sends `clear_tasks` one second after it starts, or
+  at the first touch of a pad if that comes sooner, and its task labels carry a nonce, so
+  `mission_manager`'s old feedback never counts. Any error while planning a section (a malformed
+  polygon included) is treated as an area that cannot be split, not as a crash.
+- A section whose every line failed (a navigator that cannot plan) waits `failed_repeat_delay`
+  (120 s) before it repeats, instead of every `repeat_delay`. `navigator_unavailable` flips are
+  logged, and the wait for the navigator is counted from the latest send after the last
+  acknowledgement.
+- A line that cannot be driven (a boat that is aground or held by a charted object or another
+  boat, see "Boats block each other and the shallows") is not driven forever: nav2's progress
+  checker (0.5 m in 10 s) aborts the follower, retries three times and the navigator records the
+  line failed and goes on to the next one, so a blocked boat loses about a minute per line
+  (`lines_failed` in the state) and then surveys what it can.
+
+The state is published as JSON on `<boat>/demo_watchdog/state` (latched): `state` (`BOOT`,
+`MANUAL`, `AUTONOMOUS`), `reason` (`idle`, `pad_missing`), `mission` (`NOT_LOADED`, `LOADING`,
+`RUNNING`, `COMPLETE`, `NO_AREA`), the lines done, failed and in total, the pad and the helm
+mode. The decisions are in `marine_simulation/watchdog_core.py` (no ROS in it, tested with fake
+Joy), the section in `survey_sections.py`. The watchdog's launch arguments are `enable_watchdog`,
+`idle_timeout`, `missing_pad_grace` and `line_spacing` (empty: the values of
+`config/demo_params.yaml`, `/**/demo_watchdog`).
+
+nav2's behaviour tree navigator opens a Groot publisher with fixed ZeroMQ ports on every goal
+(`BT::Groot2Publisher` in `marine_nav_bt_task_navigator`), so on one computer only the first
+boat could run a goal (`Address already in use`). Each boat's nav2 processes are therefore started
+with `libdemo_zmq_ports.so` preloaded (`src/demo_zmq_ports.c`) and `DEMO_ZMQ_PORT_OFFSET` set to ten
+times the boat's place among the boats that run, which moves their ZeroMQ binds; a navigator that
+takes the port as a parameter makes it unnecessary.
+
+### Discovery server and nav2 composition (issue 116)
+
+At four boats with nav the demo is about 100 processes, and in Jazzy each process is a Fast DDS
+participant that discovers every other one. Two changes try to cut that cost.
+
+**nav2 composition (on by default with nav).** `launch/demo_nav2_composed_launch.py` loads the nine
+nav2 servers and nav2's lifecycle manager into one `component_container_isolated` per boat
+(`/<boat>/nav2_container`); `manda_coverage` is not a registered component and stays its own
+process, so a boat's eleven nav2 processes become two. The node names, namespaces, parameters,
+remappings and the lifecycle manager's node list are the ones of the non-composed bring-up (a test
+compares `demo_nav.COMPOSED_NODES` with `ben_project11`'s `navigation_launch.py`). `ben_project11`'s
+own composed branch is not used: it composes a second, unconfigured `bt_navigator`, leaves out
+`manda_coverage` and remaps `collision_monitor` differently. The composed stack is included in the
+same per-boat group as the non-composed one, so `bond_timeout` and the `LD_PRELOAD` /
+`DEMO_ZMQ_PORT_OFFSET` ZeroMQ port shim apply to the container process (a test pins the group scope; no goal was driven live, so the shim in a container is not observed yet). The real boat's launch is
+untouched. `nav_composition:=false` (a `name:=value` argument of `demo_manager.py`) gives the old
+bring-up.
+
+**Fast DDS discovery server (opt in, off by default).** `demo_manager.py --discovery-server`
+(`run_demo.sh --discovery-server` or `DEMO_DISCOVERY_SERVER=1`) starts `fastdds discovery` as the
+manager's first group (`discovery`, UDP port 11811 plus the ROS domain id, this host only), exports
+`ROS_DISCOVERY_SERVER=127.0.0.1:<port>` to the demo's processes only and makes the manager's own node
+a super client (`ROS_SUPER_CLIENT=TRUE`, set while its node is created and removed before any group
+starts). A taken port stops the demo with the reason. The `ros2` command line, `ros2 node list`, the
+self-test (`--discovery-server`, or `ROS_DISCOVERY_SERVER` in its environment) and
+`check_multi_boat_graph.py` only see the whole graph as a super client; in a terminal:
+
+```bash
+export ROS_DOMAIN_ID=<demo domain> ROS_DISCOVERY_SERVER=127.0.0.1:<11811 + domain> ROS_SUPER_CLIENT=TRUE
+ros2 daemon stop        # a daemon started without these still shows the peer to peer graph
+```
+
+**Numbers: single runs on the dev laptop (16 cores), not benchmarks.** Each line is one four-boat
+run with nav through `demo_manager.py --profile headless --no-joysticks --nav` (private domain
+150, four boats, forty nav2 lifecycle nodes polled with `get_state`). The real measurement, with
+repeats, is still to be done on the demo computer (pickerel).
+
+| switches | all 40 nav2 nodes active | processes | CPU (30 s, total) | memory | late joiner sees the latched survey area |
+|---|---|---|---|---|---|
+| composition off, no server | 113 s | 101 | 4.9 cores | 12.0 GB | 37 s (all 134 nodes after 39 s) |
+| composition on, no server | 28 s | 65 | 3.4 cores | 8.3 GB | 2.6 s (all 138 nodes after 3.8 s) |
+| composition off, server | never (see below) | | | | |
+| composition on, server | never (see below) | | | | |
+
+With the discovery server and four boats with nav, no run came up: with composition on and off,
+and with the server on 127.0.0.1 or on all interfaces, nav2's costmaps never got the
+`<boat>/base_link` to `<boat>/map_tide` transform (the controller server could not activate), and
+in two runs lifecycle `change_state` requests got no reply (`/bluefin/helm_manager: configure failed
+5 times: no reply`, `platform_send.py` died on a repeated configure). Making every process a super
+client (`ROS_SUPER_CLIENT=TRUE` for the whole demo) did not help. Four boats without nav through the
+server were fine (the graph check reports no problem; two boats came up in 8 s). The cause was
+not found, so the server is an experiment that stays off; the controller rate per boat was not
+measured (no mission was driven in these runs). These were one run each; they show what happens,
+not by how much.
 
 ### The lifecycle guard
 
