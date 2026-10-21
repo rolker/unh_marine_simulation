@@ -503,6 +503,7 @@ The venue is Portsmouth Harbour. The simulated multibeams sample the demo truth 
 | `cell_size` | `1.0` | CUBE cell size in metres. |
 | `ping_interval` | `0.2` | Seconds between simulated multibeam pings. |
 | `beam_count` | `120` | Beams per ping. |
+| `swath_angle` | `150` | Full swath angle of the simulated multibeam in degrees, more than 0 and less than 180 (`mbes_sim` alone defaults to 120). The swath half width is depth times tan(angle / 2): at 150 degrees a boat in 13 m of water paints a strip about 96 m wide, against 45 m at 120. Live on each boat: `ros2 param set /<boat>/mbes_sim swath_angle 160.0`. |
 | `lifecycle_guard` | `true` | Run a guard process that takes any boat lifecycle node a lost `change_state` reply left behind to `active` (issue #96). Turn it off when the launch manager runs this launch: it is the one writer then. |
 
 The launch refuses to start (with the reason) when a boat name is unknown or
@@ -515,7 +516,7 @@ a `jsN` node (the `-event-joystick` link), `when_missing` is anything but
 `deadzone` is outside [0, 1) or `autorepeat_rate` is 2 Hz or less, a boolean
 argument is anything but `true`/`1`/`yes`/`on` or `false`/`0`/`no`/`off`,
 an explicit `mbes_grid_file` (or `$MBES_DEMO_GRID`) is not a file, `cell_size`, `beam_count` or `ping_interval` is
-not positive (or not finite), `tide_speed_factor` or `current_speed` is negative
+not positive (or not finite), `swath_angle` is not between 0 and 180 (both excluded), `tide_speed_factor` or `current_speed` is negative
 (or not finite; 0 is allowed for both), the datum grids above are missing, or
 `enable_nav` is true and `mission_manager`, `ben_project11` or `nav2_bringup` is not installed. It also refuses a truth grid GDAL cannot read or whose CRS is not projected in metres, and prints a warning for every boat whose start position has no water in the grid (the sonar publishes nothing there).
 

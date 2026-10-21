@@ -163,6 +163,14 @@ def parse_tide_speed_factor(text: str) -> float:
     return parse_float(text, 'tide_speed_factor', low=0.0)
 
 
+def parse_swath_angle(text: str) -> float:
+    """Parse ``swath_angle`` (degrees): more than 0 and less than 180."""
+    value = parse_float(text, 'swath_angle', positive=True)
+    if value >= 180.0:
+        raise ValueError('swath_angle must be less than 180 degrees, got %s' % text)
+    return value
+
+
 def parse_positive_int(text: str, what: str) -> int:
     """Parse an integer launch argument that must be at least 1."""
     try:
@@ -471,6 +479,7 @@ def boat_actions(
         GroupAction([
             ScopedSetParameter(name='sonar_frame_id', value=boat.frame('mbes')),
             ScopedSetParameter(name='ping_interval', value=settings['ping_interval']),
+            ScopedSetParameter(name='swath_angle', value=settings['swath_angle']),
             ScopedSetParameter(name='beam_count', value=settings['beam_count']),
             ScopedSetParameter(name='grid_file', value=settings['mbes_grid_file']),
             ScopedSetRemap(src='detections', dst='/%s/sensors/mbes/detections' % n),
@@ -633,6 +642,9 @@ def launch_setup(context, *args, **kwargs):
     settings = {
         'ping_interval': parse_float(arg('ping_interval'), 'ping_interval', positive=True),
         'beam_count': parse_positive_int(arg('beam_count'), 'beam_count'),
+        # tan(swath/2) is the half width per metre of depth; 180 is infinite, so the
+        # bound is exclusive at the top.
+        'swath_angle': parse_swath_angle(arg('swath_angle')),
         'cell_size': parse_float(arg('cell_size'), 'cell_size', positive=True),
         'mbes_grid_file': mbes_grid_file,
         'deadzone': 0.1,
@@ -739,6 +751,11 @@ def generate_launch_description():
                 'Seconds between simulated multibeam pings.'),
         declare('beam_count', TextSubstitution(text='120'),
                 'Beams per simulated multibeam ping.'),
+        declare('swath_angle', TextSubstitution(text='150'),
+                'Full swath angle of the simulated multibeam in degrees (0 < angle < 180). '
+                'The demo opens it from the mbes_sim default of 120 so the boats paint the '
+                'survey area '
+                'faster; the swath half width is depth times tan(angle / 2).'),
         declare('lifecycle_guard', TextSubstitution(text='true'),
                 'Run the lifecycle guard: after the launch, drive every boat lifecycle node '
                 'that a lost change_state reply left behind to active (issue 96). Turn it '

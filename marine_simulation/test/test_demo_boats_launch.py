@@ -469,6 +469,18 @@ def test_parse_float_accepts_a_plain_number_and_checks_the_range():
         demo.parse_float('-0.5', 'current_speed', low=0.0)
 
 
+@pytest.mark.parametrize('text', ['0', '-10', '180', '181', 'nan', 'inf', 'wide'])
+def test_swath_angle_must_be_between_0_and_180_exclusive(text):
+    with pytest.raises(ValueError, match='swath_angle'):
+        demo.parse_swath_angle(text)
+
+
+def test_swath_angle_accepts_the_demo_default_and_a_narrow_one():
+    assert demo.parse_swath_angle('150') == 150.0
+    assert demo.parse_swath_angle('120') == 120.0
+    assert demo.parse_swath_angle('179.9') == 179.9
+
+
 def test_tide_speed_factor_zero_is_a_frozen_tide_and_negative_is_refused():
     assert demo.parse_tide_speed_factor('0') == 0.0
     assert demo.parse_tide_speed_factor('10') == 10.0
@@ -662,7 +674,8 @@ def _setup_context(tmp_path, **overrides):
         'boats': '', 'roster_file': str(ROSTER), 'joystick_config': str(JOYSTICKS),
         'enable_joysticks': 'false', 'enable_nav': 'false', 'tide_speed_factor': '10',
         'current_speed': '0.0', 'mbes_grid_file': str(grid), 'cell_size': '1.0',
-        'ping_interval': '0.2', 'beam_count': '120', 'lifecycle_guard': 'true',
+        'ping_interval': '0.2', 'beam_count': '120', 'swath_angle': '150',
+        'lifecycle_guard': 'true',
         'charted_objects': 'false',
     }
     values.update(overrides)
