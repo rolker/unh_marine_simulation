@@ -51,7 +51,7 @@ TARGET = PACKAGE / 'config' / 'demo_target_polygon_camp.json'
 def _context(**values):
     context = LaunchContext()
     defaults = {'target_file': '', 'mbes_grid_file': '', 'costmap_min_depth': '2.0',
-                'costmap_margin': '30.0'}
+                'costmap_margin': '30.0', 'charted_objects': 'true'}
     defaults.update(values)
     context.launch_configurations.update(defaults)
     return context
@@ -70,6 +70,7 @@ def stubs(monkeypatch, tmp_path):
 
     monkeypatch.setattr(launch.demo_costmap, 'write_occupancy_map', write_map)
     monkeypatch.setattr(launch.demo_support, 'state_dir', lambda home=None: str(tmp_path / 's'))
+    monkeypatch.setattr(launch, 'charted_objects_dir', lambda: '/share/asv_sim/enc')
     return calls, str(grid)
 
 
@@ -99,7 +100,8 @@ def test_the_map_is_built_as_the_boats_launch_builds_it(stubs):
     assert grid_file == grid and directory.endswith(os.path.join('s', 'nav'))
     assert (lat, lon) == demo_cube.centre(demo_cube.target_bounds(str(TARGET)))
     assert kw == {'min_depth_m': 1.5, 'margin_m': 12.0,
-                  'resolution_m': demo_nav.GLOBAL_COSTMAP_RESOLUTION_M}
+                  'resolution_m': demo_nav.GLOBAL_COSTMAP_RESOLUTION_M,
+                  'enc_dir': '/share/asv_sim/enc'}     # the charted objects, as the boats
     assert isinstance(actions[0], LogInfo) and isinstance(actions[-1], LifecycleNode)
     (params,) = evaluate_parameters(LaunchContext(), actions[-1]._Node__parameters)
     assert params['yaml_filename'].endswith('costmap-stub.yaml')
@@ -121,7 +123,16 @@ def test_a_missing_target_or_grid_is_refused(stubs, tmp_path):
         launch.launch_setup(_context(mbes_grid_file=str(tmp_path / 'no.tif')))
 
 
+def test_without_charted_objects_the_map_is_the_bathymetry_alone(stubs):
+    calls, grid = stubs
+    launch.launch_setup(_context(mbes_grid_file=grid, charted_objects='false'))
+    assert calls[0][4]['enc_dir'] == ''
+    with pytest.raises(ValueError, match='charted_objects'):
+        launch.launch_setup(_context(mbes_grid_file=grid, charted_objects='maybe'))
+
+
 def test_the_arguments_are_the_ones_the_manager_passes():
     declared = {e.name for e in launch.generate_launch_description().entities
                 if hasattr(e, 'default_value')}
-    assert declared == {'target_file', 'mbes_grid_file', 'costmap_min_depth', 'costmap_margin'}
+    assert declared == {'target_file', 'mbes_grid_file', 'costmap_min_depth', 'costmap_margin',
+                        'charted_objects'}

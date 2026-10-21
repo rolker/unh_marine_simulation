@@ -308,6 +308,122 @@ def test_the_shipped_grid_keeps_the_starting_line_and_the_channel_free(tmp_path)
     assert 0.02 < caution.mean() < 0.3       # the band is a rim, not the map
 
 
+# -- the charted objects ---------------------------------------------------------------------
+
+def _charted(monkeypatch, primitives):
+    """Make ``charts.load`` answer with these primitives in a frame centred on ORIGIN."""
+    from asv_sim import charts
+    project = charts.make_projection(ORIGIN[1], ORIGIN[0])
+    counts = {}
+    for p in primitives:
+        counts[p.klass] = counts.get(p.klass, 0) + 1
+    monkeypatch.setattr(charts, 'load', lambda path, overrides=(): (primitives, project, counts))
+    monkeypatch.setattr(demo_costmap, '_enc_identity', lambda d, f: 'stub cells; footprints')
+    return charts.Primitive
+
+
+def test_a_charted_pier_is_an_occupied_capsule_with_the_band_around_it(tmp_path, grid,
+                                                                       monkeypatch):
+    Primitive = _charted(monkeypatch, [])
+    # a 60 m pier running north from (-100, -40), half-width 4 m, in open 10 m water
+    _charted(monkeypatch, [Primitive('SLCONS', -100.0, -40.0, -100.0, 20.0, 4.0, None)])
+    yaml_path = demo_costmap.write_occupancy_map(grid, str(tmp_path / 'out'), *ORIGIN,
+                                                 min_depth_m=2.0, margin_m=10.0,
+                                                 resolution_m=2.5, enc_dir=str(tmp_path))
+    occupied, caution, resolution, origin = _read_levels(yaml_path)
+    assert _cell(occupied, resolution, origin, -100.0, -10.0)        # on the pier
+    assert _cell(occupied, resolution, origin, -97.0, 10.0)          # inside the half-width
+    assert not _cell(occupied, resolution, origin, -108.0, -10.0)    # 8 m off its side: not
+    assert _cell(caution, resolution, origin, -108.0, -10.0)         # ...but in the band
+    assert not _cell(occupied | caution, resolution, origin, -118.0, -10.0)   # 18 m: clear
+    assert _cell(caution, resolution, origin, -100.0, 26.0)          # the band past its end
+    assert not _cell(occupied | caution, resolution, origin, -100.0, 35.0)
+    assert 'charted objects: 1 primitives (SLCONS 1)' in pathlib.Path(yaml_path).read_text()
+
+
+def test_a_thin_object_still_marks_an_unbroken_run_and_a_point_a_disc(
+        tmp_path, grid, monkeypatch):
+    Primitive = _charted(monkeypatch, [])
+    _charted(monkeypatch, [
+        Primitive('PONTON', -110.0, -60.0, -40.0, -60.0, 0.5, None),      # 70 m, 0.5 m wide
+        Primitive('PILPNT', -60.0, 30.0, -60.0, 30.0, 0.5, None),         # a pile: a point
+    ])
+    yaml_path = demo_costmap.write_occupancy_map(grid, str(tmp_path / 'out'), *ORIGIN,
+                                                 min_depth_m=2.0, margin_m=0.0,
+                                                 resolution_m=2.5, enc_dir=str(tmp_path))
+    occupied, caution, resolution, origin = _read_levels(yaml_path)
+    along = [_cell(occupied, resolution, origin, east, -60.0)
+             for east in np.arange(-109.0, -41.0, 2.5)]
+    assert all(along)                                        # no gap along the pontoon
+    assert not _cell(occupied, resolution, origin, -75.0, -66.0)   # two cells off: water
+    assert _cell(occupied, resolution, origin, -60.0, 30.0)        # the pile's cell
+    assert not _cell(occupied, resolution, origin, -60.0, 36.0)
+    assert not caution.any()                                 # no margin asked for
+
+
+def test_a_sounded_wreck_deeper_than_the_threshold_is_not_an_obstacle(
+        tmp_path, grid, monkeypatch):
+    Primitive = _charted(monkeypatch, [])
+    _charted(monkeypatch, [
+        Primitive('WRECKS', -100.0, 0.0, -100.0, 0.0, 3.0, 6.0),          # 6 m over it
+        Primitive('WRECKS', -60.0, 0.0, -60.0, 0.0, 3.0, 1.0),            # 1 m: a hazard
+        Primitive('UWTROC', -20.0, 0.0, -20.0, 0.0, 3.0, None),           # no sounding: solid
+    ])
+    yaml_path = demo_costmap.write_occupancy_map(grid, str(tmp_path / 'out'), *ORIGIN,
+                                                 min_depth_m=2.0, margin_m=0.0,
+                                                 resolution_m=2.5, enc_dir=str(tmp_path))
+    occupied, _, resolution, origin = _read_levels(yaml_path)
+    assert not _cell(occupied, resolution, origin, -100.0, 0.0)
+    assert _cell(occupied, resolution, origin, -60.0, 0.0)
+    assert _cell(occupied, resolution, origin, -20.0, 0.0)
+
+
+def test_without_cells_the_map_is_the_bathymetry_alone_and_cached_apart(tmp_path, grid,
+                                                                        monkeypatch):
+    plain = demo_costmap.write_occupancy_map(grid, str(tmp_path / 'out'), *ORIGIN,
+                                             margin_m=10.0, resolution_m=2.5)
+    _charted(monkeypatch, [])
+    with_cells = demo_costmap.write_occupancy_map(grid, str(tmp_path / 'out'), *ORIGIN,
+                                                  margin_m=10.0, resolution_m=2.5,
+                                                  enc_dir=str(tmp_path))
+    assert with_cells != plain                      # the cells are part of the identity
+    a, b = _read_levels(plain), _read_levels(with_cells)
+    assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])   # no objects: equal
+    with pytest.raises(ValueError, match='not a directory'):
+        demo_costmap.write_occupancy_map(grid, str(tmp_path / 'out'), *ORIGIN,
+                                         enc_dir=str(tmp_path / 'absent'))
+
+
+@pytest.mark.skipif(not os.path.isfile(os.path.expanduser(
+    '~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif')), reason='the demo truth grid is absent')
+def test_the_shipped_cells_add_the_piers_and_keep_the_starts_free(tmp_path):
+    from ament_index_python.packages import get_package_share_directory
+    from marine_simulation import demo_cube
+    from marine_simulation import roster as roster_module
+    enc = os.path.join(get_package_share_directory('asv_sim'), 'enc')
+    if not os.path.isdir(enc):
+        pytest.skip('asv_sim ships no ENC cells here')
+    package = pathlib.Path(__file__).resolve().parents[1]
+    lat, lon = demo_cube.centre(demo_cube.target_bounds(
+        str(package / 'config' / 'demo_target_polygon_camp.json')))
+    grid = os.path.expanduser('~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif')
+    plain = _read_levels(demo_costmap.write_occupancy_map(grid, str(tmp_path), lat, lon))
+    with_cells = _read_levels(demo_costmap.write_occupancy_map(grid, str(tmp_path), lat, lon,
+                                                               enc_dir=enc))
+    added = with_cells[0] & ~plain[0]
+    assert 1000 < added.sum() < 50000       # the piers of the harbour, not the harbour
+    src = osr.SpatialReference()
+    src.ImportFromEPSG(4326)
+    src.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    dst = osr.SpatialReference()
+    dst.ImportFromProj4(demo_costmap.local_projection(lat, lon))
+    to_local = osr.CoordinateTransformation(src, dst)
+    occupied, caution, resolution, origin = with_cells
+    for boat in roster_module.load_roster(str(package / 'config' / 'demo_roster.yaml')):
+        east, north = to_local.TransformPoint(boat.lon, boat.lat)[:2]
+        assert not _cell(occupied | caution, resolution, origin, east, north), boat.name
+
+
 # -- reading the map back: the clearance the survey planner clips its lines to ----------------
 
 def _write_pgm_map(tmp_path, occupied, resolution=2.5, origin=(-10.0, -10.0), **fields):

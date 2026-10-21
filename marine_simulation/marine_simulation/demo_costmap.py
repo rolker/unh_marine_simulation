@@ -37,6 +37,11 @@ first survey line). This module turns the ground-truth bathymetry the demo's son
 (``mbes_grid_file``, a GeoTIFF of MLLW depth, positive down, land negative) into a nav2
 ``map_server`` map with THREE levels: every cell shallower than ``min_depth_m`` (or with
 no data) is occupied, the band ``margin_m`` wide around that is CAUTION, the rest free.
+With ``enc_dir`` the charted objects the simulator collides with (piers, pontoons, piles,
+buoys, beacons, rocks and wrecks of the installed ENC cells, through ``asv_sim.charts``) are
+occupied too, with the band around them: the planner used to route through the pontoons by
+the Coast Guard station, and a boat backing off its line was held by them (run 10 of
+2026-10-21).
 ``nav2_costmap_2d::StaticLayer`` folds it into both costmaps (``demo_nav``), so NavFn
 routes through water. The band used to be occupied too; occupied is LETHAL to NavFn,
 which refuses to plan FROM a lethal cell, and a boat that overran a line end at 20 m/s
@@ -69,7 +74,7 @@ it is unit tested directly.
 import hashlib
 import math
 import os
-from typing import Optional, Tuple
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -242,7 +247,8 @@ def map_yaml_text(image: str, resolution_m: float, origin_xy: Tuple[float, float
                   inputs: str) -> str:
     """Return the nav2 map_server yaml; ``inputs`` names what the map was built from."""
     return (
-        '# Demo costmap map: land and water shallower than the threshold are occupied,\n'
+        '# Demo costmap map: land, water shallower than the threshold and charted objects are\n'
+        '# occupied,\n'
         '# the hull margin around them is grey (caution: scale mode, a cost not a wall).\n'
         '# %s\n'
         'image: %s\n'
@@ -254,6 +260,74 @@ def map_yaml_text(image: str, resolution_m: float, origin_xy: Tuple[float, float
         'free_thresh: %r\n'
         % (inputs, image, float(resolution_m), float(origin_xy[0]), float(origin_xy[1]),
            OCCUPIED_THRESH, FREE_THRESH))
+
+
+def _enc_identity(enc_dir: str, footprints: Sequence[str]) -> str:
+    """Return what identifies the charted objects: each cell's path, size, mtime; overrides."""
+    from asv_sim import charts
+    cells = []
+    for cell in charts.find_cells(enc_dir):
+        st = os.stat(cell)
+        cells.append('%s|%d|%d' % (os.path.abspath(cell), st.st_size, st.st_mtime_ns))
+    return ';'.join(cells) + '; footprints ' + ','.join(sorted(footprints))
+
+
+def charted_cells(primitives, project, projection: str, transform, shape: Tuple[int, int],
+                  resolution_m: float, min_depth_m: float) -> np.ndarray:
+    """
+    Return the cells of the map covered by charted objects (piers, pontoons, piles, buoys, ...).
+
+    ``primitives`` and ``project`` are what ``asv_sim.charts.load`` returns: segments and
+    points with a half-width or radius, in the charts' own metre frame. Each end is taken back
+    to lon/lat with the projection's inverse and forward into the map's frame (``projection``,
+    the map's PROJ string), then the segment is drawn as a capsule (a disc for a point) over
+    the cells whose centres are within the half-width. A half-width under half a cell's
+    diagonal is widened to that, so a thin object still marks an unbroken run of cells; at
+    2.5 m cells a 1 m pier becomes a line of cells, and the margin band is grown around it like
+    around the land. A sounded object (a wreck, a rock with a charted depth) deeper than
+    ``min_depth_m`` is left out: the planner may pass over it as the boats may.
+    """
+    from osgeo import osr
+    mask = np.zeros(shape, dtype=bool)
+    if not primitives:
+        return mask
+    wgs = osr.SpatialReference()
+    wgs.ImportFromEPSG(4326)
+    wgs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)      # (lon, lat)
+    local = osr.SpatialReference()
+    local.ImportFromProj4(projection)
+    to_map = osr.CoordinateTransformation(wgs, local)
+    x0, dx, _, y_top, _, dy = transform
+    rows, cols = shape
+    least = 0.5 * resolution_m * math.sqrt(2.0)
+
+    def cell_xy(x: float, y: float) -> Tuple[float, float]:
+        lon, lat = project.inverse_degrees(x, y)
+        mx, my = to_map.TransformPoint(lon, lat)[:2]
+        return (mx - x0) / dx, (y_top - my) / -dy     # continuous (col, row)
+
+    for p in primitives:
+        if p.depth is not None and math.isfinite(p.depth) and p.depth >= min_depth_m:
+            continue
+        c0, r0 = cell_xy(p.x0, p.y0)
+        c1, r1 = cell_xy(p.x1, p.y1)
+        radius = max(float(p.radius), least) / resolution_m
+        lo_c = max(0, int(math.floor(min(c0, c1) - radius - 1.0)))
+        hi_c = min(cols - 1, int(math.ceil(max(c0, c1) + radius + 1.0)))
+        lo_r = max(0, int(math.floor(min(r0, r1) - radius - 1.0)))
+        hi_r = min(rows - 1, int(math.ceil(max(r0, r1) + radius + 1.0)))
+        if lo_c > hi_c or lo_r > hi_r:
+            continue                                   # entirely off the map
+        cc, rr = np.meshgrid(np.arange(lo_c, hi_c + 1) + 0.5, np.arange(lo_r, hi_r + 1) + 0.5)
+        vx, vy = c1 - c0, r1 - r0
+        length2 = vx * vx + vy * vy
+        if length2 > 0.0:
+            t = np.clip(((cc - c0) * vx + (rr - r0) * vy) / length2, 0.0, 1.0)
+        else:
+            t = 0.0
+        dist2 = (cc - (c0 + t * vx)) ** 2 + (rr - (r0 + t * vy)) ** 2
+        mask[lo_r:hi_r + 1, lo_c:hi_c + 1] |= dist2 <= radius * radius
+    return mask
 
 
 def _grid_identity(grid_file: str) -> str:
@@ -302,15 +376,20 @@ def _resample(grid_file: str, projection: str, resolution_m: float):
 def write_occupancy_map(grid_file: str, directory: str, origin_lat: float, origin_lon: float,
                         min_depth_m: float = DEFAULT_MIN_DEPTH_M,
                         margin_m: float = DEFAULT_MARGIN_M,
-                        resolution_m: float = DEFAULT_RESOLUTION_M) -> str:
+                        resolution_m: float = DEFAULT_RESOLUTION_M,
+                        enc_dir: str = '', enc_footprints: Sequence[str] = ()) -> str:
     """
     Write the map for ``grid_file`` under ``directory`` and return the yaml's path.
 
     The files are ``costmap-<hash>.pgm`` / ``.yaml`` where the hash covers the grid (path,
-    size, modification time), the origin and the parameters, so a start with the same
-    inputs reuses them and a changed grid or threshold gets its own pair; nothing is
-    overwritten in place. Raises ``ValueError`` for a grid that cannot be read or
-    parameters outside their ranges.
+    size, modification time), the origin, the parameters and, with ``enc_dir``, the S-57
+    cells (path, size, mtime each) and footprint overrides the charted objects come from, so
+    a start with the same inputs reuses them and a changed grid or threshold gets its own
+    pair; nothing is overwritten in place. With ``enc_dir`` the charted objects the simulator
+    collides with (``asv_sim.charts.load``, the same ``collision.enc_footprints`` overrides)
+    are occupied too, with the margin band around them (``charted_cells``). Raises
+    ``ValueError`` for a grid that cannot be read, parameters outside their ranges, or cells
+    the charts module refuses.
     """
     check_parameters(min_depth_m, margin_m, resolution_m)
     if not (math.isfinite(origin_lat) and math.isfinite(origin_lon)
@@ -322,6 +401,10 @@ def write_occupancy_map(grid_file: str, directory: str, origin_lat: float, origi
     inputs = 'grid %s; origin %.8f %.8f; min_depth %r m; margin %r m; resolution %r m' % (
         _grid_identity(grid_file), origin_lat, origin_lon, float(min_depth_m),
         float(margin_m), float(resolution_m))
+    if enc_dir:
+        if not os.path.isdir(enc_dir):
+            raise ValueError('the charted objects directory %s is not a directory' % enc_dir)
+        inputs += '; charted %s' % _enc_identity(enc_dir, enc_footprints)
     digest = hashlib.sha256(inputs.encode()).hexdigest()[:12]
     os.makedirs(directory, exist_ok=True)
     base = os.path.join(directory, 'costmap-%s' % digest)
@@ -332,6 +415,16 @@ def write_occupancy_map(grid_file: str, directory: str, origin_lat: float, origi
     depth, valid, transform = _resample(grid_file, local_projection(origin_lat, origin_lon),
                                         resolution_m)
     occupied = occupancy(depth, valid, min_depth_m)
+    charted = ''
+    if enc_dir:
+        from asv_sim import charts
+        primitives, project, counts = charts.load(enc_dir, enc_footprints)
+        objects = charted_cells(primitives, project, local_projection(origin_lat, origin_lon),
+                                transform, occupied.shape, resolution_m, min_depth_m)
+        charted = '; charted objects: %d primitives (%s) on %d cells' % (
+            len(primitives), ', '.join('%s %d' % kv for kv in sorted(counts.items())),
+            int(np.count_nonzero(objects & ~occupied)))
+        occupied = occupied | objects
     caution = dilate(occupied, int(math.ceil(margin_m / resolution_m))) & ~occupied
     rows = occupied.shape[0]
     # GDAL's transform gives the top-left corner and a negative row step (north down);
@@ -339,7 +432,7 @@ def write_occupancy_map(grid_file: str, directory: str, origin_lat: float, origi
     x0, dx, _, y_top, _, dy = transform
     origin_xy = (x0, y_top + dy * rows)
     pgm = pgm_bytes(occupied, caution)
-    text = map_yaml_text(os.path.basename(pgm_path), resolution_m, origin_xy, inputs)
+    text = map_yaml_text(os.path.basename(pgm_path), resolution_m, origin_xy, inputs + charted)
     for path, data in ((pgm_path, pgm), (yaml_path, text.encode())):
         tmp = '%s.%d.tmp' % (path, os.getpid())
         try:

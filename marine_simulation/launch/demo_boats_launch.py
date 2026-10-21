@@ -837,10 +837,12 @@ def launch_setup(context, *args, **kwargs):
         # the static costmap map: land and the shallows of the truth grid, in the shared
         # map frame, for both costmaps of every boat (demo_costmap says what and why)
         nav_dir = os.path.join(demo_support.state_dir(), 'nav')
+        # ... and the charted piers, pontoons and piles the simulator collides with, from
+        # the same ENC cells (empty enc_dir: charted_objects is off for the boats too)
         map_yaml = demo_costmap.write_occupancy_map(
             mbes_grid_file, nav_dir, map_origin[0], map_origin[1],
             min_depth_m=costmap_min_depth, margin_m=costmap_margin,
-            resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M)
+            resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M, enc_dir=enc_dir)
         nav_params = demo_nav.write_params(nav_dir, map_yaml=map_yaml)
         settings['costmap_yaml'] = map_yaml      # the watchdogs clip their lines to it
 

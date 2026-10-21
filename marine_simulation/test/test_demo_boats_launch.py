@@ -963,8 +963,21 @@ def test_with_nav_the_costmap_map_is_built_once_from_the_grid_at_the_shared_orig
     assert directory == str(nav_state)
     assert (lat, lon) == TARGET_ORIGIN
     assert kw == {'min_depth_m': 1.5, 'margin_m': 12.0,
-                  'resolution_m': demo.demo_nav.GLOBAL_COSTMAP_RESOLUTION_M}
+                  'resolution_m': demo.demo_nav.GLOBAL_COSTMAP_RESOLUTION_M,
+                  'enc_dir': ''}                 # charted_objects is off in this context
     assert written == [os.path.join(str(nav_state), 'costmap-stub.yaml')]
+
+
+def test_with_nav_the_costmap_map_gets_the_charted_objects_the_boats_get(
+        tmp_path, no_host_checks, nav_state, monkeypatch, included):
+    share = tmp_path / 'share'
+    (share / 'enc').mkdir(parents=True)
+    monkeypatch.setattr(demo, 'get_package_share_directory', lambda package: str(share))
+    monkeypatch.setattr(demo, 'require_package', lambda *a, **k: None)
+    calls = _recorded_asv_sim_arguments(monkeypatch)
+    demo.launch_setup(_setup_context(tmp_path, enable_nav='true', charted_objects='true'))
+    (call,) = no_host_checks
+    assert call[4]['enc_dir'] == str(share / 'enc') == calls[0][-1]
 
 
 def test_without_nav_no_costmap_map_is_built(tmp_path, no_host_checks):

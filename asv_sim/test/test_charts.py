@@ -35,6 +35,18 @@ def solid(klass, x0, y0, x1, y1, radius, depth=None):
     return charts.Primitive(klass, x0, y0, x1, y1, radius, depth)
 
 
+# the projection --------------------------------------------------------------
+
+def test_the_projection_inverts_and_names_its_centre():
+    project = charts.make_projection(-70.705, 43.0737)
+    assert project.centre == (-70.705, 43.0737)
+    x, y = project.degrees(-70.700, 43.0750)
+    assert 300.0 < x < 500.0 and 100.0 < y < 200.0      # east and north of the centre
+    lon, lat = project.inverse_degrees(x, y)
+    assert abs(lon + 70.700) < 1e-9 and abs(lat - 43.0750) < 1e-9
+    assert project.inverse_degrees(0.0, 0.0) == pytest.approx((-70.705, 43.0737))
+
+
 # the builder ---------------------------------------------------------------
 
 def test_a_line_becomes_one_segment_per_leg_with_the_class_half_width():

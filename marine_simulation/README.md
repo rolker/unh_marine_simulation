@@ -795,7 +795,11 @@ real boats run, from the real launch files:
   22 m/s on the way to their first line). `marine_simulation.demo_costmap` turns the truth
   grid the sonars sample (`mbes_grid_file`) into a nav2 `map_server` map at launch: every
   cell shallower than `costmap_min_depth` (2 m of MLLW depth, no tide: exact at low water,
-  conservative by up to 3 m at high; the hull grounds at 0.4 m) is occupied (black, lethal);
+  conservative by up to 3 m at high; the hull grounds at 0.4 m) is occupied (black, lethal),
+  and so are the charted piers, pontoons, piles, buoys, beacons, rocks and wrecks the
+  simulator collides with (`charted_objects`, the same ENC cells, drawn as capsules of their
+  footprint width; run 10 of 2026-10-21: a boat backing off its line was held by the
+  pontoons at the Coast Guard station, which the planner did not know);
   the band `costmap_margin` wide around that (30 m, half the hull plus turn room) is a grey
   CAUTION level (the yaml's `mode: scale` and the static layer's `trinary_costmap: false`
   turn it into a cost of about 150 of 254: dear, so NavFn goes around it, but passable, so

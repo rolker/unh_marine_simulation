@@ -45,6 +45,7 @@ with it. One plain process, started before the boats, cannot do that.
 
 import os
 
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.actions import LogInfo
@@ -56,6 +57,7 @@ from marine_simulation import demo_costmap
 from marine_simulation import demo_cube
 from marine_simulation import demo_nav
 from marine_simulation import demo_support
+from marine_simulation import roster
 from marine_simulation import survey_area
 
 
@@ -70,6 +72,15 @@ def _number(context, name: str, low: float = None) -> float:
     if low is not None and value < low:
         raise ValueError('%s must be at least %g, got %g' % (name, low, value))
     return value
+
+
+def charted_objects_dir() -> str:
+    """Return asv_sim's installed ENC cells, the ones the simulator's charted objects use."""
+    enc_dir = os.path.join(get_package_share_directory('asv_sim'), 'enc')
+    if not os.path.isdir(enc_dir):
+        raise RuntimeError('charted_objects is on but %s is not installed; rebuild asv_sim or '
+                           'launch with charted_objects:=false' % enc_dir)
+    return enc_dir
 
 
 def map_server_node(map_yaml: str) -> LifecycleNode:
@@ -92,15 +103,20 @@ def launch_setup(context, *args, **kwargs):
         LaunchConfiguration('mbes_grid_file').perform(context).strip(), os.environ)
     min_depth = _number(context, 'costmap_min_depth')
     margin = _number(context, 'costmap_margin', low=0.0)
+    enc_dir = ''
+    if roster.parse_bool(LaunchConfiguration('charted_objects').perform(context).strip(),
+                         'charted_objects'):
+        enc_dir = charted_objects_dir()
     lat, lon = demo_cube.centre(demo_cube.target_bounds(target_file))
     map_yaml = demo_costmap.write_occupancy_map(
         grid_file, os.path.join(demo_support.state_dir(), 'nav'), lat, lon,
         min_depth_m=min_depth, margin_m=margin,
-        resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M)
-    return [LogInfo(msg='%s; costmap map %s (origin %.6f, %.6f; shallower than %g m and %g m '
+        resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M, enc_dir=enc_dir)
+    return [LogInfo(msg='%s; costmap map %s (origin %.6f, %.6f; shallower than %g m%s and %g m '
                         'around it occupied) served on %s in frame %s'
-                        % (grid_message, map_yaml, lat, lon, min_depth, margin,
-                           demo_nav.STATIC_MAP_TOPIC, demo_nav.STATIC_MAP_FRAME)),
+                        % (grid_message, map_yaml, lat, lon, min_depth,
+                           ', the charted objects of %s' % enc_dir if enc_dir else '',
+                           margin, demo_nav.STATIC_MAP_TOPIC, demo_nav.STATIC_MAP_FRAME)),
             map_server_node(map_yaml)]
 
 
@@ -124,5 +140,11 @@ def generate_launch_description():
             'costmap_margin',
             default_value=TextSubstitution(text=repr(demo_costmap.DEFAULT_MARGIN_M)),
             description='How far (metres) the obstacles are grown around land and shallows.'),
+        DeclareLaunchArgument(
+            'charted_objects', default_value=TextSubstitution(text='true'),
+            description='The piers, pontoons, piles, buoys, beacons, rocks and wrecks of the '
+                        'ENC cells installed with asv_sim are obstacles in the map too, as they '
+                        'are for the boats; the same value as the boats launch, or the map '
+                        'the planners read is not the one the survey lines were clipped to.'),
         OpaqueFunction(function=launch_setup),
     ])
