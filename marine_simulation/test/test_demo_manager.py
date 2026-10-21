@@ -125,6 +125,8 @@ def test_a_boat_subset_narrows_regex_and_expectation():
     boats = spec.groups['boats'].arguments
     assert boats['boats'].default == ','.join(names)
     assert boats['enable_joysticks'].default == 'false'
+    # the boats' shared map origin and the static costmap map come from the target area
+    assert boats['target_file'].default == '/t.json'
 
 
 def test_scorer_is_one_lifecycle_node_at_a_fixed_name(spec):
@@ -975,17 +977,17 @@ def test_nav_is_off_by_default_and_the_option_has_a_no_form():
     assert parser.parse_args(['--nav', '--no-nav']).nav is False
 
 
-def test_nav_raises_the_expected_lifecycle_nodes_by_mission_manager_only():
+def test_nav_raises_the_expected_lifecycle_nodes_by_mission_manager_and_map_server():
     names = roster_names()
     off = demo_manager.substitutions(names, '', True, '/s', '/r', '/j', '/l', '/t')
     on = demo_manager.substitutions(names, '', True, '/s', '/r', '/j', '/l', '/t',
                                     enable_nav=True)
     per_boat = demo_manager.MIN_LIFECYCLE_NODES_PER_BOAT
     assert off['boats_expect'] == str(per_boat * len(names))
-    assert on['boats_expect'] == str((per_boat + 1) * len(names))
+    assert on['boats_expect'] == str((per_boat + 2) * len(names))     # + map_server
     assert (off['enable_nav'], on['enable_nav']) == ('false', 'true')
     loaded = config.load_config(str(CONFIG), on)
-    assert loaded.groups['boats'].lifecycle.expect == (per_boat + 1) * len(names)
+    assert loaded.groups['boats'].lifecycle.expect == (per_boat + 2) * len(names)
     assert loaded.groups['boats'].arguments['enable_nav'].default == 'true'
 
 
@@ -1015,7 +1017,7 @@ def test_main_passes_nav_to_the_boats_group(run_manager_spy):
     (spec,) = run_manager_spy
     assert spec.groups['boats'].arguments['enable_nav'].default == 'true'
     assert spec.groups['boats'].lifecycle.expect % (demo_manager.MIN_LIFECYCLE_NODES_PER_BOAT
-                                                    + 1) == 0
+                                                    + 2) == 0
 
 
 def _text(log_info):

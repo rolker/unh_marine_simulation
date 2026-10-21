@@ -46,6 +46,9 @@ groups:
       enable_nav: {type: bool, default: '${enable_nav}'}
       enable_watchdog: {type: bool, default: '${enable_watchdog}'}
       joystick_config: {type: string, default: '${joystick_config}'}
+      # the boats' shared map origin (and, with nav, the static costmap map) come from
+      # the target area's centre
+      target_file: {type: string, default: '${target_file}'}
       # The manager is the one convergence loop; the launch's own guard stays off.
       lifecycle_guard: {type: bool, default: false}
     requires: [discovery]

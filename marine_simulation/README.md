@@ -770,8 +770,8 @@ per-boat topics).
 real boats run, from the real launch files:
 
 - `mission_manager` (`mission_manager_launch.py`, `map_frame` = the boat's own `<boat>/map`),
-  one more lifecycle node the manager and the guard own (ten per boat), inside the boat's
-  namespace;
+  one more lifecycle node the manager and the guard own, and the static costmap layer's
+  `map_server` (below), another (eleven per boat), inside the boat's namespace;
 - the boat's nav2 stack, in the boat's namespace and without respawn: by default composed into
   one container per boat (`nav_composition:=true`, see
   [Discovery server and nav2 composition](#discovery-server-and-nav2-composition-issue-116)),
@@ -787,6 +787,28 @@ real boats run, from the real launch files:
   boat, the nav2 Twist goes to `asv_helm`, whose PID on the odometry speed makes the throttle, so
   the survey speed is closed-loop; with the old `helm` output the Twist became an open-loop
   `speed / max_speed` throttle, which on the demo's prop drive is nowhere near the asked speed).
+
+  Both costmaps know where the land is. Ben's learn it from the ENC (`chart_layer`); the demo
+  has no ENC tree, and with that layer simply removed both costmaps were empty, so nav2 planned
+  every transit as a straight line, beach or not (2026-10-21: boats into the shore at 13 to
+  22 m/s on the way to their first line). `marine_simulation.demo_costmap` turns the truth
+  grid the sonars sample (`mbes_grid_file`) into a nav2 `map_server` map at launch: every
+  cell shallower than `costmap_min_depth` (2 m of MLLW depth, no tide: exact at low water,
+  conservative by up to 3 m at high; the hull grounds at 0.4 m) is occupied, grown by
+  `costmap_margin` (30 m, half the hull plus turn room), the rest free; a
+  `nav2_costmap_2d::StaticLayer` in the chart layer's slot of both costmaps (`demo_nav`) folds
+  it in, Ben's inflation layer inflates it as it did the chart. One `map_server` per boat
+  publishes `<boat>/nav/static_map` (not `map`: that is the frame's name) in the boat's
+  `<boat>/map` frame, as one more component of the composed stack (a plain node beside the
+  real bring-up), converged by the launch manager like `mission_manager` (eleven lifecycle
+  nodes per boat with nav). One file serves all four boats because their map frames
+  coincide: every boat's `mru_transform` anchors `<boat>/map` at the same point, the target
+  area's bounding box centre (`target_file`, the same point the fused CUBE's `demo_survey`
+  frame uses), instead of the boat's first fix. The map is the grid resampled (minimum
+  depth per cell) onto an east/north metre grid centred there (transverse Mercator, `k = 1`,
+  which is `mru_transform`'s tangent plane to well under a metre over the target), at the
+  global costmap's 2.5 m; the files are `costmap-<hash>.{pgm,yaml}` under the demo's
+  `nav` state directory, cached by grid, origin and parameters, never rewritten in place.
 
   The speed chain is sized for the survey (60 m lines, 20 m/s), derived not measured: the
   shipped target is about 29.6 km of lines, 7.4 km per boat, about 6 minutes plus turns. Every

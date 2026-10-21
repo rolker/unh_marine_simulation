@@ -31,6 +31,9 @@
   <exec_depend>helm_manager</exec_depend>
   <exec_depend>mission_manager</exec_depend>
   <exec_depend>nav2_bringup</exec_depend>
+  <exec_depend>nav2_map_server</exec_depend>
+  <exec_depend>python3-gdal</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
   <exec_depend>nav2_common</exec_depend>
   <exec_depend>manda_coverage</exec_depend>
   <exec_depend>rclcpp_components</exec_depend>

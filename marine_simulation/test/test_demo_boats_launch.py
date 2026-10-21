@@ -58,6 +58,7 @@ ROSTER = PACKAGE / 'config' / 'demo_roster.yaml'
 JOYSTICKS = PACKAGE / 'config' / 'demo_joysticks.yaml'
 PLUG_ORDER_JOYSTICKS = PACKAGE / 'config' / 'demo_joysticks_plug_order.yaml'
 PARAMS = PACKAGE / 'config' / 'demo_params.yaml'
+TARGET = PACKAGE / 'config' / 'demo_target_polygon_camp.json'
 
 
 def _boat(**overrides):
@@ -877,11 +878,16 @@ def _setup_context(tmp_path, **overrides):
         'enable_watchdog': 'true', 'idle_timeout': '', 'missing_pad_grace': '',
         'line_spacing': '',
         'charted_objects': 'false',
+        'target_file': str(TARGET), 'costmap_min_depth': '2.0', 'costmap_margin': '30.0',
     }
     values.update(overrides)
     context = LaunchContext()
     context.launch_configurations.update(values)
     return context
+
+
+# the shared map origin of every boat: the target area's bounding box centre
+TARGET_ORIGIN = demo.demo_cube.centre(demo.demo_cube.target_bounds(str(TARGET)))
 
 
 def _processes(actions):
@@ -902,6 +908,97 @@ def no_host_checks(monkeypatch, tmp_path_factory):
     # The hull CAMP draws comes from asv_sim's demo.yaml; a stub keeps these hermetic.
     monkeypatch.setattr(demo, 'demo_model_file',
                         lambda: _model_file(tmp_path_factory.mktemp('model')))
+    # The static costmap map is built from the (stub) grid with GDAL; record the call.
+    maps = []
+
+    def write_map(grid_file, directory, origin_lat, origin_lon, **kw):
+        maps.append((grid_file, directory, origin_lat, origin_lon, kw))
+        return os.path.join(directory, 'costmap-stub.yaml')
+
+    monkeypatch.setattr(demo.demo_costmap, 'write_occupancy_map', write_map)
+    return maps
+
+
+def _mru_parameters(actions):
+    """Return ``{boat: parameters}`` of every mru_transform node the launch starts."""
+    from launch_ros.utilities import evaluate_parameters
+    found = {}
+    for group in [a for a in actions if isinstance(a, GroupAction)]:
+        boat = None
+        for entity in group.get_sub_entities():
+            if type(entity).__name__ == 'PushROSNamespace':
+                boat = entity.namespace[0].text
+            if isinstance(entity, demo.Node) and entity.node_executable == 'mru_transform_node':
+                (params,) = evaluate_parameters(LaunchContext(), entity._Node__parameters)
+                found[boat] = dict(params)
+    return found
+
+
+def test_every_boats_map_frame_is_anchored_at_the_targets_centre(tmp_path, no_host_checks):
+    actions = demo.launch_setup(_setup_context(tmp_path))
+    params = _mru_parameters(actions)
+    assert sorted(params) == sorted(b['name'] for b in yaml.safe_load(ROSTER.read_text())['boats'])
+    for boat, values in params.items():
+        assert (values['map_origin_latitude'], values['map_origin_longitude']) == TARGET_ORIGIN
+        assert values['map_frame'] == boat + '/map'
+    assert 43.06 < TARGET_ORIGIN[0] < 43.09 and -70.72 < TARGET_ORIGIN[1] < -70.69
+
+
+def test_with_nav_the_costmap_map_is_built_once_from_the_grid_at_the_shared_origin(
+        tmp_path, no_host_checks, nav_state, monkeypatch, included):
+    written = []
+    real = demo.demo_nav.write_params
+
+    def record(directory, source_file=None, map_yaml=''):
+        written.append(map_yaml)
+        return real(directory, source_file, map_yaml)
+
+    monkeypatch.setattr(demo.demo_nav, 'write_params', record)
+    monkeypatch.setattr(demo, 'require_package', lambda *a, **k: None)
+    demo.launch_setup(_setup_context(tmp_path, enable_nav='true', costmap_min_depth='1.5',
+                                     costmap_margin='12.0'))
+    (call,) = no_host_checks
+    grid_file, directory, lat, lon, kw = call
+    assert grid_file == str(tmp_path / 'grid.tiff')
+    assert directory == str(nav_state)
+    assert (lat, lon) == TARGET_ORIGIN
+    assert kw == {'min_depth_m': 1.5, 'margin_m': 12.0,
+                  'resolution_m': demo.demo_nav.GLOBAL_COSTMAP_RESOLUTION_M}
+    assert written == [os.path.join(str(nav_state), 'costmap-stub.yaml')]
+
+
+def test_without_nav_no_costmap_map_is_built(tmp_path, no_host_checks):
+    demo.launch_setup(_setup_context(tmp_path))
+    assert no_host_checks == []
+
+
+@pytest.mark.parametrize('overrides', [{'costmap_margin': '-1'}, {'costmap_min_depth': 'nan'},
+                                       {'costmap_margin': 'wide'}])
+def test_bad_costmap_arguments_are_refused(tmp_path, no_host_checks, overrides):
+    with pytest.raises(ValueError, match='costmap'):
+        demo.launch_setup(_setup_context(tmp_path, **overrides))
+
+
+def test_the_real_bringup_gets_a_map_server_of_its_own_and_the_composed_one_does_not(
+        included, monkeypatch):
+    started = []
+    real_node = demo.Node
+
+    def recording_node(**kwargs):
+        started.append(kwargs)
+        return real_node(**kwargs)
+
+    monkeypatch.setattr(demo, 'Node', recording_node)
+    boat = demo.Boat('a', '', (0, 0, 0), 43.0, -70.0, 0.0, 0)
+    demo.nav_actions(boat, '/p.yaml', map_yaml='/m.yaml')
+    (server,) = started
+    assert (server['package'], server['executable'], server['name'], server['namespace']) == \
+        ('nav2_map_server', 'map_server', 'map_server', 'a')
+    assert server['parameters'] == [demo.demo_nav.static_map_parameters('a', '/m.yaml')]
+    started.clear()
+    demo.nav_actions(boat, '/p.yaml', composition=True, map_yaml='/m.yaml')
+    demo.nav_actions(boat, '/p.yaml')
+    assert started == []          # the composed stack carries its own; no map, no server
 
 
 def test_the_guard_runs_by_default_after_the_boats(tmp_path, no_host_checks):
@@ -974,7 +1071,7 @@ def test_the_guard_with_nav_expects_mission_manager_and_leaves_nav2_to_nav2(rost
     boats = demo.select_boats(roster, ','.join(b.name for b in roster[:2]))
     command = demo.lifecycle_guard_command(boats, '/x/guard', True)
     assert command[command.index('--expect') + 1] == str(
-        (demo.LIFECYCLE_NODES_PER_BOAT + 1) * 2)
+        (demo.LIFECYCLE_NODES_PER_BOAT + demo.demo_nav.NAV_MANAGED_NODES_PER_BOAT) * 2)
     exclude = command[command.index('--exclude') + 1]
     assert exclude == demo.demo_nav.nav_exclude_regex([b.name for b in boats])
     assert '--exclude' not in demo.lifecycle_guard_command(boats, '/x/guard')

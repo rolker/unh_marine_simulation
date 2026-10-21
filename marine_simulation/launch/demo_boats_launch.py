@@ -73,6 +73,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 from launch_ros.utilities.evaluate_parameters import evaluate_parameter_dict
 # The roster lives in the package so the launch manager can import it too.
+from marine_simulation import demo_costmap
 from marine_simulation import demo_cube
 from marine_simulation import demo_nav
 from marine_simulation import demo_support
@@ -495,7 +496,11 @@ def boat_actions(
             package='joint_state_publisher', executable='joint_state_publisher',
             name='joint_state_publisher', emulate_tty=True),
 
-        # earth -> <n>/map -> <n>/odom -> <n>/base_link from the simulated nav source.
+        # earth -> <n>/map -> <n>/odom -> <n>/base_link from the simulated nav source. Every
+        # boat's map frame is anchored at the same point (the target area's centre, the
+        # point the fused CUBE's demo_survey frame uses) instead of the boat's first fix,
+        # so the four <n>/map frames coincide and one static costmap map (demo_costmap, in
+        # that frame) serves every boat's nav2.
         Node(
             package='mru_transform', executable='mru_transform_node',
             name='mru_transform', emulate_tty=True,
@@ -503,6 +508,8 @@ def boat_actions(
                 'base_frame': boat.frame('base_link'),
                 'map_frame': boat.frame('map'),
                 'odom_frame': boat.frame('odom'),
+                'map_origin_latitude': settings['map_origin'][0],
+                'map_origin_longitude': settings['map_origin'][1],
             }]),
         GroupAction([
             *_frame_parameters(boat, sea_surface_frame='map_tide',
@@ -626,7 +633,7 @@ def boat_actions(
 
 
 def nav_actions(boat: Boat, params_file: str, index: int = 0, shim: str = '',
-                composition: bool = False) -> GroupAction:
+                composition: bool = False, map_yaml: str = '') -> GroupAction:
     """
     Build the nav2 stack of one boat: Ben's real bring-up, in this boat's namespace.
 
@@ -645,6 +652,12 @@ def nav_actions(boat: Boat, params_file: str, index: int = 0, shim: str = '',
     ports, so with ``shim`` the boat's processes get their ports moved by ``index`` times
     ``demo_nav.ZMQ_PORT_STEP`` (``demo_nav`` says why); the group's environment changes end
     with the group.
+
+    ``map_yaml`` is the static costmap map (``demo_costmap``) both costmaps read through
+    their static layer. The composed stack holds the boat's ``map_server`` as one more
+    component, with its parameters from the file; the real bring-up knows no map server, so
+    without composition one is started here, in the boat's namespace, as a plain node (it
+    is a lifecycle node the demo launch manager converges, like ``mission_manager``).
     """
     environment = []
     if shim:
@@ -653,6 +666,7 @@ def nav_actions(boat: Boat, params_file: str, index: int = 0, shim: str = '',
                 shim, os.environ.get('LD_PRELOAD', ''))),
             SetEnvironmentVariable('DEMO_ZMQ_PORT_OFFSET', str(demo_nav.zmq_port_offset(index))),
         ]
+    extra = []
     if composition:
         stack = _include('marine_simulation', 'launch', 'demo_nav2_composed_launch.py',
                          launch_arguments={'namespace': boat.name, 'params_file': params_file})
@@ -664,10 +678,15 @@ def nav_actions(boat: Boat, params_file: str, index: int = 0, shim: str = '',
             'use_respawn': 'False',
             'params_file': params_file,
         })
+        if map_yaml:
+            package, _plugin, name = demo_nav.MAP_SERVER_NODE
+            extra = [Node(package=package, executable=name, name=name, namespace=boat.name,
+                          emulate_tty=True,
+                          parameters=[demo_nav.static_map_parameters(boat.name, map_yaml)])]
     return GroupAction(environment + [
         ScopedSetParameter(name='bond_timeout', value=demo_nav.BOND_TIMEOUT_S),
         stack,
-    ])
+    ] + extra)
 
 
 def resolve_mbes_grid(requested: str, env, demo_grid: str, chart_grid: str) -> Tuple[str, str]:
@@ -751,7 +770,13 @@ def launch_setup(context, *args, **kwargs):
     print('[demo_boats_launch] ' + grid_message, file=sys.stderr, flush=True)
     for warning in check_mbes_grid(mbes_grid_file, boats):
         print('[demo_boats_launch] ' + warning, file=sys.stderr, flush=True)
+    # The one point every boat's map frame is anchored at (mru_transform map origin), the
+    # target area's centre: the same point demo_cube's demo_survey frame uses.
+    map_origin = demo_cube.centre(demo_cube.target_bounds(arg('target_file')))
+    costmap_min_depth = parse_float(arg('costmap_min_depth'), 'costmap_min_depth')
+    costmap_margin = parse_float(arg('costmap_margin'), 'costmap_margin', low=0.0)
     settings = {
+        'map_origin': map_origin,
         'ping_interval': parse_float(arg('ping_interval'), 'ping_interval', positive=True),
         'beam_count': parse_positive_int(arg('beam_count'), 'beam_count'),
         # tan(swath/2) is the half width per metre of depth; 180 is infinite, so the
@@ -792,9 +817,10 @@ def launch_setup(context, *args, **kwargs):
     check_datum_grids()
 
     nav_params = None
+    map_yaml = ''
     if enable_nav:
         for package in ('mission_manager', 'ben_project11', 'nav2_bringup', 'manda_coverage',
-                        'rclcpp_components'):
+                        'rclcpp_components', 'nav2_map_server'):
             require_package(package, 'it is part of the navigation stack; launch with '
                                      'enable_nav:=false to run the boats without it')
 
@@ -817,7 +843,14 @@ def launch_setup(context, *args, **kwargs):
         if not os.path.isfile(shim):
             raise RuntimeError('%s is not installed (build marine_simulation); without it only '
                                'one boat can run a navigation goal' % shim)
-        nav_params = demo_nav.write_params(os.path.join(demo_support.state_dir(), 'nav'))
+        # the static costmap map: land and the shallows of the truth grid, in the shared
+        # map frame, for both costmaps of every boat (demo_costmap says what and why)
+        nav_dir = os.path.join(demo_support.state_dir(), 'nav')
+        map_yaml = demo_costmap.write_occupancy_map(
+            mbes_grid_file, nav_dir, map_origin[0], map_origin[1],
+            min_depth_m=costmap_min_depth, margin_m=costmap_margin,
+            resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M)
+        nav_params = demo_nav.write_params(nav_dir, map_yaml=map_yaml)
 
     actions = [
         SetParametersFromFile(PathJoinSubstitution([
@@ -834,7 +867,7 @@ def launch_setup(context, *args, **kwargs):
     actions.extend(boat_actions(b, joysticks.get(b.name), settings, (i, len(boats)))
                    for i, b in enumerate(boats))
     if enable_nav:
-        actions.extend(nav_actions(b, nav_params, i, shim, nav_composition)
+        actions.extend(nav_actions(b, nav_params, i, shim, nav_composition, map_yaml)
                        for i, b in enumerate(boats))
     if lifecycle_guard:
         executable = os.path.join(get_package_prefix('launch_manager_proto'), 'lib',
@@ -872,6 +905,21 @@ def generate_launch_description():
                 'With enable_nav: compose the nav2 servers of each boat into one container '
                 '(demo_nav2_composed_launch.py, issue 116) instead of one process per server '
                 '(the bring-up of ben_project11 with use_composition:=False, as on the boat).'),
+        declare('target_file',
+                PathJoinSubstitution([share, 'config', 'demo_target_polygon_camp.json']),
+                'The CAMP file of the target area. Its bounding box centre is the point every '
+                "boat's <boat>/map frame is anchored at (mru_transform map origin; the same "
+                "point the fused CUBE's demo_survey frame uses), so the four map frames "
+                'coincide and one static costmap map serves every boat with enable_nav.'),
+        declare('costmap_min_depth', TextSubstitution(text=repr(demo_costmap.DEFAULT_MIN_DEPTH_M)),
+                'With enable_nav: water shallower than this (metres, MLLW depth of the truth '
+                'grid, no tide) is an obstacle in both nav2 costmaps of every boat, through a '
+                'static layer fed from the truth grid (marine_simulation.demo_costmap). The '
+                'hull grounds at 0.4 m; 2 m leaves the grid noise and the trim.'),
+        declare('costmap_margin', TextSubstitution(text=repr(demo_costmap.DEFAULT_MARGIN_M)),
+                'With enable_nav: how far (metres) the obstacles of the static costmap layer '
+                'are grown around the land and the shallows: half the 35 m hull plus turn '
+                'room. 0 is allowed; a negative value is refused.'),
         declare('enable_watchdog', TextSubstitution(text='true'),
                 'With enable_nav, run the watchdog of each boat: an idle or pad-less boat '
                 'surveys its own section of the target area. Ignored without enable_nav.'),
