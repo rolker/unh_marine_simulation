@@ -381,7 +381,12 @@ class Dynamics(object):
 
             # TODO: implement need to drop rpms to switch fwd and rev
             if reverse:
-                prop_speed = -prop_speed
+                # A reversed prop pushes water forward, less well than it
+                # pulls it back: the wash is scaled so the thrust at rest
+                # is bucket_efficiency times the forward thrust at rest
+                # (the same meaning the jet gives that parameter).
+                prop_speed = -prop_speed * math.sqrt(
+                    max(0.0, self.model.bucket_efficiency))
             diagnostics['propwash_speed'] = prop_speed
 
             # Assuming the rudder is in the prop wash, determine the
@@ -400,9 +405,15 @@ class Dynamics(object):
             # F = .5 * r * A * [Ve ^2 - V0 ^2]
             #
             # Replace .5 * r * A by prop_coefficient to get the
-            # following
+            # following. The squares are SIGNED (x * |x|): the NASA form
+            # assumes wash and boat move the same way, and a plain square
+            # threw the sign of a reversed wash away, so reverse pushed
+            # the boat forward. With the sign kept: a stopped prop brakes
+            # a moving boat (-c * v * |v|), a reversed prop brakes it
+            # harder and then backs it up, and a boat coasting astern is
+            # slowed, not pushed.
             thrust = self.model.prop_coefficient * (
-                prop_speed**2 - self.speed**2)
+                prop_speed * abs(prop_speed) - self.speed * abs(self.speed))
             diagnostics['prop_coefficient'] = (
                 self.model.prop_coefficient)
 

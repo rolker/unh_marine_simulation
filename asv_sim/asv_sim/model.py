@@ -59,8 +59,9 @@ class Model:
         node.declare_parameter(
             self.ns('bucket_efficiency'), 0.2,
             ParameterDescriptor(
-                description='For jet drive with reverse bucket, how '
-                'much reverse thrust relative to forward'))
+                description='Reverse thrust as a fraction of forward: '
+                'the jet bucket, or for a prop the reversed wash is '
+                'scaled so the thrust at rest is this fraction'))
         node.declare_parameter(
             self.ns('bucket_change_rate'), 0.5,
             ParameterDescriptor(
