@@ -38,11 +38,17 @@
 # replayed against the model in test_helm_speed_loop.py: 0 to 20 m/s settles in about 2 s
 # with no overshoot, 20 to 6 m/s never undershoots, and a 4 to 6 s standby does not wind up.
 # The rudder is
-# -yaw_rate / max_yaw_speed, so max_yaw_speed matches helm_manager's (and the model's cap);
-# max_speed only scales the open-loop throttle used while no odometry is fresh.
+# -yaw_rate / max_yaw_speed, so max_yaw_speed matches helm_manager's (and the model's cap).
+# max_speed only scales the open-loop throttle used while no odometry is fresh (older
+# than 1 s): throttle = speed / max_speed, so it must be the drive's REAL top speed,
+# models.demo.max_speed in asv_sim/config/demo.yaml (40 m/s), not the survey speed. At
+# 20.0 a 20 m/s command was throttle 1.0 the moment odometry dropped a message under
+# load, i.e. 40 m/s: run 6 of 2026-10-21, a boat into the shore at 33 m/s. At 40.0 the
+# fallback is throttle 0.5, the steady throttle for 20 m/s with linear drag. (helm_manager's
+# max_speed stays 20: in dual mode it only clamps nav2's twist.)
 /**/asv_helm:
   ros__parameters:
-    max_speed: 20.0
+    max_speed: 40.0
     max_yaw_speed: 0.52
     pid:
       kp: 0.1

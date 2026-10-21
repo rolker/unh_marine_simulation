@@ -188,6 +188,16 @@ def test_a_standby_for_a_recovery_does_not_wind_the_loop_up(standby):
     assert peak(trace) <= 22.0
 
 
+def test_the_open_loop_fallback_divides_by_the_drives_real_top_speed():
+    # asv_helm falls back to throttle = speed / max_speed while odometry is stale (older
+    # than 1 s); with max_speed at the survey speed that was full throttle, the drive's
+    # 40 m/s (run 6 of 2026-10-21: into the shore at 33 m/s after a dropped odom message)
+    helm = yaml.safe_load(PARAMS.read_text())['/**/asv_helm']['ros__parameters']
+    model = yaml.safe_load(MODEL.read_text())['asv_sim']['ros__parameters']
+    assert helm['max_speed'] == model['models.demo.max_speed'] == 40.0
+    assert 20.0 / helm['max_speed'] == pytest.approx(0.5)
+
+
 def test_the_old_gains_did_wind_up_after_a_standby_which_is_why_max_dt_is_set():
     old = {'kp': 0.1, 'ki': 0.02, 'kd': 0.0, 'windup_limit': 50.0, 'max_dt': 5.0}
     assert peak(replay(old, 20.0, 20.0, standby=4.0)) > 22.0
