@@ -159,6 +159,8 @@ def test_the_grid_layer_key_is_read_back_by_qt_as_camp_opens_the_group(tmp_path)
 def test_the_shipped_template_parses_and_has_no_generated_section():
     sections = demo.parse_profile((CONFIG / 'demo_camp_profile.conf').read_text())
     assert 'MainWindow' not in sections and 'MapView' not in sections
+    # discovered layers start hidden (camp_map/ros/layer.cpp); the grid is the exception
+    assert sections['RosLayers'] == ['default_visible=false']
     assert sections['BackgroundTileLayers'][0] == 'ids=openstreetmap'
     assert 'seeded=true' in sections['BackgroundTileLayers']
 
@@ -244,6 +246,9 @@ def test_the_grid_layer_seed_is_read_back_by_qt_as_camp_reads_it(tmp_path):
     settings.endGroup()
     settings.beginGroup('CAMP/Layers/' + demo.demo_cube.COVERAGE_GRID_TOPIC)
     assert settings.value('visible', type=bool) is False
+    settings.endGroup()
+    settings.endGroup()
+    assert settings.value('RosLayers/default_visible', type=bool) is False
 
 
 @pytest.mark.parametrize('lines, message', [

@@ -313,7 +313,9 @@ def build_profile(template: str, boats: Sequence, view_lat: Optional[float] = No
     view, that layer (visible, seeded with those; CAMP makes the layer itself from the
     ``/demo/mbes/grid`` topic, the settings only wait for it), the other GridMap layers CAMP
     would make hidden (``HIDDEN_GRID_TOPICS``) and the CUBE's live coverage layer switched off
-    and hidden (the demo does not use the tile path). Nothing is seeded per boat. Everything
+    and hidden (the demo does not use the tile path); the template's ``[RosLayers]``
+    ``default_visible=false`` makes every OTHER discovered layer start hidden too, so what shows
+    is predefined here, not by what happens to be published. Nothing is seeded per boat. Everything
     else CAMP would restore (chart lists, vector layers) is left out on purpose, so a fresh
     profile shows exactly these layers and nothing else.
 

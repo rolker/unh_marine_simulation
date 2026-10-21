@@ -214,6 +214,16 @@ generated at launch:
   CAMP makes of its `coverage_catalog`, is written switched off and hidden: the demo draws the
   grid, not the over-the-horizon tile stream (a 5 s catalog, best-effort pushes, catch-up
   requests), so a ping shows on the map within the grid publish interval (0.5 s) plus the render.
+  The template's `[RosLayers] default_visible=false` (a CAMP setting, `camp_map/ros/layer.cpp`)
+  makes every other layer CAMP discovers (a GridMap or OccupancyGrid topic, a marker topic, a
+  `coverage_catalog`) start hidden unless the file names it visible, so the display is
+  **predefined**: what shows is what this file says, at every start, whatever else is published
+  (nav2's costmaps with `--nav`, say). CAMP persists a layer's `visible` and `opacity` under
+  `MapItem/<key>` when it closes, for discovered ROS layers as for file layers, but the demo
+  rewrites that file every start and carries only the window and view over, so a layer toggled
+  during a run is back to the file's state at the next. A hidden GridMap or OccupancyGrid layer
+  holds no ROS subscription (it resubscribes when shown), and a live coverage layer that is not
+  enabled never subscribes, so hidden layers cost nothing.
 
 - **what CAMP remembers.** When CAMP closes it saves its window (`MainWindow/geometry`,
   `MainWindow/state`, which include maximised or not) and its map view
