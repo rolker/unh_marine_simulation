@@ -164,6 +164,7 @@ def test_everything_outside_the_delta_is_the_source_with_a_map_too():
         node = expected[costmap][costmap]['ros__parameters']
         node['plugins'] = ['static_layer', 'inflation_layer']
         node['static_layer'] = dict(demo_nav.STATIC_LAYER_PARAMETERS)
+        node['inflation_layer']['inflation_radius'] = demo_nav.INFLATION_RADIUS_M
     expected['map_server'] = {'ros__parameters': {
         'yaml_filename': '/m.yaml', 'topic_name': demo_nav.STATIC_MAP_TOPIC,
         'frame_id': demo_nav.STATIC_MAP_FRAME}}
