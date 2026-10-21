@@ -266,9 +266,15 @@ depth range 0 to 30 m (the range the live coverage layer in CAMP uses, so the tw
 cover the same 30 m of water at Portsmouth; the numbers differ, see above; the plugin draws
 the platform's colour itself). The file is generated from the roster by
 `python3 -m marine_simulation.demo_perspective config/demo_roster.yaml config/demo.perspective`,
-and `test_demo_perspective.py` fails when it no longer matches the roster. It holds no window
-geometry or dock state (those belong to the monitor): rqt lays the docks out itself, and the
-operator's arrangement is kept from then on.
+and `test_demo_perspective.py` fails when it no longer matches the roster. It also carries a
+window arrangement (`mainwindow` geometry, dock state, toolbar areas): the generated file takes
+the one rqt stored for the newest earlier `@demo-*.perspective` in `ros.org/rqt_gui.ini` (newest by
+the generated file's time in the state directory), else the shipped seed in
+`demo_perspective_seed.py` (the operator's vertical column, regenerated with
+`python3 -m marine_simulation.demo_perspective --seed-from <rqt_gui.ini> <@demo-....perspective>`),
+so a changed plugin set comes up as the operator left it and the hash of the content, which names
+the file, never includes the arrangement. `--rqt-fresh` resets the plugins' settings and keeps the
+arrangement.
 
 How rqt names it (read from `qt_gui` in Jazzy and checked live): `--perspective-file` imports the
 file as a **hidden** perspective named `@` plus the file name; an existing one of that name is

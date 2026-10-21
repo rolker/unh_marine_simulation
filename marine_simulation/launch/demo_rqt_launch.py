@@ -29,11 +29,14 @@
 """
 Start rqt on the demo's perspective, for the launch manager's ``rqt`` group.
 
-The perspective holds Survey Coverage and one Ping Profile per boat that is run (``--boats``,
-``--roster``); it is generated into ``~/.local/state/marine_simulation_demo/rqt`` with a hash of
-its content in the file name, so a different set of boats is a different stored perspective and
-is imported by itself (``config/demo.perspective`` is the same file for the whole roster, kept
-as the reference the tests check). On a first start, when the operator's rqt settings
+The perspective holds Survey Coverage, one Ping Profile per boat that is run (``--boats``,
+``--roster``) and the Sim Tide panel; it is generated into
+``~/.local/state/marine_simulation_demo/rqt`` with a hash of its plugin content in the file
+name, so a different set of boats is a different stored perspective and is imported by itself
+(``config/demo.perspective`` is the same file for the whole roster, kept as the reference the
+tests check). The file carries the window arrangement rqt stored for the newest earlier demo
+perspective, else the shipped one, so a changed plugin set keeps the operator's column
+(``marine_simulation.demo_perspective``). On a first start, when the operator's rqt settings
 (``ros.org/rqt_gui.ini``) do not hold it yet,
 or with ``rqt_fresh`` (``demo_manager.py --rqt-fresh``), rqt is started with
 ``--perspective-file``, which imports it as the hidden perspective ``@demo.perspective``;
@@ -107,7 +110,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'rqt_perspective_file', default_value=TextSubstitution(text=''),
             description='rqt perspective file to use instead of the one generated for the '
-                        'boats (Survey Coverage and one Ping Profile per boat).'),
+                        'boats (Survey Coverage, one Ping Profile per boat and the Sim '
+                        'Tide panel).'),
         DeclareLaunchArgument(
             'rqt_fresh', default_value=TextSubstitution(text='false'),
             description='true: import the perspective file again, replacing the stored one '
