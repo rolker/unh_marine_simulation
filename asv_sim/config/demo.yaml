@@ -5,8 +5,16 @@
 # platforms.<name>.* block per boat from marine_simulation/config/demo_roster.yaml,
 # all with `model: demo`, so this file only holds the shared dynamics.
 #
-# The values are seeded from cw4.yaml (the C-Worker 4 model). The arcade-style
-# handling values arrive with #87; until then the demo boats handle like Ben.
+# The hull (mass, footprint, draft) is the C-Worker 4 from cw4.yaml; the drive
+# is arcade (umbrella #87): a prop, no idle and no clutch (a released stick
+# gives no thrust and the stopped prop brakes the boat, so it does not coast for
+# hundreds of metres as the cubic drag alone would let it), a 100 m/s top
+# speed to try (the 10 m/s tuning is kept in the comments), power scaled with
+# the speed (peak acceleration is max_power / max_speed / mass), the full-rpm
+# wash 1.5 times the top speed (max_rpm / prop_pitch) so a stopped prop brakes
+# at about 0.8 of the peak acceleration at top speed (it fades with speed
+# squared, so the stick pulled back is the real brake), and fast rpm and
+# rudder slews.
 # Every key here is a declared Model parameter, so it can be changed live with
 #   ros2 param set /asv_sim models.demo.<name> <value>
 # (Dynamics reads the Model attributes on every update). asv_sim/test/
@@ -25,18 +33,25 @@ asv_sim:
     nav_update_divisor:                 1
 
     models.demo.max_rpm:                3200.0
-    models.demo.max_power:              21300.0
-    models.demo.idle_rpm:               750.0
-    models.demo.clutch_engagement_rpm:  800.0
+    models.demo.max_power:              2000000.0 # 20 kN at 100 m/s: 10 m/s2 on 2000 kg (10 m/s: 77000.0)
+    models.demo.idle_rpm:               0.0       # stick released = no thrust
+    models.demo.clutch_engagement_rpm:  0.0       # no clutch: thrust from the first rpm
     models.demo.gearbox_ratio:          1.0
-    models.demo.propulsion_type:        jet
-    models.demo.bucket_efficiency:      0.2
+    models.demo.propulsion_type:        prop
+    models.demo.prop_pitch:             21.333    # 3200 rpm / 21.333 = 150 m/s wash (10 m/s: 213.333)
+    models.demo.bucket_efficiency:      0.2       # reverse thrust fraction (brake + astern)
     models.demo.bucket_change_rate:     0.5
-    models.demo.max_rpm_change_rate:    1000.0
-    models.demo.max_speed:              2.75
+    models.demo.max_rpm_change_rate:    6400.0    # 0.5 s from stop to full rpm
+    models.demo.max_speed:              100.0     # (10 m/s: 10.0)
     models.demo.mass:                   2000.0
     models.demo.max_rudder_angle:       33.0
-    models.demo.max_rudder_change_rate: 30.0
+    models.demo.max_rudder_change_rate: 90.0      # 0.37 s to full rudder
+    # The prop yaw rate is rudder_coefficient * water speed over the rudder
+    # * sin(rudder) / rudder_distance: at 10 m/s about 39 deg/s, at 3 m/s 12;
+    # at 100 m/s the turn radius is speed / rate, so 0.25 gives a 15 m radius
+    # only on paper: the rudder slew and the hull footprint set it in practice.
+    # (max_turn_rate only shapes the jet branch; kept for a switch back.)
+    models.demo.rudder_coefficient:     0.25
     models.demo.max_turn_rate:          25.0
     models.demo.rudder_distance:        2.0
 
