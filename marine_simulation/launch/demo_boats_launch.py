@@ -557,6 +557,11 @@ def boat_actions(
             # stack, and so the soundings projection, sees.
             ScopedSetParameter(name='truth_pose_topic', value='/%s/sim/truth_pose' % n),
             ScopedSetParameter(name='attitude_latency', value=settings['attitude_latency']),
+            # A heeled fan skims the horizon with its outer beams: cull them by range
+            # and by angle from the vertical, or they land soundings hundreds of
+            # metres out of the swath.
+            ScopedSetParameter(name='max_range', value=settings['sonar_max_range']),
+            ScopedSetParameter(name='max_incidence_deg', value=settings['sonar_max_incidence']),
             ScopedSetRemap(src='detections', dst='/%s/sensors/mbes/detections' % n),
             ScopedSetRemap(src='odom', dst=odom),
             ScopedSetRemap(src='soundings', dst='/%s/sensors/mbes/original_soundings' % n),
@@ -573,6 +578,9 @@ def boat_actions(
                                tide_frame='map_tide'),
             ScopedSetRemap(src='odom', dst=odom),
             ScopedSetRemap(src='soundings', dst=demo_cube.SOUNDINGS_TOPIC),
+            # Belt and braces: the projector drops a detection beyond the same range
+            # the sonar culls at (its own default is 12000 m; minimum_range stays 0).
+            ScopedSetParameter(name='maximum_range', value=settings['sonar_max_range']),
             _include('cube_bathymetry', 'launch', 'detections_to_pointcloud_launch.py'),
         ]),
     ]
@@ -748,6 +756,12 @@ def launch_setup(context, *args, **kwargs):
         # from is this much older than the ping (mbes_sim attitude_latency).
         'attitude_latency': parse_float(arg('attitude_latency'), 'attitude_latency',
                                         low=0.0),
+        # Culls for the outer beams of a heeled fan (mbes_sim max_range and
+        # max_incidence_deg; the projector's maximum_range follows the first).
+        'sonar_max_range': parse_float(arg('sonar_max_range'), 'sonar_max_range',
+                                       positive=True),
+        'sonar_max_incidence': parse_float(arg('sonar_max_incidence'), 'sonar_max_incidence',
+                                           positive=True, high=90.0),
         'mbes_grid_file': mbes_grid_file,
         'deadzone': 0.1,
         'autorepeat_rate': 10.0,
@@ -893,6 +907,17 @@ def generate_launch_description():
                 'the navigation fix rate (asv_sim nav_update_divisor) is what the rest of '
                 'the stack sees. A hard turn at speed with a latency misplaces the outer '
                 'beams by about yaw rate times latency times range.'),
+        declare('sonar_max_range', TextSubstitution(text='120.0'),
+                'Metres: a simulated multibeam beam whose range to the seabed is longer is '
+                'dropped (mbes_sim max_range; the projector drops a detection beyond the '
+                'same range). At 150 degrees the outer beam is 75 degrees from the '
+                'vertical and a heel of up to 25 degrees in a turn tilts it to the '
+                'horizon; 120 m keeps every beam to about 80 degrees in 20 m of water and '
+                '84 in 13 m, and drops the horizon-skimmers that land soundings hundreds '
+                'of metres out.'),
+        declare('sonar_max_incidence', TextSubstitution(text='85.0'),
+                'Degrees from the vertical, after the attitude, beyond which a beam is '
+                'dropped before it is cast (mbes_sim max_incidence_deg); 0 < value <= 90.'),
         declare('swath_angle', TextSubstitution(text='150'),
                 'Full swath angle of the simulated multibeam in degrees (0 < angle < 180). '
                 'The demo opens it from the mbes_sim default of 120 so the boats paint the '

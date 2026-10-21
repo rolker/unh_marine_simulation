@@ -771,6 +771,32 @@ def test_the_sonar_is_laid_from_the_true_pose_with_a_latency(
     assert [s['attitude_latency'] for s in sonars] == [0.25] * 4
 
 
+def test_the_sonar_culls_its_outer_beams_and_the_projector_the_same_range(
+        tmp_path, no_host_checks, included, roster):
+    actions = demo.launch_setup(_setup_context(tmp_path, sonar_max_range='90',
+                                               sonar_max_incidence='80'))
+    settings = _boat_group_settings(actions)
+    sonars = [s for s in settings if 'truth_pose_topic' in s]
+    assert [(s['max_range'], s['max_incidence_deg']) for s in sonars] == [(90.0, 80.0)] * 4
+    projectors = [s for s in settings if 'maximum_range' in s]
+    assert [s['maximum_range'] for s in projectors] == [90.0] * 4
+    assert all('minimum_range' not in s for s in projectors)
+
+
+def test_sonar_cull_defaults_and_refusals():
+    declared = {a.name: a for a in demo.generate_launch_description().entities
+                if isinstance(a, DeclareLaunchArgument)}
+    assert declared['sonar_max_range'].default_value[0].text == '120.0'
+    assert declared['sonar_max_incidence'].default_value[0].text == '85.0'
+    for text in ('0', '-1', 'nan', 'far'):
+        with pytest.raises(ValueError, match='sonar_max_range'):
+            demo.parse_float(text, 'sonar_max_range', positive=True)
+    for text in ('0', '91', 'inf'):
+        with pytest.raises(ValueError, match='sonar_max_incidence'):
+            demo.parse_float(text, 'sonar_max_incidence', positive=True, high=90.0)
+    assert demo.parse_float('90', 'sonar_max_incidence', positive=True, high=90.0) == 90.0
+
+
 def test_attitude_latency_defaults_to_a_tenth_of_a_second_and_refuses_negative():
     declared = {a.name: a for a in demo.generate_launch_description().entities
                 if isinstance(a, DeclareLaunchArgument)}
@@ -845,6 +871,7 @@ def _setup_context(tmp_path, **overrides):
         'tide_speed_factor': '10',
         'current_speed': '0.0', 'mbes_grid_file': str(grid),
         'ping_interval': '0.2', 'beam_count': '120', 'swath_angle': '150',
+        'sonar_max_range': '120.0', 'sonar_max_incidence': '85.0',
         'attitude_latency': '0.1',
         'lifecycle_guard': 'true',
         'enable_watchdog': 'true', 'idle_timeout': '', 'missing_pad_grace': '',
