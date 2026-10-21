@@ -664,12 +664,75 @@ def test_a_touch_of_the_pad_during_a_recovery_hands_the_boat_back():
     assert all(k != 'helm' for k, _ in b.take())
 
 
-def test_a_line_the_navigator_records_failed_starts_a_recovery_once():
+def test_a_line_that_failed_with_nothing_hit_is_sent_again_without_reversing():
     b = _surveying(recover_reverse_s=4.0)
     b.tasks(1, failed=(0,))
     out = b.take()
-    assert out[0] == ('mode', 'standby') and b.core.mission_state == wc.RECOVERING
+    assert out == [('command', 'clear_tasks')]      # no standby, no reverse helm
+    assert b.core.mission_state == wc.NOT_LOADED and b.core.desired_mode() == 'autonomous'
     assert b.core.snapshot(b.now)['recoveries'] == 1
+    assert any('nothing hit' in line for line in b.log)
+    b.run(3.0)
+    out = b.take()
+    assert all(k != 'helm' and v != 'standby' for k, v in out)
+    assert b.sent == ['replace_task mission_plan b_s1', 'replace_task mission_plan b_s2']
+    assert b.core.mission_state == wc.LOADING
+
+
+def test_a_line_that_failed_right_after_a_contact_backs_off_first():
+    b = _surveying(recover_reverse_s=1.0, contact_window_s=10.0)
+    b.do(b.core.on_aground(b.now))                   # the contact: recovery 1, reversing
+    contact_at = b.now
+    b.run(2.0)                                       # reverse done, section 2 sent
+    b.tasks(2)
+    b.take()
+    assert b.core.mission_state == wc.RUNNING
+    b.now = contact_at + 8.0                         # still inside the window
+    b.tasks(2, failed=(0,))
+    out = b.take()
+    assert out[0] == ('mode', 'standby') and ('helm', wc.RECOVER_HELM) in out
+    assert b.core.mission_state == wc.RECOVERING
+    assert b.core.snapshot(b.now)['recoveries'] == 2
+    assert any('after a contact' in line for line in b.log)
+
+
+def test_a_line_that_failed_long_after_a_contact_is_only_sent_again():
+    b = _surveying(recover_reverse_s=1.0, contact_window_s=10.0)
+    b.do(b.core.on_aground(b.now))
+    contact_at = b.now
+    b.run(2.0)
+    b.tasks(2)
+    b.take()
+    b.now = contact_at + 10.5                        # the window has passed
+    b.tasks(2, failed=(0,))
+    out = b.take()
+    assert out == [('command', 'clear_tasks')]
+    assert b.core.mission_state == wc.NOT_LOADED
+    assert b.core.snapshot(b.now)['recoveries'] == 2    # both kinds spend an attempt
+
+
+def test_resends_spend_the_recovery_budget_too_and_then_the_boat_goes_home():
+    b = _surveying(recover_reverse_s=4.0, recover_max=1, teleport_when_stuck=True)
+    b.tasks(1, failed=(0,))
+    assert b.take() == [('command', 'clear_tasks')]
+    b.run(3.0)
+    b.tasks(2)
+    b.take()
+    b.tasks(2, failed=(0,))
+    out = b.take()
+    assert ('reset', '') in out and b.core.state == wc.MANUAL
+    assert b.core.snapshot(b.now)['teleports'] == 1
+
+
+def test_a_contact_while_the_boat_is_not_surveying_still_counts_for_the_window():
+    b = Boat(idle_timeout=5.0, recover_reverse_s=1.0, contact_window_s=30.0)
+    assert b.core.on_aground(b.now, 'held by PONTON') == []     # manual: nothing to recover
+    b.run(8.0)
+    b.tasks(1)
+    b.take()
+    assert b.core.state == wc.AUTONOMOUS and b.core.mission_state == wc.RUNNING
+    b.tasks(1, failed=(0,))
+    assert b.take()[0] == ('mode', 'standby')         # the pier is still astern: back off
 
 
 def test_a_finished_section_resets_the_recoveries():
@@ -699,7 +762,8 @@ def test_the_helms_standby_during_a_recovery_is_not_a_yield():
     assert len(b.sent) == 2                                      # the section went out again
 
 
-@pytest.mark.parametrize('bad', [{'recover_reverse_s': -1.0}, {'recover_max': -1}])
+@pytest.mark.parametrize('bad', [{'recover_reverse_s': -1.0}, {'recover_max': -1},
+                                 {'contact_window_s': -0.5}])
 def test_bad_recovery_parameters_are_refused(bad):
     with pytest.raises(ValueError):
         wc.Params(**bad).validate()

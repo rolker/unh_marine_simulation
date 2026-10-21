@@ -1007,12 +1007,16 @@ What the watchdog does about the things that go wrong:
   line failed and goes on to the next one, so a blocked boat loses about a minute per line
   (`lines_failed` in the state) and then surveys what it can.
 - A boat that runs aground while surveying is backed off: on a terrain or charted-object
-  contact of this boat on `/asv_sim/collisions`, or a line the navigator records failed, the
+  contact of this boat on `/asv_sim/collisions` (or a line the navigator records failed
+  within `contact_window_s`, 10 s, of such a contact: the boat is held by what it hit), the
   watchdog puts the helm in `standby` (neither the pad nor nav2 drives), clears the mission,
   gives `asv_helm` half reverse on `marine/control/helm` for `recover_reverse_s` (6 s: a 35 m
   hull at about 2.7 m/s² astern backs off some 50 m; a message every tick since the simulator
   forgets a helm after 0.5 s), then announces `autonomous` and sends the section again from
-  the corner nearest the boat. At most `recover_max` (6) recoveries per hand-over
+  the corner nearest the boat. A line that fails with nothing hit (a planner refusal, a
+  follower fault) is sent again at once instead: there is nothing to back off from, and a
+  blind reverse put a boat into the piers astern of its line (run 10 of 2026-10-21).
+  Both spend an attempt. At most `recover_max` (6) recoveries per hand-over
   (`recoveries` in the state); after that, with `teleport_when_stuck` (the demo: on; the
   watchdog's own default: off), the boat is sent back to its start (`std_msgs/Bool` on
   `/asv_sim/<boat>/sim_reset`, the keeper's topic: the boat reappears on the starting line

@@ -45,10 +45,14 @@ simulator's per-boat reset (the boat reappears at its start, at rest). Nothing h
 clock or a topic, so the tests drive it with fake Joy messages.
 
 A boat that runs aground while surveying (``on_aground``: a terrain or charted-object contact
-from the simulator, or a line the navigator recorded failed) is recovered: the helm is put in
-``standby`` (so neither the pad nor nav2 drives), the mission is cleared, the boat is given
-reverse helm for ``recover_reverse_s``, then it is ``autonomous`` again and the section is sent
-again. At most ``recover_max`` recoveries per hand-over; after that, with
+from the simulator) is recovered: the helm is put in ``standby`` (so neither the pad nor nav2
+drives), the mission is cleared, the boat is given reverse helm for ``recover_reverse_s``,
+then it is ``autonomous`` again and the section is sent again. A line the navigator recorded
+failed is a recovery too, but it reverses only when a contact preceded it within
+``contact_window_s``: with nothing hit there is nothing to back off from, and a blind reverse
+put a boat into the piers astern of its line (run 10 of 2026-10-21), so the section is simply
+sent again from wherever the boat is. Both count. At most ``recover_max`` recoveries per
+hand-over; after that, with
 ``teleport_when_stuck``, the boat is sent back to its start (``('reset', '')``, the
 simulator's per-boat reset) and handed over again after the usual idle time, as it is when a
 section ends with every line failed; without it the boat is left to the navigator's own
@@ -104,6 +108,7 @@ class Params:
     failed_repeat_delay: float = 120.0  # s before repeating a section whose every line failed
     recover_reverse_s: float = 4.0      # s of reverse helm after running aground (0: no recovery)
     recover_max: int = 3                # recoveries per hand-over before the boat is left alone
+    contact_window_s: float = 10.0      # a failed line this soon after a contact backs off first
     teleport_when_stuck: bool = False   # no recovery left, or every line failed: restart
 
     def validate(self) -> None:
@@ -115,7 +120,7 @@ class Params:
             if not getattr(self, name) > 0.0:
                 raise ValueError('%s must be greater than zero' % name)
         for name in ('activity_threshold', 'tf_settle', 'repeat_delay', 'failed_repeat_delay',
-                     'recover_reverse_s', 'recover_max'):
+                     'recover_reverse_s', 'recover_max', 'contact_window_s'):
             if not getattr(self, name) >= 0.0:
                 raise ValueError('%s must not be negative' % name)
         if self.on_complete not in ('repeat', 'hold'):
@@ -205,6 +210,7 @@ class WatchdogCore:
         self._recoveries = 0
         self._recover_until: Optional[float] = None
         self._recovery_exhausted_logged = False
+        self._last_contact_at: Optional[float] = None
         self._teleports = 0
         self.changes = 0            # bumped on every change a state message should carry
 
@@ -291,22 +297,40 @@ class WatchdogCore:
                 return self._teleport(now, 'every line of the section failed')
             return []
         if newly_failed and self.mission_state == RUNNING:
-            # the navigator gave a line up (no progress: the boat is held by something)
-            return self.on_aground(now, 'a line failed')
+            return self.on_line_failed(now)
         return []
 
-    def on_aground(self, now: float, what: str = 'aground') -> List[Action]:
+    def on_line_failed(self, now: float) -> List[Action]:
         """
-        Take a contact that stopped the boat (terrain, a charted object) or a failed line.
+        Take a line the navigator gave up: back off after a recent contact, else just resend.
 
-        While the boat surveys, start a recovery: ``standby`` (nothing drives), the mission
-        cleared, reverse helm until ``recover_reverse_s`` has passed, then the section again.
-        A recovery already running, a boat not surveying, or the attempts spent: nothing.
+        A failed line right after a contact means the boat is held by what it hit, so the
+        aground recovery runs. With no contact in ``contact_window_s`` (a planner refusal, a
+        follower fault) nothing holds the boat, and reversing would only back it into
+        whatever is astern: the section is sent again at once from the corner nearest the
+        boat. Both spend one of the ``recover_max`` attempts.
         """
+        if self._last_contact_at is not None \
+                and now - self._last_contact_at <= self.p.contact_window_s:
+            return self.on_aground(now, 'a line failed after a contact', contact=False)
         if self.state != AUTONOMOUS or self.mission_state not in (LOADING, RUNNING):
             return []
-        if self.p.recover_reverse_s <= 0.0:
-            return []
+        spent = self._spend_recovery(now, 'a line failed, nothing hit')
+        if spent is not None:
+            return spent
+        self._mission_state(NOT_LOADED)
+        self._reset_mission()
+        self._mismatch_since = None
+        self.log('a line failed, nothing hit: the section again (recovery %d of %d)'
+                 % (self._recoveries, self.p.recover_max))
+        return self._clear(now)
+
+    def _spend_recovery(self, now: float, what: str) -> Optional[List[Action]]:
+        """
+        Use one recovery attempt; return the actions to take INSTEAD when none is left.
+
+        ``None`` means an attempt was taken and the caller goes on with its recovery.
+        """
         if self._recoveries >= self.p.recover_max:
             if self.p.teleport_when_stuck:
                 return self._teleport(now, '%s, no recovery left (%d of %d used)'
@@ -317,6 +341,27 @@ class WatchdogCore:
                          'navigator' % (what, self._recoveries, self.p.recover_max))
             return []
         self._recoveries += 1
+        return None
+
+    def on_aground(self, now: float, what: str = 'aground', contact: bool = True) -> List[Action]:
+        """
+        Take a contact that stopped the boat (terrain, a charted object): back it off.
+
+        While the boat surveys, start a recovery: ``standby`` (nothing drives), the mission
+        cleared, reverse helm until ``recover_reverse_s`` has passed, then the section again.
+        A recovery already running, a boat not surveying, or the attempts spent: nothing.
+        ``contact`` is False when ``on_line_failed`` comes here on the strength of an
+        earlier contact, which is not to be counted as a new one.
+        """
+        if contact:
+            self._last_contact_at = now
+        if self.state != AUTONOMOUS or self.mission_state not in (LOADING, RUNNING):
+            return []
+        if self.p.recover_reverse_s <= 0.0:
+            return []
+        spent = self._spend_recovery(now, what)
+        if spent is not None:
+            return spent
         self._recover_until = now + self.p.recover_reverse_s
         self._mission_state(RECOVERING)
         self._reset_mission()

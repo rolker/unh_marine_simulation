@@ -1183,6 +1183,7 @@ def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
     assert params['map_clearance_m'] == 120.0      # a 20 m/s boat plus current coasts ~100 m
     # six tries of six seconds: a 35 m hull at ~2.7 m/s2 astern backs off some 50 m each
     assert params['recover_reverse_s'] == 6.0 and params['recover_max'] == 6
+    assert params['contact_window_s'] == 10.0        # a failed line reverses only after a hit
     assert params['teleport_when_stuck'] is True   # then back to the start, not the beach
     assert set(params) <= known, set(params) - known
     watchdog_core.Params(**{k: v for k, v in params.items()
