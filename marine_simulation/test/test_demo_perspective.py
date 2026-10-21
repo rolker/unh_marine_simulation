@@ -104,6 +104,9 @@ def test_one_ping_profile_per_boat_with_its_name_and_full_topic():
         assert config['topic'] == '/%s/sensors/mbes/detections' % boat
         assert (config['depth_mode'], config['depth_min'], config['depth_max']) == \
             ('fixed', 0.0, 30.0)
+        # the 150 degree swath must fit the narrow dock, and the readout carries the number
+        assert (config['fit_swath'], config['depth_readout'], config['shallow_alarm_m']) == \
+            (True, True, 1.0)
 
 
 def test_the_coverage_plugin_is_there_on_the_scorers_topic():

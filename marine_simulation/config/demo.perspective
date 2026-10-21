@@ -65,7 +65,7 @@
               "groups": {},
               "keys": {
                 "config_yaml": {
-                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ntitle: bluefin\\ntopic: /bluefin/sensors/mbes/detections\\n'",
+                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ndepth_readout: true\\nfit_swath: true\\nshallow_alarm_m: 1.0\\ntitle: bluefin\\ntopic: /bluefin/sensors/mbes/detections\\n'",
                   "type": "repr"
                 }
               }
@@ -88,7 +88,7 @@
               "groups": {},
               "keys": {
                 "config_yaml": {
-                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ntitle: clownfish\\ntopic: /clownfish/sensors/mbes/detections\\n'",
+                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ndepth_readout: true\\nfit_swath: true\\nshallow_alarm_m: 1.0\\ntitle: clownfish\\ntopic: /clownfish/sensors/mbes/detections\\n'",
                   "type": "repr"
                 }
               }
@@ -111,7 +111,7 @@
               "groups": {},
               "keys": {
                 "config_yaml": {
-                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ntitle: urchin\\ntopic: /urchin/sensors/mbes/detections\\n'",
+                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ndepth_readout: true\\nfit_swath: true\\nshallow_alarm_m: 1.0\\ntitle: urchin\\ntopic: /urchin/sensors/mbes/detections\\n'",
                   "type": "repr"
                 }
               }
@@ -134,7 +134,7 @@
               "groups": {},
               "keys": {
                 "config_yaml": {
-                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ntitle: beluga\\ntopic: /beluga/sensors/mbes/detections\\n'",
+                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ndepth_readout: true\\nfit_swath: true\\nshallow_alarm_m: 1.0\\ntitle: beluga\\ntopic: /beluga/sensors/mbes/detections\\n'",
                   "type": "repr"
                 }
               }

@@ -83,6 +83,7 @@ PERSPECTIVE_FILE_NAME = 'demo.perspective'
 HIDDEN_PREFIX = '@'                 # qt_gui.perspective_manager.PerspectiveManager.HIDDEN_PREFIX
 GENERATED_PREFIX = 'demo-'          # generated files: demo-<8 hex>.perspective
 MAINWINDOW_GROUP = 'mainwindow'     # qt_gui.main_window: geometry, state, toolbar_areas
+SHALLOW_ALARM_M = 1.0    # the Ping Profile depth readout turns red below this
 COVERAGE_PLUGIN_ID = 'rqt_coverage/rqt_coverage/CoveragePlugin'
 PING_PROFILE_PLUGIN_ID = 'rqt_ping_profile/rqt_ping_profile/PingProfilePlugin'
 SIM_TIDE_PLUGIN_ID = 'rqt_sim_tide/rqt_sim_tide/SimTidePlugin'
@@ -154,10 +155,20 @@ def instance_name(plugin_id: str, serial: int) -> str:
 
 
 def ping_profile_config(boat_name: str) -> str:
-    """Return the YAML ``rqt_ping_profile`` keeps in ``config_yaml``; the rest are defaults."""
+    """
+    Return the YAML ``rqt_ping_profile`` keeps in ``config_yaml``; the rest are defaults.
+
+    ``fit_swath`` relaxes the fixed range's scale so the whole latest ping fits the dock's
+    width (the demo's 150 degree swath is about 96 m wide in 13 m of water, far more than
+    a 0 to 30 m square grid shows in a 600 px dock); ``depth_readout`` draws the depth
+    under the boat as a large number, red below ``shallow_alarm_m`` (the boats ground at
+    0.4 m), which is what the audience reads once the profile is compressed to fit.
+    """
     return yaml.safe_dump({'topic': detections_topic(boat_name), 'title': boat_name,
                            'depth_mode': 'fixed', 'depth_min': DEPTH_MIN,
-                           'depth_max': DEPTH_MAX}, sort_keys=True)
+                           'depth_max': DEPTH_MAX, 'fit_swath': True,
+                           'depth_readout': True, 'shallow_alarm_m': SHALLOW_ALARM_M},
+                          sort_keys=True)
 
 
 def build_perspective(boat_names: Sequence[str], mainwindow: Optional[dict] = None) -> dict:
