@@ -169,10 +169,12 @@ Known build issues:
 - **The scorer refuses a target area over `max_raster_cells` (1,000,000 lattice cells, bounding box), so the demo scores at 2 m.** The shipped polygon is 2.5 million cells at the example's `cell_size: 1.0` (`Rejecting SurveyArea 'area0000': polygon spans 2.49846e+06 lattice cells`; found at the first live CAMP run, never by the selftest's small area) and about 625,000 at 2 m. `demo_support.scorer_parameters` therefore overrides `cell_size` with `DEMO_SCORER_CELL_SIZE = 2.0` (named, not an edit of the copied example); CUBE still maps at 1 m. `test_the_shipped_target_polygon_fits_the_scorers_raster_limit` fails when a polygon or cell size no longer fits. A rejected area publishes no assessment at all and the scorer stays `active`, so look for the log line.
 - **`asv_sim` integrates drag and yaw damping implicitly and sub-steps long gaps (issue #84).** The explicit scheme this replaced overshot through zero once `dt * drag_coefficient * speed^2 / mass` exceeded about 2 (always after a multi-second stall), grew each step until `speed ** 3` overflowed, and killed the node. Do not go back to `speed += a * dt` with `a` computed from the start-of-step drag. A non-finite state value resets that one platform to rest and logs an ERROR naming it; look for `became nan` in the log if a boat sits still after a stall.
 
-### `asv_sim` stepping parameters (verified against `asv_sim/model.py`)
+### `asv_sim` stepping parameters (verified against `asv_sim/asv_sim_node.py` and `asv_sim/model.py`)
 
 | Parameter | Type | Default | Range | Effect |
 |-----------|------|---------|-------|--------|
+| `update_rate` | double, Hz | `20.0` | 0.1 to 200 | One dynamics step per tick of the node's single timer; live, a change replaces the timer. Was a fixed 0.05 s timer |
+| `nav_update_divisor` | int | `4` | 1 to 1000 | Navigation outputs (position, orientation, velocity, tide) go out on every N-th update, from inside the update callback, right after that tick's dynamics; nav rate = `update_rate` / N. Was a separate fixed 0.2 s timer (5 Hz), which could fire anywhere relative to the dynamics tick. The demo sets 1: `mru_transform` publishes odom per nav message and `mbes_sim` places each ping at the last odom, so the nav rate spaces the pings along the track |
 | `models.<name>.max_step` | double, s | `0.1` | 0.001 to 10 | Longest step integrated in one go; a longer gap is split into equal sub-steps no longer than this |
 | `models.<name>.max_substeps` | int | `100` | 1 to 10000 | Most sub-steps per update; beyond `max_substeps * max_step` seconds the remainder of a gap is dropped, with a warning (at most one per 5 s per platform) |
 

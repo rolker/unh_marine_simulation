@@ -5,19 +5,40 @@
 # University of New Hampshire
 # Copyright 2017, All rights reserved.
 
+import math
+from typing import List
+
 import asv_sim.collision
 import asv_sim.dynamics
 import asv_sim.environment
 import asv_sim.model
 import asv_sim.platform
 from asv_sim_msgs.msg import Collision
+from rcl_interfaces.msg import FloatingPointRange
+from rcl_interfaces.msg import IntegerRange
 from rcl_interfaces.msg import ParameterDescriptor
+from rcl_interfaces.msg import SetParametersResult
 import rclpy
 import rclpy.node
+from rclpy.parameter import Parameter
 from rclpy.qos import QoSProfile
 from rclpy.qos import ReliabilityPolicy
 from std_msgs.msg import Bool
 from std_msgs.msg import Float64
+
+
+# The dynamics step once per tick of update_rate. The upper bound is a 5 ms
+# period: the Python dynamics plus contact resolution for a handful of boats
+# take on the order of a millisecond per tick, and above a few hundred Hz the
+# ticks pile up, the node falls behind its own clock and max_step/max_substeps
+# start dropping simulated time, which a rate parameter must not invite.
+DEFAULT_UPDATE_RATE = 20.0
+MIN_UPDATE_RATE = 0.1
+MAX_UPDATE_RATE = 200.0
+# nav rate = update_rate / nav_update_divisor; the defaults give 20 Hz / 5 Hz,
+# what the node did with its two fixed timers (0.05 s and 0.2 s).
+DEFAULT_NAV_UPDATE_DIVISOR = 4
+MAX_NAV_UPDATE_DIVISOR = 1000
 
 
 class AsvSim(rclpy.node.Node):
@@ -46,8 +67,35 @@ class AsvSim(rclpy.node.Node):
         self.tide_publisher = self.create_publisher(
             Float64, '~/environment/tide_level', 5)
 
-        self.update_timer = self.create_timer(0.05, self.update)
-        self.nav_time = self.create_timer(0.2, self.updateNav)
+        # One timer drives everything. The dynamics step on every tick; the
+        # navigation outputs (position, orientation, velocity, tide) go out
+        # on every nav_update_divisor-th tick, right after that tick's
+        # dynamics, so nav never outruns the physics and the two cannot
+        # drift in phase the way two independent timers do.
+        self.update_rate = self.declare_parameter(
+            'update_rate', DEFAULT_UPDATE_RATE,
+            ParameterDescriptor(
+                description='Dynamics update rate in Hz (one dynamics step '
+                'per tick). The navigation outputs are published every '
+                'nav_update_divisor-th tick.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=MIN_UPDATE_RATE, to_value=MAX_UPDATE_RATE,
+                    step=0.0)])).value
+        self.nav_update_divisor = self.declare_parameter(
+            'nav_update_divisor', DEFAULT_NAV_UPDATE_DIVISOR,
+            ParameterDescriptor(
+                description='Publish position, orientation, velocity and '
+                'tide on every N-th dynamics update: nav rate = update_rate '
+                '/ N. 1 publishes on every update.',
+                integer_range=[IntegerRange(
+                    from_value=1, to_value=MAX_NAV_UPDATE_DIVISOR,
+                    step=1)])).value
+        self.add_on_set_parameters_callback(self._validateRateParameters)
+        self.add_post_set_parameters_callback(self._applyRateParameters)
+
+        self._updates_since_nav = 0
+        self.update_timer = self.create_timer(
+            1.0 / self.update_rate, self.update)
 
     def _createCollisions(self) -> asv_sim.collision.Collisions:
         """Read the ``collision.*`` parameters and build the resolver.
@@ -137,9 +185,61 @@ class AsvSim(rclpy.node.Node):
         for p in self.platforms:
             p.reset_callback(data)
 
+    @staticmethod
+    def _rateProblem(name: str, value) -> str:
+        """Return why ``value`` is not acceptable for ``name``, or ''."""
+        if name == 'update_rate':
+            if not isinstance(value, float):
+                return 'update_rate must be a double (Hz), got %r' % (value,)
+            if not math.isfinite(value):
+                return 'update_rate must be finite, got %r' % (value,)
+            if not MIN_UPDATE_RATE <= value <= MAX_UPDATE_RATE:
+                return 'update_rate must be between %g and %g Hz, got %r' % (
+                    MIN_UPDATE_RATE, MAX_UPDATE_RATE, value)
+        if name == 'nav_update_divisor':
+            if not isinstance(value, int) or isinstance(value, bool):
+                return 'nav_update_divisor must be an integer, got %r' % (
+                    value,)
+            if not 1 <= value <= MAX_NAV_UPDATE_DIVISOR:
+                return 'nav_update_divisor must be between 1 and %d, got %r' % (
+                    MAX_NAV_UPDATE_DIVISOR, value)
+        return ''
+
+    def _validateRateParameters(self, parameters: List[Parameter]):
+        """Refuse an update_rate or nav_update_divisor the node cannot run.
+
+        The declared ranges already stop out-of-range values; this names
+        the reason, and catches a type the range check would not (an
+        integer sent for update_rate is a type mismatch, not a range one).
+        """
+        for param in parameters:
+            problem = self._rateProblem(param.name, param.value)
+            if problem:
+                return SetParametersResult(successful=False, reason=problem)
+        return SetParametersResult(successful=True)
+
+    def _applyRateParameters(self, parameters: List[Parameter]):
+        """Apply a changed update_rate (new timer) or nav_update_divisor."""
+        for param in parameters:
+            if param.name == 'update_rate' and param.value != self.update_rate:
+                self.update_rate = param.value
+                old = self.update_timer
+                self.update_timer = self.create_timer(
+                    1.0 / self.update_rate, self.update)
+                self.destroy_timer(old)
+                self.get_logger().info(
+                    'update_rate is now %g Hz (nav every %d updates)' % (
+                        self.update_rate, self.nav_update_divisor))
+            if param.name == 'nav_update_divisor':
+                self.nav_update_divisor = param.value
+
     def update(self):
         for p in self.platforms:
             p.update()
+        self._updates_since_nav += 1
+        if self._updates_since_nav >= self.nav_update_divisor:
+            self._updates_since_nav = 0
+            self.updateNav()
 
     def updateNav(self):
         now = self.get_clock().now()

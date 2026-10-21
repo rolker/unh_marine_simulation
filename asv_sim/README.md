@@ -1,6 +1,31 @@
 # asv_sim
 ROS Nodes that simulates a generic ASV.
 
+## Update and navigation rates
+
+One timer drives the node. Every tick steps the dynamics of every platform;
+every `nav_update_divisor`-th tick also publishes the navigation outputs
+(position, orientation, velocity, and the tide level), right after that
+tick's dynamics, so a navigation message always carries the state of the
+update it follows and the two rates cannot drift in phase.
+
+| Parameter | Type | Default | Range | Meaning |
+|-----------|------|---------|-------|---------|
+| `update_rate` | double, Hz | `20.0` | 0.1 to 200 | Dynamics steps per second |
+| `nav_update_divisor` | int | `4` | 1 to 1000 | Publish navigation on every N-th update: nav rate = `update_rate` / N |
+
+The defaults are the 0.05 s and 0.2 s timers the node used to have. Both
+are live: a new `update_rate` replaces the timer, a new divisor applies on the
+next update. The upper bound is a 5 ms period; the Python dynamics and contact
+resolution for a few boats take about a millisecond per tick, and a rate the
+node cannot keep makes it fall behind its own clock until `max_step` /
+`max_substeps` drop simulated time. `ros2 param set /asv_sim update_rate 25`
+is refused as a type mismatch (the parameter is a double): send `25.0`.
+
+The demo (`config/demo.yaml`) sets the divisor to 1, 20 Hz navigation: odom
+follows each navigation message and the simulated multibeam places each ping
+at the last odom, so the navigation rate is what spaces pings along the track.
+
 ## Stepping and numerical robustness
 
 `Dynamics.update()` accepts any gap since the previous update.
@@ -8,7 +33,7 @@ ROS Nodes that simulates a generic ASV.
 - Drag (cubic in the speed, sign-preserving) and the jet model's yaw damping
   are integrated implicitly, so a step can at most bring the speed or yaw
   rate to rest, never past it. A long step cannot diverge. At the node's
-  0.05 s step the terminal speed under constant thrust is exactly the same
+  default 0.05 s step (`update_rate` 20 Hz) the terminal speed under constant thrust is exactly the same
   as with the earlier explicit scheme (`max_speed`), and the acceleration
   transient differs by up to about 2 % where the speed curve bends.
 - A gap longer than `max_step` is integrated as equal sub-steps of at most
