@@ -27,9 +27,17 @@
 
 # asv_helm: the Helm input is passed through (manual); the Twist input (autonomous) is a
 # PID on the odometry speed whose output is the throttle, clamped to [-1, 1]. The gains
-# are for the demo's prop drive at 20 m/s: kp 0.1 per m/s of error is full throttle until
-# within 10 m/s of the target, and ki 0.02 holds the steady throttle (about 0.36 at 20 m/s
-# for the demo model, so an integral of about 18 m, inside the windup limit). The rudder is
+# are for the demo's prop drive at 20 m/s (40 m/s top speed, 800 kW, linear drag, wash 1.5 x
+# the top speed: the steady throttle for 20 m/s is about 0.62, a first-order rise of about
+# 4 s): kp 0.1 per m/s of error is full throttle until within 10 m/s of the target, ki 0.03
+# holds the steady throttle (an integral of about 21 m s, inside the windup limit of 20
+# plus the proportional part). max_dt 1.0 s: pid.h folds the whole gap since the last
+# update into the integral as one step and only resets past max_dt (default 5 s), so a
+# 4 s standby for an aground recovery used to add error x 4 s to the integral in one go,
+# full throttle until it unwound; a gap over 1 s now starts the loop clean. The loop was
+# replayed against the model in test_helm_speed_loop.py: 0 to 20 m/s settles in about 2 s
+# with no overshoot, 20 to 6 m/s never undershoots, and a 4 to 6 s standby does not wind up.
+# The rudder is
 # -yaw_rate / max_yaw_speed, so max_yaw_speed matches helm_manager's (and the model's cap);
 # max_speed only scales the open-loop throttle used while no odometry is fresh.
 /**/asv_helm:
@@ -38,9 +46,10 @@
     max_yaw_speed: 0.52
     pid:
       kp: 0.1
-      ki: 0.02
+      ki: 0.03
       kd: 0.0
-      windup_limit: 50.0
+      windup_limit: 20.0
+      max_dt: 1.0
 
 # joy_to_helm: stated explicitly rather than relying on the node defaults. These are
 # the xpad (Xbox layout, "XInput mode") axes as reported by joy_linux:
