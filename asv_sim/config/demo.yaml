@@ -53,6 +53,14 @@ asv_sim:
     models.demo.bucket_change_rate:     0.5
     models.demo.max_rpm_change_rate:    6400.0    # 0.5 s from stop to full rpm
     models.demo.max_speed:              100.0     # (10 m/s: 10.0)
+    # Linear hull drag instead of the cubic law, so a released stick slows
+    # the boat at every speed, not only near the top: the coast-down and the
+    # launch then share one time constant, max_speed / (max_force / mass) =
+    # max_speed^2 * mass / max_power: 10 s at this file's 100 m/s and
+    # 10 m/s^2 (from 30 m/s to 3 m/s in 23 s). Shorten both by lowering
+    # max_speed or raising max_power, e.g. 60 m/s with max_power 1440000.0
+    # and prop_pitch 35.556 (wash 1.5 x top speed) gives 5 s; all live.
+    models.demo.drag_exponent:          1.0
     models.demo.mass:                   2000.0
     models.demo.max_rudder_angle:       33.0
     models.demo.max_rudder_change_rate: 90.0      # 0.37 s to full rudder
