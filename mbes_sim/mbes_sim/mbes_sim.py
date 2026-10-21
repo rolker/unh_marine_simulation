@@ -80,7 +80,7 @@ class SonarSim(Node):
         self.poses = PoseBuffer()
         # Counters a test or an operator can read; see the README.
         self.stats = {'pings': 0, 'no_pose': 0, 'latency_clamped': 0, 'extrapolated': 0,
-                      'beams_up': 0, 'beams_dry': 0}
+                      'beams_up': 0, 'beams_dry': 0, 'beams_far': 0, 'beams_oblique': 0}
 
     # -- lifecycle ----------------------------------------------------------------
 
@@ -95,6 +95,8 @@ class SonarSim(Node):
         self.declare_parameter('sonar_frame_id', 'mbes')
         self.declare_parameter('tide_level_topic', 'tide_level')
         self.declare_parameter('attitude_latency', 0.0)
+        self.declare_parameter('max_range', 0.0)
+        self.declare_parameter('max_incidence_deg', 0.0)
         self.declare_parameter('truth_pose_topic', '')
         self.declare_parameter('pose_buffer_seconds', 2.0)
         self.depth_publisher = self.create_lifecycle_publisher(Float32, 'depth', 5)
@@ -141,6 +143,16 @@ class SonarSim(Node):
                 throttle_duration_sec=10.0)
             return 0.0
         return latency
+
+    def _cull_limit(self, name: str) -> float:
+        """Read a cull parameter (0 = off); a negative or non-finite value is 0 with a warning."""
+        value = self.get_parameter(name).get_parameter_value().double_value
+        if not math.isfinite(value) or value < 0.0:
+            self.get_logger().warning(
+                '%s %r is not a non-negative number; cull off' % (name, value),
+                throttle_duration_sec=10.0)
+            return 0.0
+        return value
 
     def _start_timer(self, ping_rate: float) -> None:
         """(Re)create the ping timer; a non-positive interval stops pinging."""
@@ -315,9 +327,18 @@ class SonarSim(Node):
             return bathy.getWaterDepth(x0 + e * ex + n * nx, y0 + e * ey + n * ny, tide)
 
         angles = beam_angles(swath_angle, beam_count, spacing)
-        soundings, up, dry = cast_swath(angles, pose.q, depth, water_depth)
+        # Both culls are read every ping (live) and off at 0: a beam past max_range
+        # metres along its ray, or steeper than max_incidence_deg from the vertical
+        # after the attitude, is not published (a near-horizontal beam otherwise
+        # lands a sounding hundreds of metres out).
+        soundings, up, dry, far, oblique = cast_swath(
+            angles, pose.q, depth, water_depth,
+            max_range=self._cull_limit('max_range'),
+            max_incidence=math.radians(self._cull_limit('max_incidence_deg')))
         self.stats['beams_up'] += up
         self.stats['beams_dry'] += dry
+        self.stats['beams_far'] += far
+        self.stats['beams_oblique'] += oblique
         self.stats['pings'] += 1
 
         header = Header()

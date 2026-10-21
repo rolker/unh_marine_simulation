@@ -235,6 +235,41 @@ def test_a_bad_truth_pose_is_dropped(truth_node):
     assert len(truth_node.poses) == 0
 
 
+def test_max_range_and_incidence_culls_are_live_and_counted(truth_node):
+    truth_node.truth_callback(truth_msg(1.0, roll=15.0))
+    pose = truth_node.pose_for_ping(1.0)
+    stamp = Time(nanoseconds=10**9)
+    stats = truth_node.stats
+
+    def dropped_by(ping):
+        before = dict(stats)
+        ping()
+        keys = ('beams_up', 'beams_dry', 'beams_far', 'beams_oblique')
+        return {k: stats[k] - before[k] for k in keys}
+
+    plain = dropped_by(lambda: truth_node.ping(pose, stamp))
+    (full,) = truth_node.detections_publisher.messages
+    assert plain['beams_far'] == 0 and plain['beams_oblique'] == 0
+    # rolled 15 degrees, the outermost kept port beams are near the horizon and long
+    truth_node.set_parameters([Parameter('max_range', value=2.0 * DEPTH)])
+    ranged = dropped_by(lambda: truth_node.ping(pose, stamp))
+    _, by_range = truth_node.detections_publisher.messages
+    assert 0 < len(by_range.rx_angles) < len(full.rx_angles)
+    assert ranged['beams_far'] > 0 and sum(ranged.values()) == 60 - len(by_range.rx_angles)
+    assert max(by_range.two_way_travel_times) * 1500.0 / 2.0 <= 2.0 * DEPTH
+    truth_node.set_parameters([Parameter('max_range', value=0.0),
+                               Parameter('max_incidence_deg', value=60.0)])
+    oblique = dropped_by(lambda: truth_node.ping(pose, stamp))
+    *_, by_angle = truth_node.detections_publisher.messages
+    assert 0 < len(by_angle.rx_angles) < len(full.rx_angles)
+    assert oblique['beams_oblique'] > 0 and oblique['beams_far'] == 0
+    assert sum(oblique.values()) == 60 - len(by_angle.rx_angles)
+    # a bad value is a cull switched off, with a warning, not a stopped sonar
+    truth_node.set_parameters([Parameter('max_incidence_deg', value=-5.0)])
+    truth_node.ping(pose, stamp)
+    assert len(truth_node.detections_publisher.messages[-1].rx_angles) == len(full.rx_angles)
+
+
 def test_a_ping_interval_change_replaces_the_timer(truth_node):
     first = truth_node.ping_timer
     truth_node.set_parameters([Parameter('ping_interval', value=0.1)])

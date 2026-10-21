@@ -231,7 +231,8 @@ class Sounding:
 def cast_swath(
         angles: Sequence[float], q, nadir_depth: float,
         water_depth: Callable[[float, float], Optional[float]],
-        iterations: int = 4) -> Tuple[List[Sounding], int, int]:
+        iterations: int = 4, max_range: float = 0.0,
+        max_incidence: float = 0.0) -> Tuple[List[Sounding], int, int, int, int]:
     """
     Walk every beam down to the seabed and return the soundings.
 
@@ -250,13 +251,26 @@ def cast_swath(
     is the edge of convergence; the last value is kept either way, at worst a cell
     or two off on ground steeper than the chart grids here have.
 
-    Returns ``(soundings, skipped_up, skipped_dry)``: beams that pointed at or above
-    the horizon (the attitude rolled them out of the water), and beams whose
-    footprint has no water.
+    Two culls, both off at 0: ``max_incidence`` (radians) drops a beam whose
+    angle from the vertical in ENU, after the attitude, is larger, before any
+    lookup; ``max_range`` (metres) drops a beam whose range along the ray is
+    larger, and the walk stops at the first iterate past it, so no lookup is
+    spent on a beam that will be dropped (an iterate is the range the seabed
+    sampled so far implies; on ground that shoals under the beam a later
+    iterate could have come back under the limit, which is accepted: such a
+    beam is a horizon-skimmer either way).  Either or both may be used.
+
+    Returns ``(soundings, skipped_up, skipped_dry, skipped_far, skipped_oblique)``:
+    beams that pointed at or above the horizon (the attitude rolled them out of
+    the water), beams whose footprint has no water, beams past ``max_range``,
+    and beams past ``max_incidence``.
     """
     soundings: List[Sounding] = []
     skipped_up = 0
     skipped_dry = 0
+    skipped_far = 0
+    skipped_oblique = 0
+    cos_limit = math.cos(max_incidence) if max_incidence > 0.0 else None
     for a in angles:
         # Sonar frame (0, sin a, cos a) is body (0, -sin a, -cos a).
         d = quat_rotate(q, (0.0, -math.sin(a), -math.cos(a)))
@@ -264,9 +278,17 @@ def cast_swath(
         if down <= MIN_DOWN:
             skipped_up += 1
             continue
+        # d is a unit vector, so down is the cosine of the angle from the vertical.
+        if cos_limit is not None and down < cos_limit:
+            skipped_oblique += 1
+            continue
         r = nadir_depth / down
         hit = None
+        far = False
         for _ in range(iterations):
+            if max_range > 0.0 and r > max_range:
+                far = True
+                break
             east, north = d[0] * r, d[1] * r
             w = water_depth(east, north)
             if w is None:
@@ -274,11 +296,16 @@ def cast_swath(
                 break
             r = w / down
             hit = (east, north)
+        if not far and max_range > 0.0 and r > max_range:
+            far = True
+        if far:
+            skipped_far += 1
+            continue
         if hit is None:
             skipped_dry += 1
             continue
         soundings.append(Sounding(float(a), float(r), d[0] * r, d[1] * r))
-    return soundings, skipped_up, skipped_dry
+    return soundings, skipped_up, skipped_dry, skipped_far, skipped_oblique
 
 
 def flat_swath(angles: Sequence[float], depth: float, heading_deg: float = 0.0) -> List[Sounding]:

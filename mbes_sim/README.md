@@ -32,6 +32,8 @@ grid, subscribes to the pose source and starts the ping timer.
 | `sonar_frame_id` | `mbes` | `header.frame_id` of the outputs. |
 | `tide_level_topic` | `tide_level` | See above. |
 | `attitude_latency` | `0.0` | Seconds. The swath is laid from the pose of this long before the ping (see below). |
+| `max_range` | `0.0` | Metres; 0 = no limit. A beam whose range along its ray to the seabed is longer is not published (`stats['beams_far']`), and its ray walk stops at the first iterate past the limit, so no grid lookup is spent on it. Read every ping (live); negative or non-finite = off, with a warning. |
+| `max_incidence_deg` | `0.0` | Degrees from the vertical, in the world frame after the attitude; 0 = no limit. A steeper beam is not published (`stats['beams_oblique']`) and is never walked. Either cull or both may be used. Live, same validation. |
 | `truth_pose_topic` | `''` | Empty: pose from `odom`. Set: pose from this `GeoPoseStamped` topic. |
 | `pose_buffer_seconds` | `2.0` | How long poses are kept for the latency lookup (at least twice the latency and half a second). |
 
@@ -60,6 +62,19 @@ ray met the seabed. With zero roll and pitch the detections equal the flat
 formula to floating point (`test_swath.py` pins it). A beam the attitude rolls
 to or above the horizon is not returned, nor is one whose footprint has no
 water; both are counted in the node's `stats`.
+
+Two optional culls take out the horizon-skimmers that a rolled fan produces: with
+a 150 degree swath the outer beam is 75 degrees from the vertical, and a 25
+degree heel in a turn puts the port or starboard edge at 100 degrees (dropped as
+above the horizon) while the beams just inside it sit at 80 to 89 degrees and
+reach the seabed hundreds of metres out, a stray sounding far from the swath.
+`max_range` drops a beam by its range along the ray (the walk stops at the first
+iterate past the limit, before that lookup, so a dropped beam costs nothing; a
+beam over ground that shoals under it could in principle have come back under
+the limit on a later iterate, which is accepted); `max_incidence_deg` drops it by
+its angle from the vertical before any lookup. Both are counted in `stats`
+(`beams_far`, `beams_oblique`). The demo sets 120 m and 85 degrees: 120 m keeps
+every beam to about 80 degrees in 20 m of water and about 84 in 13 m.
 
 The attitude comes from the pose quaternion directly, never from Euler angles,
 so the sign conventions are whatever the producer's are: asv_sim's IMU and truth

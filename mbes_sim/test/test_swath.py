@@ -45,7 +45,7 @@ def test_bad_beam_settings_are_refused(spacing, count):
 
 def test_zero_attitude_over_a_flat_seabed_is_the_old_formula():
     angles = swath.beam_angles(150.0, 60, 'across')
-    soundings, up, dry = swath.cast_swath(angles, IDENTITY, 13.0, flat(13.0))
+    soundings, up, dry, _far, _oblique = swath.cast_swath(angles, IDENTITY, 13.0, flat(13.0))
     assert (up, dry) == (0, 0) and len(soundings) == 60
     old = swath.flat_swath(angles, 13.0, heading_deg=90.0)   # yaw 0 = heading east
     for got, ref in zip(soundings, old):
@@ -57,7 +57,7 @@ def test_zero_attitude_over_a_flat_seabed_is_the_old_formula():
 def test_heading_turns_the_footprints_but_not_the_ranges():
     angles = swath.beam_angles(120.0, 7, 'angle')
     q = swath.quat_from_rpy(0.0, 0.0, 90.0 * DEG)        # yaw 90 = heading north
-    soundings, _, _ = swath.cast_swath(angles, q, 10.0, flat(10.0))
+    soundings, *_ = swath.cast_swath(angles, q, 10.0, flat(10.0))
     ref = swath.flat_swath(angles, 10.0, heading_deg=0.0)
     for got, r in zip(soundings, ref):
         assert got.range_m == pytest.approx(r.range_m)
@@ -70,7 +70,7 @@ def test_roll_tilts_the_fan_and_the_seabed_depths_stay():
     angles = np.radians([-60.0, -30.0, 0.0, 30.0, 60.0])
     roll = 10.0 * DEG   # port side up: the starboard beams steepen, the port ones flatten
     q = swath.quat_from_rpy(roll, 0.0, 0.0)              # heading east, starboard = south
-    soundings, up, dry = swath.cast_swath(angles, q, 20.0, flat(20.0))
+    soundings, up, dry, _far, _oblique = swath.cast_swath(angles, q, 20.0, flat(20.0))
     assert (up, dry) == (0, 0)
     for s in soundings:
         tilted = s.angle - roll                           # the ray's angle from vertical
@@ -86,7 +86,7 @@ def test_pitch_moves_the_footprints_along_track():
     angles = np.radians([-40.0, 0.0, 40.0])
     pitch = 5.0 * DEG   # REP-103: bow down
     q = swath.quat_from_rpy(0.0, pitch, 0.0)             # heading east
-    soundings, _, _ = swath.cast_swath(angles, q, 20.0, flat(20.0))
+    soundings, *_ = swath.cast_swath(angles, q, 20.0, flat(20.0))
     nadir = soundings[1]
     # bow down tilts the hull's down direction aft, so the nadir footprint moves astern
     assert nadir.east == pytest.approx(-20.0 * math.tan(pitch))
@@ -97,7 +97,7 @@ def test_pitch_moves_the_footprints_along_track():
 def test_a_beam_rolled_above_the_horizon_is_skipped_not_cast():
     angles = np.radians([-75.0, 0.0, 75.0])
     q = swath.quat_from_rpy(20.0 * DEG, 0.0, 0.0)        # port up by 20: the port beam is at 95
-    soundings, up, dry = swath.cast_swath(angles, q, 10.0, flat(10.0))
+    soundings, up, dry, _far, _oblique = swath.cast_swath(angles, q, 10.0, flat(10.0))
     assert up == 1 and dry == 0 and [s.angle for s in soundings] == pytest.approx(angles[1:])
 
 
@@ -107,8 +107,65 @@ def test_a_dry_footprint_is_skipped():
     def shore(e, n):
         return None if n < -5.0 else 10.0                 # land to the south
 
-    soundings, up, dry = swath.cast_swath(angles, IDENTITY, 10.0, shore)   # heading east
+    # heading east
+    soundings, up, dry, _far, _oblique = swath.cast_swath(angles, IDENTITY, 10.0, shore)
     assert up == 0 and dry == 1 and len(soundings) == 2
+
+
+def test_a_beam_past_max_range_is_dropped_and_counted_one_just_under_is_kept():
+    angles = np.radians([0.0, 60.0, 80.0])           # ranges 10, 20, 57.6 on a flat 10 m seabed
+    soundings, up, dry, far, oblique = swath.cast_swath(
+        angles, IDENTITY, 10.0, flat(10.0), max_range=30.0)
+    assert (up, dry, far, oblique) == (0, 0, 1, 0)
+    assert [s.angle for s in soundings] == pytest.approx(angles[:2])
+    # the limit is a strict "past": 20.01 keeps the 60 degree beam, 19.99 drops it
+    kept, *_ = swath.cast_swath(angles, IDENTITY, 10.0, flat(10.0), max_range=20.01)
+    assert len(kept) == 2
+    dropped, _up, _dry, far, _ob = swath.cast_swath(
+        angles, IDENTITY, 10.0, flat(10.0), max_range=19.99)
+    assert len(dropped) == 1 and far == 2
+
+
+def test_the_walk_stops_before_the_first_lookup_of_a_beam_past_max_range():
+    calls = []
+
+    def counted(e, n):
+        calls.append((e, n))
+        return 10.0
+
+    angles = np.radians([0.0, 85.0])                  # the 85 degree first guess is 114.7 m
+    soundings, _up, _dry, far, _ob = swath.cast_swath(
+        angles, IDENTITY, 10.0, counted, max_range=50.0)
+    assert far == 1 and len(soundings) == 1
+    assert len(calls) == 4                            # the nadir beam's four, none for the other
+
+
+def test_a_beam_steeper_than_max_incidence_is_dropped_before_any_lookup():
+    calls = []
+
+    def counted(e, n):
+        calls.append((e, n))
+        return 10.0
+
+    angles = np.radians([-75.0, -60.0, 0.0])
+    q = swath.quat_from_rpy(20.0 * DEG, 0.0, 0.0)     # port up by 20: -75 -> 95, -60 -> 80
+    soundings, up, dry, far, oblique = swath.cast_swath(
+        angles, q, 10.0, counted, max_incidence=70.0 * DEG)
+    assert (up, dry, far, oblique) == (1, 0, 0, 1)
+    assert [s.angle for s in soundings] == pytest.approx(angles[2:])
+    assert len(calls) == 4                            # only the kept beam was walked
+    # the incidence is judged in the world frame: the same beam at zero roll passes
+    kept, *_ = swath.cast_swath(angles[1:], IDENTITY, 10.0, flat(10.0),
+                                max_incidence=70.0 * DEG)
+    assert len(kept) == 2
+
+
+def test_both_culls_off_leave_the_old_results_unchanged():
+    angles = np.radians([-75.0, -40.0, 0.0, 40.0, 75.0])
+    q = swath.quat_from_rpy(10.0 * DEG, 3.0 * DEG, 0.5)
+    plain = swath.cast_swath(angles, q, 12.0, flat(12.0))
+    explicit = swath.cast_swath(angles, q, 12.0, flat(12.0), max_range=0.0, max_incidence=0.0)
+    assert plain == explicit and plain[3] == 0 and plain[4] == 0
 
 
 def test_a_sloping_seabed_converges_onto_the_slope():
@@ -119,7 +176,7 @@ def test_a_sloping_seabed_converges_onto_the_slope():
 
     angles = np.radians([-70.0, -30.0, 0.0, 30.0, 70.0])
     q = swath.quat_from_rpy(0.0, 0.0, 0.0)               # heading east: port = north
-    soundings, up, dry = swath.cast_swath(angles, q, 15.0, slope)
+    soundings, up, dry, _far, _oblique = swath.cast_swath(angles, q, 15.0, slope)
     assert (up, dry) == (0, 0)
     for s in soundings:
         depth_on_ray = s.range_m * math.cos(s.angle)        # zero attitude: vertical component
@@ -226,13 +283,13 @@ def test_latency_in_a_turn_displaces_the_outer_beams():
     truth, _ = b.at(t_ping)
     lagged, _ = b.at(t_ping - latency)
     angles = np.radians([75.0])
-    now, _, _ = swath.cast_swath(angles, truth.q, 20.0, flat(20.0))
-    late, _, _ = swath.cast_swath(angles, lagged.q, 20.0, flat(20.0))
+    now, *_ = swath.cast_swath(angles, truth.q, 20.0, flat(20.0))
+    late, *_ = swath.cast_swath(angles, lagged.q, 20.0, flat(20.0))
     displacement = math.hypot(now[0].east - late[0].east, now[0].north - late[0].north)
     expected = math.radians(yaw_rate * latency) * now[0].range_m * math.sin(angles[0])
     assert displacement == pytest.approx(expected, rel=0.02)
     # and with no latency, nothing moves
-    again, _, _ = swath.cast_swath(angles, truth.q, 20.0, flat(20.0))
+    again, *_ = swath.cast_swath(angles, truth.q, 20.0, flat(20.0))
     assert again[0] == now[0]
 
 
