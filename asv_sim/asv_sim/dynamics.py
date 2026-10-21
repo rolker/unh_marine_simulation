@@ -297,22 +297,42 @@ class Dynamics(object):
         self._last_good = (self.latitude, self.longitude, self.heading)
 
     @staticmethod
-    def _implicit_drag_speed(rhs, beta):
-        """Solve v + beta * v^3 = rhs for v (beta >= 0).
+    def _power(base, exponent):
+        """Return base ** exponent for base >= 0, inf instead of raising on overflow.
 
-        Newton's method from v = |rhs|: the function is increasing and
-        convex for v >= 0, so the iterates fall monotonically onto the
-        root and never undershoot it. The odd symmetry gives the sign.
+        Float ``**`` raises OverflowError where a product would have given
+        inf; the solver and the drag force want the inf, which their
+        finiteness checks then handle.
+        """
+        try:
+            return base**exponent
+        except OverflowError:
+            return math.inf
+
+    @staticmethod
+    def _implicit_drag_speed(rhs, beta, exponent=3.0):
+        """Solve v + beta * |v|^n * sign(v) = rhs for v (beta >= 0, n >= 1).
+
+        n == 1 has the closed form rhs / (1 + beta). Otherwise Newton's
+        method from v = |rhs|: for v >= 0 and n >= 1 the function
+        v + beta * v^n is increasing and convex, so the iterates fall
+        monotonically onto the root and never undershoot it, whatever the
+        exponent. The odd symmetry gives the sign.
         """
         magnitude = abs(rhs)
+        if exponent == 1.0:
+            return math.copysign(magnitude / (1.0 + beta), rhs)
         v = magnitude
         for _ in range(60):
-            f = v + beta * v * v * v - magnitude
-            slope = 1.0 + 3.0 * beta * v * v
+            power = Dynamics._power(v, exponent - 1.0)
+            f = v + beta * power * v - magnitude
+            slope = 1.0 + exponent * beta * power
             if not (math.isfinite(f) and math.isfinite(slope)):
                 # Overflow: a speed this far out is garbage anyway. Shrink
-                # it with the frozen-coefficient form, which is finite.
-                v = magnitude / (1.0 + beta * magnitude * magnitude)
+                # it with the frozen-coefficient form, which is finite (0
+                # when even that overflows).
+                v = magnitude / (
+                    1.0 + beta * Dynamics._power(magnitude, exponent - 1.0))
                 break
             step = f / slope
             v -= step
@@ -524,21 +544,22 @@ class Dynamics(object):
             if self.heading < 0:
                 self.heading += math.radians(360)
 
-        # Drag increases with the cube of the speed, and keeps the sign of
-        # the speed (a boat moving backwards is pushed forwards).
+        # Drag increases with a power of the speed (drag_exponent, 3 by
+        # default: cubic), and keeps the sign of the speed (a boat moving
+        # backwards is pushed forwards).
         #
         # The drag is integrated implicitly (backward Euler) so a step of
         # any length is stable:
-        #   v1 = v0 + dt * (F_thrust - c * v1^3) / m
+        #   v1 = v0 + dt * (F_thrust - c * |v1|^n * sign(v1)) / m
         # which is solved for v1 below. The left side is strictly
-        # increasing in v1, so there is exactly one root, and the drag can
-        # at most bring the speed to what the thrust alone gives, never
-        # past it. An explicit step overshoots through zero, and each
-        # overshoot is larger than the last, once dt * c * v0^2 / m exceeds
-        # 2 (always after a multi-second stall; issue #84). The steady
-        # state (thrust == c * v^3) is identical to the explicit scheme,
-        # and at the normal 0.05 s step the transient differs by well under
-        # 1 %.
+        # increasing in v1 for any n >= 1, so there is exactly one root,
+        # and the drag can at most bring the speed to what the thrust
+        # alone gives, never past it. An explicit step overshoots through
+        # zero, and each overshoot is larger than the last, once
+        # dt * c * v0^(n-1) / m exceeds 2 (for the cubic law always after a
+        # multi-second stall; issue #84). The steady state (thrust ==
+        # c * v^n) is identical to the explicit scheme, and at the normal
+        # 0.05 s step the transient differs by well under 1 %.
         #
         # The noise multiplies the coefficient. That is the distribution
         # gauss(drag, abs(drag) * noise) without a sign problem, and it is
@@ -549,7 +570,9 @@ class Dynamics(object):
             drag_scale = max(0.0, random.gauss(
                 1.0, abs(self.model.drag_noise)))
         drag_coefficient = self.model.drag_coefficient * drag_scale
-        drag = drag_coefficient * speed0 * speed0 * speed0
+        exponent = self.model.drag_exponent
+        drag = math.copysign(
+            drag_coefficient * self._power(abs(speed0), exponent), speed0)
 
         diagnostics['drag'] = drag
         diagnostics['net_force'] = thrust_fwd - drag
@@ -560,7 +583,7 @@ class Dynamics(object):
         else:
             self.speed = self._implicit_drag_speed(
                 speed0 + delta_t * thrust_fwd / self.model.mass,
-                delta_t * drag_coefficient / self.model.mass)
+                delta_t * drag_coefficient / self.model.mass, exponent)
             self.a = (self.speed - speed0) / delta_t
 
         self._require_finite()

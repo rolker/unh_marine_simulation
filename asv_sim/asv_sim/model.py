@@ -137,6 +137,22 @@ class Model:
             ParameterDescriptor(
                 description='Noise applied to calculated drag, '
                 'gauss(drag*noise)'))
+        node.declare_parameter(
+            self.ns('drag_exponent'), 3.0,
+            ParameterDescriptor(
+                description='Hull drag is drag_coefficient * |v|^n with '
+                'this n, sign-preserving; the coefficient is derived so '
+                'thrust and drag balance at max_speed whatever n is. 3 '
+                'is the historical cubic law; 1 (linear) gives one time '
+                'constant, max_speed * mass / max_force, to both the '
+                'launch and the coast-down, for an arcade boat that '
+                'slows when the stick is released. 1 to 4: below 1 the '
+                'drag force is not increasing in the speed and the '
+                'implicit step has no unique root; above 4 the coast '
+                'is slower than the cubic law already makes it and '
+                'v^n overflows sooner.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=1.0, to_value=4.0, step=0.0)]))
 
         node.declare_parameter(
             self.ns('max_step'), 0.1,
@@ -200,6 +216,13 @@ class Model:
                 reason='models.{}: yaw_time_constant must be a finite '
                 'number of seconds, 0 or more, got {!r}'.format(
                     self.name, tau))
+        n = values.get(self.ns('drag_exponent'), 3.0)
+        if not (isinstance(n, (int, float)) and not isinstance(n, bool)
+                and math.isfinite(n) and 1.0 <= n <= 4.0):
+            return SetParametersResult(
+                successful=False,
+                reason='models.{}: drag_exponent must be a finite number '
+                'from 1 to 4, got {!r}'.format(self.name, n))
         length = values.get(self.ns('length'), self.length)
         beam = values.get(self.ns('beam'), self.beam)
         if length < beam:
@@ -274,6 +297,9 @@ class Model:
                 need_update = True
             if param.name == self.ns('drag_noise'):
                 self.drag_noise = param.value
+            if param.name == self.ns('drag_exponent'):
+                self.drag_exponent = param.value
+                need_update = True
                 need_update = True
             if param.name == self.ns('length'):
                 self.length = param.value
@@ -301,7 +327,9 @@ class Model:
 
         self.max_force = self.max_power / self.max_speed
 
-        self.drag_coefficient = self.max_force / (self.max_speed**3)
+        # Balance at top speed for whatever exponent the drag law has.
+        self.drag_coefficient = self.max_force / (
+            self.max_speed**self.drag_exponent)
         self.max_prop_rpm = self.max_rpm * self.gearbox_ratio
 
         if self.propulsion_type == 'prop':
