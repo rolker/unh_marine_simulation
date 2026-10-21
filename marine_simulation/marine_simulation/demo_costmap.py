@@ -35,9 +35,16 @@ tree and used to run both costmaps empty, so nav2 planned every transit in a str
 beach or not (seen live 2026-10-21: boats into the shore at 13 to 22 m/s on the way to their
 first survey line). This module turns the ground-truth bathymetry the demo's sonars sample
 (``mbes_grid_file``, a GeoTIFF of MLLW depth, positive down, land negative) into a nav2
-``map_server`` map: every cell shallower than ``min_depth_m`` is occupied, grown by
-``margin_m`` for the hull, the rest free. ``nav2_costmap_2d::StaticLayer`` folds it into
-both costmaps (``demo_nav``), so NavFn routes through water.
+``map_server`` map with THREE levels: every cell shallower than ``min_depth_m`` (or with
+no data) is occupied, the band ``margin_m`` wide around that is CAUTION, the rest free.
+``nav2_costmap_2d::StaticLayer`` folds it into both costmaps (``demo_nav``), so NavFn
+routes through water. The band used to be occupied too; occupied is LETHAL to NavFn,
+which refuses to plan FROM a lethal cell, and a boat that overran a line end at 20 m/s
+or backed into the band during a recovery was stuck there for good (run 6 of 2026-10-21:
+'Failed to create plan with tolerance of: 1.5', dozens per boat). The band is now a cost
+the planner pays but can leave: the map's yaml says ``mode: scale`` and the static layer
+``trinary_costmap: false`` (see ``CAUTION`` below for the arithmetic). The survey
+planner still keeps its lines out of the band (``MapClearance`` treats it as blocked).
 
 The map is expressed in the boats' shared ``<boat>/map`` frame: the demo anchors every
 boat's ``mru_transform`` map origin at one point (the target area's centre, the same point
@@ -62,7 +69,7 @@ it is unit tested directly.
 import hashlib
 import math
 import os
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -87,12 +94,40 @@ BUILD_COMMAND = ('ros2 run mbes_sim build_demo_bathy --bbox -70.7405 43.0537 -70
 NO_DATA_DEPTH = -10000.0
 OUTSIDE = -99999.0
 
-OCCUPIED = 0        # PGM value: black, occupancy 1.0 in nav2's trinary mode (negate 0)
-FREE = 254          # white, occupancy (255 - 254) / 255 = 0.004, under free_thresh
-
 # The nav2 map_server thresholds the yaml carries (map_saver's defaults).
 OCCUPIED_THRESH = 0.65
 FREE_THRESH = 0.25
+
+# PGM values (negate 0: occupancy = (255 - value) / 255). nav2's map_server in ``scale``
+# mode (map_io.cpp) turns a pixel into an OccupancyGrid value: 100 above occupied_thresh,
+# 0 below free_thresh, else rint((occupancy - free_thresh) / (occupied_thresh -
+# free_thresh) * 100). The static layer with ``trinary_costmap: false`` then makes the
+# cost value / lethal_threshold (100) * LETHAL_OBSTACLE (254), lethal at 100
+# (StaticLayer::interpretValue). CAUTION is chosen for a cost near 150 of 254: high enough
+# that NavFn goes around the band when it can, low enough that a boat inside it can plan
+# its way out. The functions below are that arithmetic, pinned by the tests.
+OCCUPIED = 0        # black: occupancy 1.0, grid value 100, cost 254 (lethal)
+CAUTION = 131       # grey: occupancy 0.486, grid value 59, cost 149 (passable, dear)
+FREE = 254          # white: occupancy 0.004, under free_thresh, grid value 0, cost 0
+LETHAL_THRESHOLD = 100
+LETHAL_OBSTACLE = 254
+
+
+def grid_value(pixel: int) -> int:
+    """Return the OccupancyGrid value nav2's map_server gives a PGM pixel in scale mode."""
+    occupancy = (255 - pixel) / 255.0
+    if occupancy > OCCUPIED_THRESH:
+        return 100
+    if occupancy < FREE_THRESH:
+        return 0
+    return int(round((occupancy - FREE_THRESH) / (OCCUPIED_THRESH - FREE_THRESH) * 100.0))
+
+
+def static_layer_cost(value: int) -> int:
+    """Return the costmap cost of a grid value under ``trinary_costmap: false``."""
+    if value >= LETHAL_THRESHOLD:
+        return LETHAL_OBSTACLE
+    return int(value / LETHAL_THRESHOLD * LETHAL_OBSTACLE)
 
 
 def chart_grid_path() -> str:
@@ -188,10 +223,16 @@ def dilate(mask: np.ndarray, radius_cells: int) -> np.ndarray:
     return out
 
 
-def pgm_bytes(occupied: np.ndarray) -> bytes:
-    """Return a binary PGM (P5) of the map: row 0 is the northern edge, as nav2 reads it."""
+def pgm_bytes(occupied: np.ndarray, caution: Optional[np.ndarray] = None) -> bytes:
+    """
+    Return a binary PGM (P5) of the map: row 0 is the northern edge, as nav2 reads it.
+
+    ``caution`` cells (the margin band) are grey; an occupied cell stays occupied.
+    """
     rows, cols = occupied.shape
     pixels = np.where(occupied, OCCUPIED, FREE).astype(np.uint8)
+    if caution is not None:
+        pixels = np.where(caution & ~occupied, CAUTION, pixels).astype(np.uint8)
     return b'P5\n%d %d\n255\n' % (cols, rows) + pixels.tobytes()
 
 
@@ -199,10 +240,11 @@ def map_yaml_text(image: str, resolution_m: float, origin_xy: Tuple[float, float
                   inputs: str) -> str:
     """Return the nav2 map_server yaml; ``inputs`` names what the map was built from."""
     return (
-        '# Demo costmap map: land and water shallower than the threshold are occupied.\n'
+        '# Demo costmap map: land and water shallower than the threshold are occupied,\n'
+        '# the hull margin around them is grey (caution: scale mode, a cost not a wall).\n'
         '# %s\n'
         'image: %s\n'
-        'mode: trinary\n'
+        'mode: scale\n'
         'resolution: %r\n'
         'origin: [%r, %r, 0.0]\n'
         'negate: 0\n'
@@ -287,14 +329,14 @@ def write_occupancy_map(grid_file: str, directory: str, origin_lat: float, origi
 
     depth, valid, transform = _resample(grid_file, local_projection(origin_lat, origin_lon),
                                         resolution_m)
-    occupied = dilate(occupancy(depth, valid, min_depth_m),
-                      int(math.ceil(margin_m / resolution_m)))
+    occupied = occupancy(depth, valid, min_depth_m)
+    caution = dilate(occupied, int(math.ceil(margin_m / resolution_m))) & ~occupied
     rows = occupied.shape[0]
     # GDAL's transform gives the top-left corner and a negative row step (north down);
     # nav2 wants the lower-left corner of the image.
     x0, dx, _, y_top, _, dy = transform
     origin_xy = (x0, y_top + dy * rows)
-    pgm = pgm_bytes(occupied)
+    pgm = pgm_bytes(occupied, caution)
     text = map_yaml_text(os.path.basename(pgm_path), resolution_m, origin_xy, inputs)
     for path, data in ((pgm_path, pgm), (yaml_path, text.encode())):
         tmp = '%s.%d.tmp' % (path, os.getpid())
@@ -322,10 +364,13 @@ def read_map(yaml_path: str):
     """
     Return ``(occupied, unknown, resolution_m, origin_xy)`` of a nav2 map_server map.
 
-    ``occupied`` and ``unknown`` are boolean arrays, rows north to south, judged the way
-    nav2's trinary mode reads the image (``negate``, ``occupied_thresh``, ``free_thresh``);
-    ``origin_xy`` is the lower-left corner in the map frame. Raises ``ValueError`` for a
-    file that is not such a map.
+    ``occupied`` and ``unknown`` are boolean arrays, rows north to south, judged by the
+    image's thresholds (``negate``, ``occupied_thresh``, ``free_thresh``): above the
+    occupied threshold is occupied, between the two is ``unknown``, which is what nav2's
+    trinary mode makes of it and, in the ``scale`` mode this module writes, the CAUTION
+    band (a cost the planner may cross; the survey planner keeps its lines out of it, so
+    ``MapClearance`` blocks both). ``origin_xy`` is the lower-left corner in the map
+    frame. Raises ``ValueError`` for a file that is not such a map.
     """
     try:
         with open(yaml_path) as f:

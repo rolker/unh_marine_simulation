@@ -125,6 +125,12 @@ STATIC_LAYER_PARAMETERS = {
     'map_subscribe_transient_local': True,
     'subscribe_to_updates': False,
     'transform_tolerance': 1.0,
+    # The map has three levels (demo_costmap): land and shallows lethal, the hull margin
+    # a grey CAUTION band, water free. Trinary would make the band unknown (or lethal);
+    # scale mode turns its grid value into a cost of about 150 of 254, which NavFn pays
+    # to leave when a boat ends up inside it (run 6 of 2026-10-21: boats that overran a
+    # line end into a lethal band could never plan out).
+    'trinary_costmap': False,
 }
 
 # nav2's lifecycle manager gives a server this long to answer on its bond (heartbeat), at

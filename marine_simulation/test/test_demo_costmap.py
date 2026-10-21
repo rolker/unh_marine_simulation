@@ -92,6 +92,22 @@ def _read_map(yaml_path):
     return pixels == demo_costmap.OCCUPIED, float(fields['resolution']), tuple(origin[:2])
 
 
+def _read_levels(yaml_path):
+    """Return ``(occupied, caution, resolution, origin)``: the three levels of the map."""
+    text = pathlib.Path(yaml_path).read_text()
+    fields = dict(line.split(': ', 1) for line in text.splitlines()
+                  if line and not line.startswith('#'))
+    pgm = pathlib.Path(yaml_path).with_name(fields['image'])
+    header = pgm.read_bytes().split(b'\n', 3)
+    cols, rows = (int(v) for v in header[1].split())
+    pixels = np.frombuffer(header[3], dtype=np.uint8).reshape(rows, cols)
+    origin = [float(v) for v in fields['origin'].strip('[]').split(',')]
+    assert set(np.unique(pixels)) <= {demo_costmap.OCCUPIED, demo_costmap.CAUTION,
+                                      demo_costmap.FREE}
+    return (pixels == demo_costmap.OCCUPIED, pixels == demo_costmap.CAUTION,
+            float(fields['resolution']), tuple(origin[:2]))
+
+
 @pytest.fixture
 def grid(tmp_path):
     return _write_grid(tmp_path / 'truth.tif')
@@ -132,15 +148,31 @@ def test_occupancy_is_shallow_or_no_data():
     assert demo_costmap.occupancy(depth, valid, 2.0).tolist() == [[False, True, False, True]]
 
 
-def test_pgm_rows_are_the_arrays_rows_and_values_are_nav2s_trinary_ends():
+def test_pgm_rows_are_the_arrays_rows_and_values_are_the_three_levels():
     occupied = np.array([[True, False], [False, False]])
     data = demo_costmap.pgm_bytes(occupied)
     assert data.startswith(b'P5\n2 2\n255\n')
     assert list(data[-4:]) == [demo_costmap.OCCUPIED, demo_costmap.FREE,
                                demo_costmap.FREE, demo_costmap.FREE]
+    caution = np.array([[True, True], [False, False]])      # an occupied cell stays so
+    data = demo_costmap.pgm_bytes(occupied, caution)
+    assert list(data[-4:]) == [demo_costmap.OCCUPIED, demo_costmap.CAUTION,
+                               demo_costmap.FREE, demo_costmap.FREE]
     # nav2, negate 0: occupancy = (255 - value) / 255 against the thresholds
     assert (255 - demo_costmap.OCCUPIED) / 255.0 > demo_costmap.OCCUPIED_THRESH
     assert (255 - demo_costmap.FREE) / 255.0 < demo_costmap.FREE_THRESH
+    assert demo_costmap.FREE_THRESH <= (255 - demo_costmap.CAUTION) / 255.0 \
+        <= demo_costmap.OCCUPIED_THRESH
+
+
+def test_the_three_levels_become_lethal_a_dear_cost_and_free_in_nav2():
+    # map_server scale mode -> OccupancyGrid value; StaticLayer trinary_costmap false -> cost
+    value = demo_costmap.grid_value
+    cost = demo_costmap.static_layer_cost
+    assert value(demo_costmap.OCCUPIED) == 100 and cost(100) == 254
+    assert value(demo_costmap.FREE) == 0 and cost(0) == 0
+    assert value(demo_costmap.CAUTION) == 59 and cost(59) == 149
+    assert 120 <= cost(value(demo_costmap.CAUTION)) <= 180      # dear, not a wall
 
 
 @pytest.mark.parametrize('min_depth, margin, resolution', [
@@ -164,9 +196,13 @@ def test_land_is_occupied_grown_by_the_margin_and_water_is_free(tmp_path, grid):
     assert origin[1] == pytest.approx(-80.0, abs=2.5)
     land_edge = LAND_FROM_M - 120.0            # east coordinate of the strip's edge
     assert _cell(occupied, resolution, origin, land_edge + 5.0, 0.0)       # the strip
-    assert _cell(occupied, resolution, origin, land_edge - 5.0, 0.0)       # the margin
+    assert not _cell(occupied, resolution, origin, land_edge - 5.0, 0.0)   # the margin: not
     assert not _cell(occupied, resolution, origin, land_edge - 15.0, 0.0)  # past it
     assert not _cell(occupied, resolution, origin, -100.0, 0.0)            # open water
+    _, caution, _, _ = _read_levels(yaml_path)
+    assert _cell(caution, resolution, origin, land_edge - 5.0, 0.0)        # ...it is caution
+    assert not _cell(caution, resolution, origin, land_edge + 5.0, 0.0)    # the strip is not
+    assert not _cell(caution, resolution, origin, land_edge - 15.0, 0.0)
 
 
 def test_a_shallow_pocket_and_a_nodata_cell_are_obstacles_with_their_margin(tmp_path, grid):
@@ -174,10 +210,12 @@ def test_a_shallow_pocket_and_a_nodata_cell_are_obstacles_with_their_margin(tmp_
                                                  min_depth_m=2.0, margin_m=5.0,
                                                  resolution_m=2.5)
     occupied, resolution, origin = _read_map(yaml_path)
+    _, caution, _, _ = _read_levels(yaml_path)
     pocket = (POCKET[0] - 120.0, POCKET[1] - 80.0)
     assert _cell(occupied, resolution, origin, pocket[0] + 1.0, pocket[1] + 1.0)
-    assert _cell(occupied, resolution, origin, pocket[0] + 5.0, pocket[1] + 1.0)
-    assert not _cell(occupied, resolution, origin, pocket[0] + 12.0, pocket[1] + 1.0)
+    assert _cell(caution, resolution, origin, pocket[0] + 5.0, pocket[1] + 1.0)
+    assert not _cell(occupied, resolution, origin, pocket[0] + 5.0, pocket[1] + 1.0)
+    assert not _cell(occupied | caution, resolution, origin, pocket[0] + 12.0, pocket[1] + 1.0)
     nodata = (NODATA_AT[0] - 120.0, NODATA_AT[1] - 80.0)
     assert _cell(occupied, resolution, origin, nodata[0] + 1.0, nodata[1] + 1.0)
 
@@ -220,7 +258,7 @@ def test_a_missing_grid_and_a_bad_origin_are_refused(tmp_path, grid):
 def test_the_yaml_is_what_nav2s_map_server_reads(tmp_path, grid):
     yaml_path = demo_costmap.write_occupancy_map(grid, str(tmp_path / 'out'), *ORIGIN)
     text = pathlib.Path(yaml_path).read_text()
-    assert 'mode: trinary' in text and 'negate: 0' in text
+    assert 'mode: scale' in text and 'negate: 0' in text    # scale: the band is a cost
     assert 'occupied_thresh: 0.65' in text and 'free_thresh: 0.25' in text
     assert os.path.basename(yaml_path).startswith('costmap-')
     assert 'image: ' + os.path.basename(yaml_path)[:-5] + '.pgm' in text
@@ -236,7 +274,8 @@ def test_the_shipped_grid_keeps_the_starting_line_and_the_channel_free(tmp_path)
     lat, lon = demo_cube.centre(bounds)
     grid = os.path.expanduser('~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif')
     yaml_path = demo_costmap.write_occupancy_map(grid, str(tmp_path), lat, lon)
-    occupied, resolution, origin = _read_map(yaml_path)
+    land, caution, resolution, origin = _read_levels(yaml_path)
+    occupied = land | caution                  # the band keeps the hull off the shore too
     src = osr.SpatialReference()
     src.ImportFromEPSG(4326)
     src.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
@@ -252,7 +291,9 @@ def test_the_shipped_grid_keeps_the_starting_line_and_the_channel_free(tmp_path)
         assert not at(boat.lat, boat.lon), boat.name
     assert not at(43.071413, -70.702483)     # the channel at the harbour mouth
     assert at(43.0805, -70.700)              # Kittery Point
+    assert _cell(land, resolution, origin, *to_local.TransformPoint(-70.700, 43.0805)[:2])
     assert 0.5 < occupied.mean() < 0.9       # land, shallows and the margins; not everything
+    assert 0.02 < caution.mean() < 0.3       # the band is a rim, not the map
 
 
 # -- reading the map back: the clearance the survey planner clips its lines to ----------------
@@ -301,6 +342,17 @@ def test_read_map_judges_the_image_as_nav2s_trinary_mode_does(tmp_path):
         'occupied_thresh: 0.65\nfree_thresh: 0.25\n')
     occupied, unknown, _, _ = demo_costmap.read_map(str(tmp_path / 'n.yaml'))
     assert occupied.tolist() == [[False, True, False]]
+
+
+def test_read_map_blocks_the_caution_band_of_a_scale_mode_map(tmp_path):
+    occupied = np.array([[True, False, False]])
+    caution = np.array([[False, True, False]])
+    (tmp_path / 'c.pgm').write_bytes(demo_costmap.pgm_bytes(occupied, caution))
+    (tmp_path / 'c.yaml').write_text(
+        demo_costmap.map_yaml_text('c.pgm', 1.0, (0.0, 0.0), 'test'))
+    got, unknown, _, _ = demo_costmap.read_map(str(tmp_path / 'c.yaml'))
+    assert got.tolist() == [[True, False, False]]
+    assert unknown.tolist() == [[False, True, False]]       # the band: blocked for lines
 
 
 @pytest.mark.parametrize('text', ['', 'image: x.pgm\n', 'resolution: 1.0\norigin: [0, 0, 0]\n',

@@ -137,6 +137,8 @@ def test_with_a_map_the_static_layer_takes_the_chart_layers_place_in_both_costma
         # under the costmap node's own namespace, where nothing publishes (run 4, 2026-10-21)
         assert node['static_layer']['map_topic'] == demo_nav.STATIC_MAP_TOPIC
         assert node['static_layer']['map_subscribe_transient_local'] is True
+        # scale mode: the map's caution band is a cost the planner can leave, not lethal
+        assert node['static_layer']['trinary_costmap'] is False
         assert node['inflation_layer']['inflation_radius'] == demo_nav.INFLATION_RADIUS_M == 40.0
     # the one shared map server runs outside the stack (demo_nav_map_launch.py): no block
     assert 'map_server' not in out
