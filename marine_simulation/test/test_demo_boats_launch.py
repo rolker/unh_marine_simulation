@@ -744,6 +744,41 @@ def test_camp_draws_each_boat_at_the_hull_asv_sim_collides(tmp_path, no_host_che
     assert sizes == [(35.0, 15.0, 0.0, 0.0)] * 4
 
 
+def _boat_group_settings(actions):
+    """Every nested group's ScopedSetParameter values, evaluated, one dict per group."""
+    def groups(entities):
+        for e in entities:
+            if isinstance(e, GroupAction):
+                yield e
+                yield from groups(e.get_sub_entities())
+
+    out = []
+    for group in groups(actions):
+        context = LaunchContext()
+        for e in group.get_sub_entities():
+            if isinstance(e, demo.ScopedSetParameter):
+                e.execute(context)
+        out.append(dict(context.launch_configurations.get('global_params', [])))
+    return out
+
+
+def test_the_sonar_is_laid_from_the_true_pose_with_a_latency(
+        tmp_path, no_host_checks, included, roster):
+    actions = demo.launch_setup(_setup_context(tmp_path, attitude_latency='0.25'))
+    sonars = [s for s in _boat_group_settings(actions) if 'truth_pose_topic' in s]
+    assert sorted(s['truth_pose_topic'] for s in sonars) == sorted(
+        '/%s/sim/truth_pose' % b.name for b in roster)
+    assert [s['attitude_latency'] for s in sonars] == [0.25] * 4
+
+
+def test_attitude_latency_defaults_to_a_tenth_of_a_second_and_refuses_negative():
+    declared = {a.name: a for a in demo.generate_launch_description().entities
+                if isinstance(a, DeclareLaunchArgument)}
+    assert declared['attitude_latency'].default_value[0].text == '0.1'
+    with pytest.raises(ValueError, match='attitude_latency'):
+        demo.parse_float('-0.1', 'attitude_latency', low=0.0)
+
+
 def test_asv_sim_remappings_are_five_per_boat_and_stay_in_the_boats_namespace(roster):
     remaps = demo.asv_sim_remappings(roster)
     assert len(remaps) == 5 * len(roster)
@@ -810,6 +845,7 @@ def _setup_context(tmp_path, **overrides):
         'tide_speed_factor': '10',
         'current_speed': '0.0', 'mbes_grid_file': str(grid),
         'ping_interval': '0.2', 'beam_count': '120', 'swath_angle': '150',
+        'attitude_latency': '0.1',
         'lifecycle_guard': 'true',
         'enable_watchdog': 'true', 'idle_timeout': '', 'missing_pad_grace': '',
         'line_spacing': '',

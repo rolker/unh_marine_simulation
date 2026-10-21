@@ -551,6 +551,12 @@ def boat_actions(
             ScopedSetParameter(name='swath_angle', value=settings['swath_angle']),
             ScopedSetParameter(name='beam_count', value=settings['beam_count']),
             ScopedSetParameter(name='grid_file', value=settings['mbes_grid_file']),
+            # The sonar lays its swath from the simulator's true pose, published on
+            # every dynamics update, with a short attitude latency; the navigation
+            # fixes (every nav_update_divisor-th update) are what the rest of the
+            # stack, and so the soundings projection, sees.
+            ScopedSetParameter(name='truth_pose_topic', value='/%s/sim/truth_pose' % n),
+            ScopedSetParameter(name='attitude_latency', value=settings['attitude_latency']),
             ScopedSetRemap(src='detections', dst='/%s/sensors/mbes/detections' % n),
             ScopedSetRemap(src='odom', dst=odom),
             ScopedSetRemap(src='soundings', dst='/%s/sensors/mbes/original_soundings' % n),
@@ -738,6 +744,10 @@ def launch_setup(context, *args, **kwargs):
         # tan(swath/2) is the half width per metre of depth; 180 is infinite, so the
         # bound is exclusive at the top.
         'swath_angle': parse_swath_angle(arg('swath_angle')),
+        # The sonar's attitude and heading latency: the pose it lays the swath
+        # from is this much older than the ping (mbes_sim attitude_latency).
+        'attitude_latency': parse_float(arg('attitude_latency'), 'attitude_latency',
+                                        low=0.0),
         'mbes_grid_file': mbes_grid_file,
         'deadzone': 0.1,
         'autorepeat_rate': 10.0,
@@ -876,6 +886,13 @@ def generate_launch_description():
                 'swath is about 96 m wide in 13 m of water, so 60 beams is 1.6 m across-track '
                 'spacing, still finer than a cell everywhere shallower than about 25 m, and it '
                 'halves the sounding rate into the one CUBE.'),
+        declare('attitude_latency', TextSubstitution(text='0.1'),
+                'Seconds the attitude and heading the simulated multibeam lays its swath '
+                'from lag the truth (mbes_sim attitude_latency; 0 = none). The sonar is '
+                'positioned from the true pose of the simulator at the dynamics update rate; '
+                'the navigation fix rate (asv_sim nav_update_divisor) is what the rest of '
+                'the stack sees. A hard turn at speed with a latency misplaces the outer '
+                'beams by about yaw rate times latency times range.'),
         declare('swath_angle', TextSubstitution(text='150'),
                 'Full swath angle of the simulated multibeam in degrees (0 < angle < 180). '
                 'The demo opens it from the mbes_sim default of 120 so the boats paint the '
