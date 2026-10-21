@@ -38,6 +38,7 @@ unh_marine_simulation/
 ├── mbes_sim/                          # Multibeam sonar simulator
 │   ├── mbes_sim/mbes_sim.py
 │   ├── mbes_sim/bathy_grid.py        #   Nearest-cell GDAL lookup (None off the grid / on nodata)
+│   ├── mbes_sim/swath.py             #   Beams in the sonar frame, the ray to the seabed, the pose buffer (no ROS)
 │   ├── mbes_sim/demo_bathy.py        #   `build_demo_bathy`: CCOM 2 m/4 m compilation -> demo truth grid
 │   ├── test/                         #   pytest: bathy_grid, demo_bathy (fake image service)
 │   └── data/US5NH02M.tiff            #   Chart bathymetry grid (69 MB)
