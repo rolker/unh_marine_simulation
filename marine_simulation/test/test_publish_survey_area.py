@@ -174,7 +174,7 @@ def test_nesting_too_deep_for_json_is_a_refusal(tmp_path):
 
 def test_oversized_file_is_refused(tmp_path, monkeypatch):
     path = _write(tmp_path, _project(_area()))
-    monkeypatch.setattr(psa, 'MAX_FILE_BYTES', 10)
+    monkeypatch.setattr(psa.survey_area, 'MAX_FILE_BYTES', 10)     # the shared parser
     with pytest.raises(psa.SurveyAreaFileError, match='larger than'):
         psa.load_survey_areas(path)
 
