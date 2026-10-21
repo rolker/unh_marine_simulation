@@ -47,6 +47,7 @@ except ImportError:             # pragma: no cover - the tests are skipped witho
 pytestmark = pytest.mark.skipif(not HAVE_ROS, reason='ROS 2 is not sourced')
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / 'scripts' / 'demo_watchdog.py'
+CONFIG = pathlib.Path(__file__).resolve().parents[1] / 'config' / 'demo_params.yaml'
 RING = [(43.0, -70.7), (43.0, -70.6), (43.1, -70.6)]
 BIGGER = [(43.0, -70.7), (43.0, -70.5), (43.2, -70.5)]
 
@@ -131,3 +132,30 @@ def test_an_unexpected_planning_error_becomes_a_value_error(node, monkeypatch):
     monkeypatch.setattr(node.module.survey_sections, 'plan_section', boom)
     with pytest.raises(ValueError, match='ZeroDivisionError'):
         node.make_mission(1, node.nonce)
+
+
+# -- the demo's section values (config/demo_params.yaml and the script's defaults agree) ---
+
+def _demo_watchdog_values():
+    import yaml
+    with open(CONFIG) as f:
+        return yaml.safe_load(f)['/**/demo_watchdog']['ros__parameters']
+
+
+def test_the_demo_file_sizes_the_survey_for_60_m_lines_at_20_m_per_s():
+    values = _demo_watchdog_values()
+    assert values['line_spacing'] == 60.0
+    assert values['edge_margin'] == 40.0            # run-out for the slowed turn-around
+    assert values['survey_speed_knots'] * 0.514444 == pytest.approx(20.0, abs=0.05)
+    assert values['idle_timeout'] == 5.0            # the rehearsal's quick hand-over
+
+
+def test_the_scripts_section_defaults_are_the_demo_files():
+    spec = importlib.util.spec_from_file_location('demo_watchdog_defaults', SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    values = _demo_watchdog_values()
+    for key, default in module.SECTION_DEFAULTS.items():
+        if key == 'line_heading_deg':
+            continue                                # NaN in the script, absent in the file
+        assert values[key] == default, key
