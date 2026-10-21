@@ -74,6 +74,13 @@ DEFAULT_MARGIN_M = 30.0
 # resamples the map to each costmap's own resolution, so the map need not be finer.
 DEFAULT_RESOLUTION_M = 2.5
 
+# The demo truth grid built by `ros2 run mbes_sim build_demo_bathy` (see the README). The
+# launches use it when it exists and otherwise fall back to the packaged chart grid.
+DEMO_GRID = '~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif'
+DEMO_GRID_ENV = 'MBES_DEMO_GRID'
+BUILD_COMMAND = ('ros2 run mbes_sim build_demo_bathy --bbox -70.7405 43.0537 -70.6695 43.0937 '
+                 '--out ' + DEMO_GRID)
+
 # What a source cell with no data is turned into before the warp (shallower than any
 # threshold, so the minimum resample carries it), and what the warp writes outside the
 # source's extent; both end up occupied.
@@ -86,6 +93,45 @@ FREE = 254          # white, occupancy (255 - 254) / 255 = 0.004, under free_thr
 # The nav2 map_server thresholds the yaml carries (map_saver's defaults).
 OCCUPIED_THRESH = 0.65
 FREE_THRESH = 0.25
+
+
+def chart_grid_path() -> str:
+    """Return the packaged 5 m chart grid, the fallback when the demo truth grid is absent."""
+    from ament_index_python.packages import get_package_share_directory
+    return os.path.join(get_package_share_directory('mbes_sim'), 'data', 'US5NH02M.tiff')
+
+
+def resolve_grid(requested: str, env, demo_grid: str = DEMO_GRID,
+                 chart_grid: str = None) -> Tuple[str, str]:
+    """
+    Choose the ground-truth grid and say why; one rule for every launch of the demo.
+
+    An explicit argument wins and must be a file. Otherwise ``$MBES_DEMO_GRID``, then the
+    demo grid when it exists, then the packaged chart grid. Returns ``(path, message)``.
+    The boats launch (the sonars, the collision terrain, the costmap map) and the map
+    server launch (the same costmap map, served) must agree on the file, or the map the
+    planners read is not the one the lines were clipped to.
+    """
+    if requested:
+        path = os.path.expanduser(requested)
+        if not os.path.isfile(path):
+            raise ValueError('mbes_grid_file %r is not a file' % requested)
+        return path, 'mbes_grid_file: %s (argument)' % path
+    from_env = env.get(DEMO_GRID_ENV, '')
+    if from_env:
+        path = os.path.expanduser(from_env)
+        if not os.path.isfile(path):
+            raise ValueError('$%s=%r is not a file' % (DEMO_GRID_ENV, from_env))
+        return path, 'mbes_grid_file: %s (from $%s)' % (path, DEMO_GRID_ENV)
+    demo = os.path.expanduser(demo_grid)
+    if os.path.isfile(demo):
+        return demo, 'mbes_grid_file: %s (demo truth grid)' % demo
+    if chart_grid is None:
+        chart_grid = chart_grid_path()
+    return chart_grid, (
+        'WARNING: mbes_grid_file: demo truth grid not found at %s; falling back to the 5 m '
+        'chart grid '
+        '%s. Build the demo grid with: %s' % (demo, chart_grid, BUILD_COMMAND))
 
 
 def local_projection(lat_deg: float, lon_deg: float) -> str:
@@ -265,3 +311,127 @@ def write_occupancy_map(grid_file: str, directory: str, origin_lat: float, origi
                 pass
             raise
     return yaml_path
+
+
+# -- reading the map back: the clearance the survey planner clips its lines to ----------------
+
+DEFAULT_CLEARANCE_M = 20.0
+
+
+def read_map(yaml_path: str):
+    """
+    Return ``(occupied, unknown, resolution_m, origin_xy)`` of a nav2 map_server map.
+
+    ``occupied`` and ``unknown`` are boolean arrays, rows north to south, judged the way
+    nav2's trinary mode reads the image (``negate``, ``occupied_thresh``, ``free_thresh``);
+    ``origin_xy`` is the lower-left corner in the map frame. Raises ``ValueError`` for a
+    file that is not such a map.
+    """
+    try:
+        with open(yaml_path) as f:
+            lines = [ln for ln in f.read().splitlines() if ln and not ln.startswith('#')]
+    except OSError as error:
+        raise ValueError('cannot read the costmap map %s: %s' % (yaml_path, error)) from None
+    fields = {}
+    for line in lines:
+        if ': ' not in line:
+            raise ValueError('%s is not a nav2 map yaml: %r' % (yaml_path, line))
+        key, value = line.split(': ', 1)
+        fields[key.strip()] = value.strip()
+    try:
+        image = fields['image']
+        resolution = float(fields['resolution'])
+        origin = [float(v) for v in fields['origin'].strip('[]').split(',')]
+        negate = int(fields.get('negate', '0'))
+        occupied_thresh = float(fields.get('occupied_thresh', OCCUPIED_THRESH))
+        free_thresh = float(fields.get('free_thresh', FREE_THRESH))
+    except (KeyError, ValueError) as error:
+        raise ValueError('%s is not a nav2 map yaml (%s)' % (yaml_path, error)) from None
+    if not (resolution > 0.0 and len(origin) >= 2):
+        raise ValueError('%s has no usable resolution and origin' % yaml_path)
+    pgm_path = os.path.join(os.path.dirname(os.path.abspath(yaml_path)), image)
+    try:
+        with open(pgm_path, 'rb') as f:
+            data = f.read()
+    except OSError as error:
+        raise ValueError('cannot read the costmap image %s: %s' % (pgm_path, error)) from None
+    parts = data.split(b'\n', 3)
+    if len(parts) < 4 or parts[0] != b'P5':
+        raise ValueError('%s is not a binary PGM (P5) image' % pgm_path)
+    try:
+        cols, rows = (int(v) for v in parts[1].split())
+        maxval = int(parts[2])
+    except ValueError:
+        raise ValueError('%s has a malformed PGM header' % pgm_path) from None
+    pixels = np.frombuffer(parts[3], dtype=np.uint8)
+    if pixels.size < rows * cols or maxval != 255:
+        raise ValueError('%s does not hold %d x %d 8-bit pixels' % (pgm_path, cols, rows))
+    pixels = pixels[:rows * cols].reshape(rows, cols)
+    occupancy = pixels.astype(np.float32) / 255.0 if negate else (255.0 - pixels) / 255.0
+    occupied = occupancy > occupied_thresh
+    unknown = ~occupied & (occupancy >= free_thresh)
+    return occupied, unknown, resolution, (origin[0], origin[1])
+
+
+class MapClearance:
+    """
+    Where a boat may be on the costmap map nav2 plans on, with a clearance to spare.
+
+    ``navigable_at(lat, lon)`` is True for a point whose cell is free and at least
+    ``clearance_m`` (Euclidean, a disc) from every occupied or unknown cell; off the map is
+    not navigable. Built once per map (the disc dilation of a four-million-cell map takes
+    a few seconds), then a lookup per sample. Positions are projected with the map's own
+    local projection (``local_projection`` at the origin the map was built at), so a line
+    the planner clips here lands on the same cells the planner server reads.
+    """
+
+    def __init__(self, occupied: np.ndarray, unknown: np.ndarray, resolution_m: float,
+                 origin_xy: Tuple[float, float], origin_lat: float, origin_lon: float,
+                 clearance_m: float = DEFAULT_CLEARANCE_M):
+        if not (math.isfinite(clearance_m) and clearance_m >= 0.0):
+            raise ValueError('the map clearance must be finite and not negative, got %r'
+                             % (clearance_m,))
+        self.resolution_m = float(resolution_m)
+        self.origin_xy = (float(origin_xy[0]), float(origin_xy[1]))
+        self.origin_lat, self.origin_lon = float(origin_lat), float(origin_lon)
+        self.clearance_m = float(clearance_m)
+        blocked = occupied | unknown
+        self.blocked = dilate(blocked, int(math.ceil(clearance_m / resolution_m)))
+        self.rows, self.cols = self.blocked.shape
+        self._transform = None
+
+    @classmethod
+    def from_yaml(cls, yaml_path: str, origin_lat: float, origin_lon: float,
+                  clearance_m: float = DEFAULT_CLEARANCE_M) -> 'MapClearance':
+        """Load a map_server map ``write_occupancy_map`` wrote at ``(origin_lat, origin_lon)``."""
+        occupied, unknown, resolution, origin_xy = read_map(yaml_path)
+        return cls(occupied, unknown, resolution, origin_xy, origin_lat, origin_lon,
+                   clearance_m)
+
+    def _xy(self, lat: float, lon: float) -> Tuple[float, float]:
+        """Project a lat/lon (degrees) to map-frame metres with the map's projection."""
+        if self._transform is None:
+            from osgeo import osr
+            source = osr.SpatialReference()
+            source.ImportFromEPSG(4326)
+            source.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+            target = osr.SpatialReference()
+            target.ImportFromProj4(local_projection(self.origin_lat, self.origin_lon))
+            target.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+            self._transform = osr.CoordinateTransformation(source, target)
+        x, y, _ = self._transform.TransformPoint(float(lon), float(lat))
+        return x, y
+
+    def cell(self, lat: float, lon: float):
+        """Return ``(row, col)`` of a point, or ``None`` off the map."""
+        x, y = self._xy(lat, lon)
+        col = int(math.floor((x - self.origin_xy[0]) / self.resolution_m))
+        row = self.rows - 1 - int(math.floor((y - self.origin_xy[1]) / self.resolution_m))
+        if 0 <= row < self.rows and 0 <= col < self.cols:
+            return row, col
+        return None
+
+    def navigable_at(self, lat: float, lon: float) -> bool:
+        """Return True where the map is free with the clearance to spare; False off the map."""
+        where = self.cell(lat, lon)
+        return where is not None and not bool(self.blocked[where])

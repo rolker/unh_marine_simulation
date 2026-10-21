@@ -80,13 +80,13 @@ def spec():
 def test_the_shipped_configuration_loads_with_the_roster(spec):
     assert spec.name == 'demo_manager' and spec.default_profile == 'demo'
     assert spec.exit_when_all_stopped
-    assert set(spec.groups) == {'discovery', 'boats', 'cube', 'camp', 'scorer', 'target_area',
-                                'keeper', 'layout', 'rqt'}
-    assert spec.profiles['demo'] == ['discovery', 'boats', 'cube', 'camp', 'scorer',
+    assert set(spec.groups) == {'discovery', 'nav_map', 'boats', 'cube', 'camp', 'scorer',
+                                'target_area', 'keeper', 'layout', 'rqt'}
+    assert spec.profiles['demo'] == ['discovery', 'cube', 'nav_map', 'boats', 'camp', 'scorer',
                                      'target_area', 'keeper', 'layout', 'rqt']
-    assert spec.profiles['headless'] == ['discovery', 'boats', 'cube', 'scorer', 'target_area',
-                                         'keeper']
-    assert spec.profiles['boats'] == ['discovery', 'boats', 'cube']
+    assert spec.profiles['headless'] == ['discovery', 'cube', 'nav_map', 'boats', 'scorer',
+                                         'target_area', 'keeper']
+    assert spec.profiles['boats'] == ['discovery', 'cube', 'nav_map', 'boats']
 
 
 def test_closing_camp_stops_the_demo_is_expressed_as_follows(spec):
@@ -659,9 +659,10 @@ def test_the_default_demo_starts_every_part_with_the_installed_files(run_manager
     assert demo_manager.main(['--no-joysticks']) == 0
     (spec,) = run_manager_spy
     assert spec.default_profile == 'demo'
-    assert spec.profiles['demo'] == ['boats', 'cube', 'camp', 'scorer', 'target_area', 'keeper',
+    assert spec.profiles['demo'] == ['cube', 'boats', 'camp', 'scorer', 'target_area', 'keeper',
                                      'layout', 'rqt']
     assert 'discovery' not in spec.groups       # peer to peer unless --discovery-server
+    assert 'nav_map' not in spec.groups         # no costmaps without --nav
     share = pathlib.Path(get_package_share_directory('marine_simulation'), 'config')
     polygon = str(share / 'demo_target_polygon_camp.json')
     assert spec.groups['camp'].arguments['target_area_file'].default == polygon
@@ -686,7 +687,7 @@ def test_no_layout_takes_the_placement_out_of_every_profile(run_manager_spy):
     assert demo_manager.main(['--no-joysticks', '--no-layout']) == 0
     (spec,) = run_manager_spy
     assert all('layout' not in members for members in spec.profiles.values())
-    assert spec.profiles['demo'] == ['boats', 'cube', 'camp', 'scorer', 'target_area', 'keeper',
+    assert spec.profiles['demo'] == ['cube', 'boats', 'camp', 'scorer', 'target_area', 'keeper',
                                      'rqt']
 
 
@@ -694,7 +695,7 @@ def test_no_keeper_takes_the_boat_keeper_out_of_every_profile(run_manager_spy):
     assert demo_manager.main(['--no-joysticks', '--no-keeper']) == 0
     (spec,) = run_manager_spy
     assert all('keeper' not in members for members in spec.profiles.values())
-    assert spec.profiles['demo'] == ['boats', 'cube', 'camp', 'scorer', 'target_area', 'layout',
+    assert spec.profiles['demo'] == ['cube', 'boats', 'camp', 'scorer', 'target_area', 'layout',
                                      'rqt']
 
 
@@ -977,17 +978,17 @@ def test_nav_is_off_by_default_and_the_option_has_a_no_form():
     assert parser.parse_args(['--nav', '--no-nav']).nav is False
 
 
-def test_nav_raises_the_expected_lifecycle_nodes_by_mission_manager_and_map_server():
+def test_nav_raises_the_expected_lifecycle_nodes_by_mission_manager():
     names = roster_names()
     off = demo_manager.substitutions(names, '', True, '/s', '/r', '/j', '/l', '/t')
     on = demo_manager.substitutions(names, '', True, '/s', '/r', '/j', '/l', '/t',
                                     enable_nav=True)
     per_boat = demo_manager.MIN_LIFECYCLE_NODES_PER_BOAT
     assert off['boats_expect'] == str(per_boat * len(names))
-    assert on['boats_expect'] == str((per_boat + 2) * len(names))     # + map_server
+    assert on['boats_expect'] == str((per_boat + 1) * len(names))     # + mission_manager
     assert (off['enable_nav'], on['enable_nav']) == ('false', 'true')
     loaded = config.load_config(str(CONFIG), on)
-    assert loaded.groups['boats'].lifecycle.expect == (per_boat + 2) * len(names)
+    assert loaded.groups['boats'].lifecycle.expect == (per_boat + 1) * len(names)
     assert loaded.groups['boats'].arguments['enable_nav'].default == 'true'
 
 
@@ -1017,7 +1018,12 @@ def test_main_passes_nav_to_the_boats_group(run_manager_spy):
     (spec,) = run_manager_spy
     assert spec.groups['boats'].arguments['enable_nav'].default == 'true'
     assert spec.groups['boats'].lifecycle.expect % (demo_manager.MIN_LIFECYCLE_NODES_PER_BOAT
-                                                    + 2) == 0
+                                                    + 1) == 0
+    # the costmaps' shared map server runs with nav, before the boats, latched
+    assert 'nav_map' in spec.groups
+    members = spec.profiles['demo']
+    assert members.index('nav_map') < members.index('boats')
+    assert 'nav_map' in spec.groups['boats'].requires
 
 
 def _text(log_info):
@@ -1139,7 +1145,7 @@ def test_the_discovery_group_runs_the_server_launch_first_and_the_boats_wait_for
     assert group.restart == 'never' and group.follows == ['camp']
     assert spec.groups['target_area'].requires == ['discovery']
     assert spec.groups['rqt'].requires == ['discovery']
-    assert spec.groups['boats'].requires == ['discovery']
+    assert spec.groups['boats'].requires == ['discovery', 'nav_map']
     for name in ('demo', 'headless', 'boats'):
         assert spec.profiles[name][0] == 'discovery'
 
@@ -1184,7 +1190,39 @@ def test_without_the_switch_the_group_is_taken_out_of_every_profile_and_requires
     demo_manager.apply_discovery_server(spec, False)
     assert 'discovery' not in spec.groups
     assert all('discovery' not in members for members in spec.profiles.values())
-    assert spec.groups['boats'].requires == [] and spec.groups['boats'].follows == ['camp']
+    assert spec.groups['boats'].requires == ['nav_map']
+    assert spec.groups['boats'].follows == ['camp']
+
+
+# -- the costmaps' shared map server (nav_map), only with --nav --------------------------------
+
+def test_the_nav_map_group_serves_one_map_server_the_boats_wait_for(spec):
+    group = spec.groups['nav_map']
+    assert (group.package, group.file) == ('marine_simulation', 'demo_nav_map_launch.py')
+    assert group.requires == ['cube'] and group.follows == ['camp']     # the survey frame
+    assert group.lifecycle.nodes == ['/demo/nav/map_server']
+    assert group.restart == 'on-failure'
+    assert group.arguments['target_file'].default == spec.groups['boats'].arguments[
+        'target_file'].default
+    assert 'nav_map' in spec.groups['boats'].requires
+    for name in ('demo', 'headless', 'boats'):
+        members = spec.profiles[name]
+        assert members.index('cube') < members.index('nav_map') < members.index('boats')
+
+
+def test_without_nav_the_map_server_group_is_taken_out_of_every_profile_and_requires(spec):
+    demo_manager.apply_nav_map(spec, False)
+    assert 'nav_map' not in spec.groups
+    assert all('nav_map' not in members for members in spec.profiles.values())
+    assert 'nav_map' not in spec.groups['boats'].requires
+
+
+def test_with_nav_the_map_server_group_stays(spec):
+    def state():
+        return sorted(spec.groups), dict(spec.profiles), list(spec.groups['boats'].requires)
+    before = state()
+    demo_manager.apply_nav_map(spec, True)
+    assert state() == before
 
 
 def test_with_the_switch_the_configuration_is_unchanged(spec):

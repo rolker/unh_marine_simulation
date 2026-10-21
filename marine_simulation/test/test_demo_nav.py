@@ -135,18 +135,15 @@ def test_with_a_map_the_static_layer_takes_the_chart_layers_place_in_both_costma
         assert node['static_layer']['plugin'] == 'nav2_costmap_2d::StaticLayer'
         # absolute, with the bring-up's namespace placeholder: a relative name would resolve
         # under the costmap node's own namespace, where nothing publishes (run 4, 2026-10-21)
-        assert node['static_layer']['map_topic'] == \
-            '<robot_namespace>/' + demo_nav.STATIC_MAP_TOPIC
+        assert node['static_layer']['map_topic'] == demo_nav.STATIC_MAP_TOPIC
         assert node['static_layer']['map_subscribe_transient_local'] is True
         assert node['inflation_layer']['inflation_radius'] == demo_nav.INFLATION_RADIUS_M == 40.0
-    assert out['map_server'] == {'ros__parameters': {
-        'yaml_filename': '/state/nav/costmap-abc.yaml',
-        'topic_name': demo_nav.STATIC_MAP_TOPIC,
-        'frame_id': '<tf_prefix>/map',
-    }}
-    # the map topic is not the map FRAME's name, and the frame placeholder is the file's
-    assert demo_nav.STATIC_MAP_TOPIC != 'map' and not demo_nav.STATIC_MAP_TOPIC.startswith('/')
-    assert '<tf_prefix>' in demo_nav.STATIC_MAP_FRAME
+    # the one shared map server runs outside the stack (demo_nav_map_launch.py): no block
+    assert 'map_server' not in out
+    # the map topic is absolute (the layer lives in the costmap node's namespace, run 4) and
+    # not the map FRAME's name; the map is in the static demo_survey frame
+    assert demo_nav.STATIC_MAP_TOPIC == '/demo/nav/static_map'
+    assert demo_nav.STATIC_MAP_FRAME == 'demo_survey'
 
 
 def test_without_a_map_nothing_of_the_static_layer_is_written():
@@ -165,9 +162,6 @@ def test_everything_outside_the_delta_is_the_source_with_a_map_too():
         node['plugins'] = ['static_layer', 'inflation_layer']
         node['static_layer'] = dict(demo_nav.STATIC_LAYER_PARAMETERS)
         node['inflation_layer']['inflation_radius'] = demo_nav.INFLATION_RADIUS_M
-    expected['map_server'] = {'ros__parameters': {
-        'yaml_filename': '/m.yaml', 'topic_name': demo_nav.STATIC_MAP_TOPIC,
-        'frame_id': demo_nav.STATIC_MAP_FRAME}}
     assert out == expected
 
 
@@ -185,18 +179,21 @@ def test_a_source_that_already_has_a_static_layer_or_map_server_is_refused(mutat
         demo_nav.nav2_params(source, '/m.yaml')
 
 
-def test_the_map_server_component_is_not_one_of_bens_servers():
-    package, plugin, name = demo_nav.MAP_SERVER_NODE
-    assert (package, plugin, name) == ('nav2_map_server', 'nav2_map_server::MapServer',
-                                       'map_server')
-    assert name not in demo_nav.NAV2_SERVERS
-    assert name not in [n for _, _, n, _ in demo_nav.COMPOSED_NODES]
+def test_the_map_server_is_one_shared_node_outside_bens_stack():
+    assert (demo_nav.MAP_SERVER_PACKAGE, demo_nav.MAP_SERVER_EXECUTABLE) == \
+        ('nav2_map_server', 'map_server')
+    assert demo_nav.STATIC_MAP_NODE_NAME == '/demo/nav/map_server'
+    assert demo_nav.STATIC_MAP_NODE not in demo_nav.NAV2_SERVERS
+    assert demo_nav.STATIC_MAP_NODE not in [n for _, _, n, _ in demo_nav.COMPOSED_NODES]
 
 
-def test_static_map_parameters_resolve_the_frame_placeholder_for_a_boat():
-    params = demo_nav.static_map_parameters('urchin', '/m.yaml')
-    assert params == {'yaml_filename': '/m.yaml', 'topic_name': demo_nav.STATIC_MAP_TOPIC,
-                      'frame_id': 'urchin/map'}
+def test_static_map_parameters_publish_the_absolute_topic_in_the_survey_frame():
+    params = demo_nav.static_map_parameters('/m.yaml')
+    assert params == {'yaml_filename': '/m.yaml', 'topic_name': 'static_map',
+                      'frame_id': 'demo_survey'}
+    # relative to the server's namespace, the layers' absolute name
+    assert demo_nav.STATIC_MAP_NAMESPACE + '/' + params['topic_name'] == \
+        demo_nav.STATIC_MAP_TOPIC
 
 
 def test_write_params_carries_the_map_and_is_a_different_file_with_it(tmp_path):
@@ -206,8 +203,11 @@ def test_write_params_carries_the_map_and_is_a_different_file_with_it(tmp_path):
     with_map = demo_nav.write_params(str(tmp_path), str(source), map_yaml='/m.yaml')
     assert with_map != without
     written = yaml.safe_load(pathlib.Path(with_map).read_text())
-    assert written['map_server']['ros__parameters']['yaml_filename'] == '/m.yaml'
-    assert 'map_server' not in yaml.safe_load(pathlib.Path(without).read_text())
+    costmap = written['global_costmap']['global_costmap']['ros__parameters']
+    assert costmap['static_layer']['map_topic'] == demo_nav.STATIC_MAP_TOPIC
+    assert 'map_server' not in written       # the shared server is not in the boats' file
+    assert 'static_layer' not in yaml.safe_load(pathlib.Path(without).read_text())[
+        'global_costmap']['global_costmap']['ros__parameters']
 
 
 def _composed_launch_module():
@@ -219,15 +219,15 @@ def _composed_launch_module():
     return module
 
 
-def test_the_composed_stack_holds_the_map_server_outside_nav2s_lifecycle_list():
+def test_the_composed_stack_holds_no_map_server():
     from launch import LaunchContext
     from launch.utilities import perform_substitutions
     launch = _composed_launch_module()
     nodes = launch.composed_nodes('params', 'true', list(demo_nav.NAV2_SERVERS))
     names = [perform_substitutions(LaunchContext(), n.node_name) for n in nodes]
     assert names[-1] == demo_nav.LIFECYCLE_MANAGER_NAME
-    assert names[-2] == demo_nav.MAP_SERVER_NODE[2]
-    assert names[:-2] == [n for _, _, n, _ in demo_nav.COMPOSED_NODES]
+    assert names[:-1] == [n for _, _, n, _ in demo_nav.COMPOSED_NODES]
+    assert demo_nav.STATIC_MAP_NODE not in names     # one shared server, outside (run 5)
     from launch_ros.utilities import evaluate_parameters
     (params,) = evaluate_parameters(LaunchContext(), nodes[-1].parameters)
     assert list(params['node_names']) == list(demo_nav.NAV2_SERVERS)  # Ben's list, untouched
@@ -386,8 +386,8 @@ def test_every_nav2_server_of_ben_launch_is_listed():
 
 def test_node_counts_and_names():
     assert demo_nav.lifecycle_nodes_per_boat(9, False) == 9
-    # mission_manager and the static costmap layer's map_server
-    assert demo_nav.lifecycle_nodes_per_boat(9, True) == 11
+    # mission_manager; the static costmap layer's map server is one node for every boat
+    assert demo_nav.lifecycle_nodes_per_boat(9, True) == 10
     names = demo_nav.nav_node_names('a')
     assert names['controller_server'] == '/a/controller_server'
     assert len(names) == len(demo_nav.NAV2_SERVERS) + len(demo_nav.NAV2_COSTMAPS)

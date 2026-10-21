@@ -502,3 +502,67 @@ def test_every_boats_section_on_the_truth_grid_stays_in_two_metres_of_water():
                 lat, lon = plane.to_latlon(x0 + f * (x1 - x0), y0 + f * (y1 - y0))
                 depth = grid.getDepthAtLatLon(lat, lon)
                 assert depth is not None and depth >= 2.0, (index, lat, lon, depth)
+
+
+# -- the lines are clipped to the costmap map nav2 plans on (clip_to_map) --------------------
+
+def _navigable_by_x(plane, rule):
+    def navigable_at(lat, lon):
+        return rule(plane.to_xy(lat, lon)[0])
+    return navigable_at
+
+
+def test_a_line_into_an_obstacle_of_the_map_is_cut_back_at_the_obstacle():
+    # the clearance is already inside navigable_at: no erosion here, the run ends where it says
+    plane, area = _slab()
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, min_length=10.0,
+                              heading_deg=90.0, navigable_at=_navigable_by_x(
+                                  plane, lambda x: x < 600.0))
+    assert section.segments()
+    for lo, hi in _x_spans(section, plane):
+        assert lo == pytest.approx(0.0, abs=2.5)
+        assert hi == pytest.approx(600.0, abs=2.5)
+
+
+def test_a_line_entirely_in_the_maps_obstacles_is_dropped_and_an_all_blocked_band_refused():
+    plane, area = _slab()
+    with pytest.raises(ss.SectionError, match='navigable water'):
+        ss.plan_section(area, 0, 1, 100.0, heading_deg=90.0,
+                        navigable_at=lambda lat, lon: False)
+    north_blocked = (lambda lat, lon: plane.to_xy(lat, lon)[1] < 200.0)
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, heading_deg=90.0,
+                              navigable_at=north_blocked)
+    ys = [plane.to_xy(*s)[1] for s, _ in section.segments()]
+    assert ys and max(ys) < 200.0
+
+
+def test_an_obstacle_in_the_middle_keeps_the_longest_free_run_of_the_line():
+    plane, area = _slab()
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, min_length=10.0,
+                              heading_deg=90.0, navigable_at=_navigable_by_x(
+                                  plane, lambda x: not 300.0 <= x <= 400.0))
+    for lo, hi in _x_spans(section, plane):
+        assert lo == pytest.approx(400.0, abs=2.5)          # the east run (400 m)
+        assert hi == pytest.approx(800.0, abs=2.5)
+
+
+def test_the_map_clip_comes_after_the_depth_clip_and_the_nearest_corner_start_after_both():
+    plane, area = _slab()
+    shore = _depth_by_x(plane, lambda x: 10.0 if x < 700.0 else -1.0)      # depth: to 650
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, heading_deg=90.0,
+                              start=plane.to_latlon(590.0, 390.0),
+                              depth_at=shore, min_depth_m=2.0, shore_margin_m=50.0,
+                              navigable_at=_navigable_by_x(plane, lambda x: x < 600.0))
+    for lo, hi in _x_spans(section, plane):
+        assert hi == pytest.approx(600.0, abs=2.5)          # the map is the tighter of the two
+    first = _first_point(section, plane)
+    assert first[0] == pytest.approx(600.0, abs=2.5) and first[1] > 300.0
+
+
+def test_without_a_map_the_lines_are_the_plain_ones():
+    plane, area = _slab()
+    plain = ss.plan_section(area, 0, 1, 100.0, heading_deg=90.0)
+    free = ss.plan_section(area, 0, 1, 100.0, heading_deg=90.0,
+                           navigable_at=lambda lat, lon: True)
+    for (s1, e1), (s2, e2) in zip(plain.segments(), free.segments()):
+        assert length_m(plane, s1, e1) == pytest.approx(length_m(plane, s2, e2), abs=2.5)

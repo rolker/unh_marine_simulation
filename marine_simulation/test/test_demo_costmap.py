@@ -253,3 +253,149 @@ def test_the_shipped_grid_keeps_the_starting_line_and_the_channel_free(tmp_path)
     assert not at(43.071413, -70.702483)     # the channel at the harbour mouth
     assert at(43.0805, -70.700)              # Kittery Point
     assert 0.5 < occupied.mean() < 0.9       # land, shallows and the margins; not everything
+
+
+# -- reading the map back: the clearance the survey planner clips its lines to ----------------
+
+def _write_pgm_map(tmp_path, occupied, resolution=2.5, origin=(-10.0, -10.0), **fields):
+    """Write a map_server pair from a boolean array (rows north to south); return the yaml."""
+    pgm = tmp_path / 'map.pgm'
+    pgm.write_bytes(demo_costmap.pgm_bytes(occupied))
+    text = demo_costmap.map_yaml_text('map.pgm', resolution, origin, 'test')
+    for key, value in fields.items():
+        text = '\n'.join(('%s: %s' % (key, value)) if line.startswith(key + ': ') else line
+                         for line in text.splitlines()) + '\n'
+    yaml_path = tmp_path / 'map.yaml'
+    yaml_path.write_text(text)
+    return str(yaml_path)
+
+
+def _corridor(rows=40, cols=60, free_from=10, free_to=30):
+    """Occupied everywhere but a band of rows (north to south) ``free_from:free_to``."""
+    occupied = np.ones((rows, cols), dtype=bool)
+    occupied[free_from:free_to, :] = False
+    return occupied
+
+
+def test_read_map_reads_what_pgm_bytes_and_the_yaml_wrote(tmp_path):
+    occupied = _corridor()
+    yaml_path = _write_pgm_map(tmp_path, occupied, resolution=2.0, origin=(5.0, -3.0))
+    got, unknown, resolution, origin = demo_costmap.read_map(yaml_path)
+    assert np.array_equal(got, occupied) and not unknown.any()
+    assert (resolution, origin) == (2.0, (5.0, -3.0))
+
+
+def test_read_map_judges_the_image_as_nav2s_trinary_mode_does(tmp_path):
+    # grey between the thresholds is unknown; negate flips the scale
+    pixels = np.array([[0, 254, 128]], dtype=np.uint8)
+    pgm = tmp_path / 'g.pgm'
+    pgm.write_bytes(b'P5\n3 1\n255\n' + pixels.tobytes())
+    (tmp_path / 'g.yaml').write_text(
+        'image: g.pgm\nmode: trinary\nresolution: 1.0\norigin: [0.0, 0.0, 0.0]\nnegate: 0\n'
+        'occupied_thresh: 0.65\nfree_thresh: 0.25\n')
+    occupied, unknown, _, _ = demo_costmap.read_map(str(tmp_path / 'g.yaml'))
+    assert occupied.tolist() == [[True, False, False]]
+    assert unknown.tolist() == [[False, False, True]]
+    (tmp_path / 'n.yaml').write_text(
+        'image: g.pgm\nmode: trinary\nresolution: 1.0\norigin: [0.0, 0.0, 0.0]\nnegate: 1\n'
+        'occupied_thresh: 0.65\nfree_thresh: 0.25\n')
+    occupied, unknown, _, _ = demo_costmap.read_map(str(tmp_path / 'n.yaml'))
+    assert occupied.tolist() == [[False, True, False]]
+
+
+@pytest.mark.parametrize('text', ['', 'image: x.pgm\n', 'resolution: 1.0\norigin: [0, 0, 0]\n',
+                                  'image: x.pgm\nresolution: nope\norigin: [0, 0, 0]\n'])
+def test_read_map_refuses_what_is_not_a_map(tmp_path, text):
+    (tmp_path / 'x.pgm').write_bytes(b'P5\n1 1\n255\n\x00')
+    (tmp_path / 'bad.yaml').write_text(text)
+    with pytest.raises(ValueError):
+        demo_costmap.read_map(str(tmp_path / 'bad.yaml'))
+    with pytest.raises(ValueError, match='cannot read'):
+        demo_costmap.read_map(str(tmp_path / 'absent.yaml'))
+
+
+def _clearance_from_corridor(tmp_path, clearance_m):
+    # a 60 x 40 cell map at 2.5 m, origin so that the map's SW corner is (-10, -10) m from
+    # ORIGIN; free rows 10..29 (north to south) are north 15 m .. 65 m
+    occupied = _corridor()
+    yaml_path = _write_pgm_map(tmp_path, occupied)
+    return demo_costmap.MapClearance.from_yaml(yaml_path, ORIGIN[0], ORIGIN[1], clearance_m)
+
+
+def _latlon(east, north):
+    from marine_simulation import demo_cube
+    return demo_cube.local_to_lat_lon(ORIGIN[0], ORIGIN[1], east, north)[:2]
+
+
+def test_the_clearance_keeps_a_point_this_far_from_the_maps_obstacles(tmp_path):
+    clearance = _clearance_from_corridor(tmp_path, clearance_m=20.0)
+    # the corridor is free for north in [15, 65): 20 m of clearance leaves [35, 45)
+    assert clearance.navigable_at(*_latlon(50.0, 40.0))
+    assert not clearance.navigable_at(*_latlon(50.0, 20.0))      # free cell, too close
+    assert not clearance.navigable_at(*_latlon(50.0, 60.0))
+    assert not clearance.navigable_at(*_latlon(50.0, 5.0))       # occupied
+    assert not clearance.navigable_at(*_latlon(50.0, 500.0))     # off the map
+    assert not clearance.navigable_at(*_latlon(-500.0, 40.0))
+    none = _clearance_from_corridor(tmp_path, clearance_m=0.0)
+    assert none.navigable_at(*_latlon(50.0, 16.0)) and not none.navigable_at(*_latlon(50.0, 14.0))
+
+
+def test_unknown_cells_block_like_occupied_ones(tmp_path):
+    occupied = _corridor()
+    yaml_path = _write_pgm_map(tmp_path, occupied)
+    # paint the corridor's middle row grey (unknown) by hand
+    pgm = tmp_path / 'map.pgm'
+    data = bytearray(pgm.read_bytes())
+    header_end = len(data) - occupied.size
+    row = 20
+    for col in range(occupied.shape[1]):
+        data[header_end + row * occupied.shape[1] + col] = 128
+    pgm.write_bytes(bytes(data))
+    clearance = demo_costmap.MapClearance.from_yaml(yaml_path, ORIGIN[0], ORIGIN[1], 0.0)
+    # row 20 of 40 at 2.5 m from an origin of -10 m north spans 37.5 to 40 m north
+    assert not clearance.navigable_at(*_latlon(50.0, 38.5))
+    assert clearance.navigable_at(*_latlon(50.0, 26.0))
+
+
+@pytest.mark.parametrize('bad', [-1.0, float('nan'), float('inf')])
+def test_a_bad_clearance_is_refused(tmp_path, bad):
+    yaml_path = _write_pgm_map(tmp_path, _corridor())
+    with pytest.raises(ValueError, match='clearance'):
+        demo_costmap.MapClearance.from_yaml(yaml_path, ORIGIN[0], ORIGIN[1], bad)
+
+
+@pytest.mark.skipif(not os.path.isfile(os.path.expanduser(demo_costmap.DEMO_GRID)),
+                    reason='the demo truth grid is not provisioned')
+def test_every_boats_section_keeps_twenty_metres_from_the_shipped_maps_obstacles(tmp_path):
+    """The planner clips to the map nav2 plans on, so no line end can sit on an obstacle."""
+    import math
+    from marine_simulation import demo_cube
+    from marine_simulation import roster as roster_module
+    from marine_simulation import survey_area
+    from marine_simulation import survey_sections as ss
+    from mbes_sim.bathy_grid import BathyGrid
+    package = pathlib.Path(__file__).resolve().parents[1]
+    target = str(package / 'config' / 'demo_target_polygon_camp.json')
+    lat, lon = demo_cube.centre(demo_cube.target_bounds(target))
+    grid = os.path.expanduser(demo_costmap.DEMO_GRID)
+    yaml_path = demo_costmap.write_occupancy_map(grid, str(tmp_path), lat, lon)
+    clearance = demo_costmap.MapClearance.from_yaml(yaml_path, lat, lon, 20.0)
+    raw = demo_costmap.MapClearance.from_yaml(yaml_path, lat, lon, 0.0)
+    area = survey_area.load_survey_areas(target)[0][1]
+    boats = roster_module.load_roster(str(package / 'config' / 'demo_roster.yaml'))
+    depth_at = BathyGrid(grid).getDepthAtLatLon
+    plane = ss.LocalPlane(sum(p[0] for p in area) / len(area),
+                          sum(p[1] for p in area) / len(area))
+    for index, boat in enumerate(boats):
+        section = ss.plan_section(area, index, len(boats), 60.0, 40.0, 30.0, None,
+                                  (boat.lat, boat.lon), depth_at, 2.0, 50.0,
+                                  clearance.navigable_at)
+        assert section.segments(), boat.name
+        for s, e in section.segments():
+            (x0, y0), (x1, y1) = plane.to_xy(*s), plane.to_xy(*e)
+            n = max(2, int(math.hypot(x1 - x0, y1 - y0) / 2.0) + 1)
+            for k in range(n):
+                point = plane.to_latlon(x0 + (x1 - x0) * k / (n - 1), y0 + (y1 - y0) * k / (n - 1))
+                assert clearance.navigable_at(*point), (boat.name, point)
+                # and on the raw map the cell is free and every cell within 20 m is too
+                assert raw.navigable_at(*point)

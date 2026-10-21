@@ -132,6 +132,24 @@ def apply_discovery_server(spec, enabled: bool) -> None:
         group.follows = [g for g in group.follows if g != 'discovery']
 
 
+def apply_nav_map(spec, enable_nav: bool) -> None:
+    """
+    Keep the ``nav_map`` group (the costmaps' shared map server) only with ``--nav``.
+
+    The configuration lists it in every profile and makes ``boats`` require it, so with
+    nav the map is latched before the costmaps subscribe; without nav there are no
+    costmaps, so the group and the requirement go, as ``apply_discovery_server`` does.
+    """
+    if enable_nav:
+        return
+    for name, members in spec.profiles.items():
+        spec.profiles[name] = [g for g in members if g != 'nav_map']
+    spec.groups.pop('nav_map', None)
+    for group in spec.groups.values():
+        group.requires = [g for g in group.requires if g != 'nav_map']
+        group.follows = [g for g in group.follows if g != 'nav_map']
+
+
 def discovery_environment(enabled: bool, environ) -> Dict[str, str]:
     """
     Return the ROS environment of this demo's discovery: ``{}`` for plain peer-to-peer.
@@ -355,6 +373,7 @@ def main(argv: List[str] = None) -> int:
             print('configuration error:\n%s' % error, file=sys.stderr)
             return 2
         apply_discovery_server(spec, args.discovery_server)
+        apply_nav_map(spec, args.nav)
         try:
             extra = boats_launch_arguments(spec, args.launch_args)
         except ValueError as error:

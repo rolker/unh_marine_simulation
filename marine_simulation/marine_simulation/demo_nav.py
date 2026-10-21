@@ -82,30 +82,33 @@ LIFECYCLE_MANAGER_NAME = 'lifecycle_manager_navigation'
 LIFECYCLE_MANAGER_PLUGIN = 'nav2_lifecycle_manager::LifecycleManager'
 
 # Lifecycle nodes the demo launch manager owns per boat when navigation is on, on top of the
-# nine of a boat without it: ``mission_manager`` and the ``map_server`` of the static costmap
-# layer (``STATIC_MAP``; nav2's own lifecycle manager does not list it, so the demo manager
-# converges it like any other boat node; the static layer's subscription is transient-local,
-# so a map that arrives after the costmaps are active is folded in all the same).
-NAV_MANAGED_NODES_PER_BOAT = 2
+# eight of a boat without it: ``mission_manager``. (The static costmap layer's map server is
+# ONE node for every boat, the manager's ``nav_map`` group, not a boat node: four map servers
+# loading the same 4.5 MB image at once through ImageMagick inside the nav2 containers took
+# one container down with a segfault on 2026-10-21, run 5, and the boat with it.)
+NAV_MANAGED_NODES_PER_BOAT = 1
 
 # The static costmap layer that tells both costmaps where the land is (demo_costmap builds
 # the map from the truth grid; without it both costmaps were empty and nav2 planned every
-# transit straight through the beach, seen live 2026-10-21). ``STATIC_MAP_TOPIC`` is
-# relative for the map server, which runs in ``/<boat>`` and so publishes
-# ``/<boat>/nav/static_map``. The static layer lives in the costmap NODE's namespace
-# (``/<boat>/global_costmap``), where the same relative name would resolve to
+# transit straight through the beach, seen live 2026-10-21). ONE map server serves every
+# boat (``demo_nav_map_launch.py``, the manager's ``nav_map`` group): node
+# ``STATIC_MAP_NODE`` in ``STATIC_MAP_NAMESPACE`` publishing ``STATIC_MAP_TOPIC`` (absolute),
+# the map in ``STATIC_MAP_FRAME``, the static ``demo_survey`` frame the fused CUBE uses;
+# every boat's ``<boat>/map`` is anchored at that same point and the static layer transforms
+# from the map's frame into its costmap's frame through TF, which connects via ``earth``.
+# The layer's ``map_topic`` is absolute because the layer lives in the costmap NODE's
+# namespace (``/<boat>/global_costmap``), where a relative name resolved to
 # ``/<boat>/global_costmap/nav/static_map``: nothing published there, the layer never
-# became current, and every plan failed with 'Costmap timed out waiting for update'
-# (seen live 2026-10-21, run 4). So the layer's ``map_topic`` is the absolute
-# ``<robot_namespace>/nav/static_map``, with the placeholder the bring-up replaces by
-# ``/<boat>`` (``STATIC_LAYER_MAP_TOPIC``). Not ``map``: that
-# word is the boat's map FRAME (``<boat>/map``), and a topic of the same name would read as
-# the frame in every log line. The map's ``frame_id`` carries the ``<tf_prefix>`` placeholder
-# the bring-up replaces, like the rest of the file.
+# became current, every plan failed with 'Costmap timed out waiting for update' (run 4,
+# 2026-10-21). Not ``map``: that word is the boat's map FRAME (``<boat>/map``), and a topic
+# of the same name would read as the frame in every log line.
 STATIC_LAYER = 'static_layer'
-STATIC_MAP_TOPIC = 'nav/static_map'
-STATIC_MAP_FRAME = '<tf_prefix>/map'
-STATIC_LAYER_MAP_TOPIC = '<robot_namespace>/' + STATIC_MAP_TOPIC
+STATIC_MAP_NAMESPACE = '/demo/nav'
+STATIC_MAP_NODE = 'map_server'
+STATIC_MAP_NODE_NAME = STATIC_MAP_NAMESPACE + '/' + STATIC_MAP_NODE
+STATIC_MAP_TOPIC = STATIC_MAP_NAMESPACE + '/static_map'
+STATIC_MAP_FRAME = 'demo_survey'
+STATIC_LAYER_MAP_TOPIC = STATIC_MAP_TOPIC
 # Ben's inflation radius is 150 m, sized for charted shoals around a 2.75 m/s boat on an
 # otherwise empty costmap. The demo's map is three quarters occupied (land, shallows and
 # a 30 m hull margin already dilated into it), so a 150 m inflation of that at 1 Hz over
@@ -113,7 +116,8 @@ STATIC_LAYER_MAP_TOPIC = '<robot_namespace>/' + STATIC_MAP_TOPIC
 # a gradient off the margin without closing the river.
 INFLATION_LAYER = 'inflation_layer'
 INFLATION_RADIUS_M = 40.0
-MAP_SERVER_NODE = ('nav2_map_server', 'nav2_map_server::MapServer', 'map_server')
+MAP_SERVER_PACKAGE = 'nav2_map_server'
+MAP_SERVER_EXECUTABLE = 'map_server'
 STATIC_LAYER_PARAMETERS = {
     'plugin': 'nav2_costmap_2d::StaticLayer',
     'enabled': True,
@@ -234,9 +238,10 @@ def nav2_params(source: dict, map_yaml: str = '') -> dict:
     Return Ben's nav2 parameters with the demo's delta applied (``source`` is not changed).
 
     The delta: the chart layer is removed from both costmaps (no ENC tree, no ``s57_grids``)
-    and, with ``map_yaml``, replaced in both by ``STATIC_LAYER`` in its place, fed by one
-    ``map_server`` per boat (``map_server.ros__parameters``: the file, ``STATIC_MAP_TOPIC``,
-    ``STATIC_MAP_FRAME``; ``demo_costmap`` writes the file); the global costmap is
+    and, with ``map_yaml``, replaced in both by ``STATIC_LAYER`` in its place, reading the
+    one shared map server's ``STATIC_MAP_TOPIC`` (``demo_nav_map_launch.py`` starts it from
+    the same file ``demo_costmap`` writes; ``map_yaml`` only decides whether the layer is
+    there); the global costmap is
     ``GLOBAL_COSTMAP_SIZE_M`` square at ``GLOBAL_COSTMAP_RESOLUTION_M`` instead of 5000 m at
     1 m, the ``GridBased`` planner is ``PLANNER_PLUGIN``, and the speed chain is the demo's
     (``FOLLOW_PATH_DELTA``, ``FOLLOW_PATH_PID_DELTA``, ``XY_GOAL_TOLERANCE_M``,
@@ -271,15 +276,9 @@ def nav2_params(source: dict, map_yaml: str = '') -> dict:
         else:
             node['plugins'] = [p for p in plugins if p != CHART_LAYER]
         del node[CHART_LAYER]
-    if map_yaml:
-        if 'map_server' in params:
-            raise ValueError('the nav2 parameters already have a map_server block; the demo '
-                             'writes its own')
-        params['map_server'] = {'ros__parameters': {
-            'yaml_filename': map_yaml,
-            'topic_name': STATIC_MAP_TOPIC,
-            'frame_id': STATIC_MAP_FRAME,
-        }}
+    if 'map_server' in params:
+        raise ValueError('the nav2 parameters have a map_server block; the demo runs one '
+                         'shared map server outside the stack (demo_nav_map_launch.py)')
     try:
         node = params['global_costmap']['global_costmap']['ros__parameters']
         for key in ('width', 'height'):
@@ -386,17 +385,17 @@ def nav_node_names(boat: str) -> Dict[str, str]:
     return {n: '/%s/%s' % (boat, n) for n in NAV2_SERVERS + NAV2_COSTMAPS}
 
 
-def static_map_parameters(boat: str, map_yaml: str) -> dict:
+def static_map_parameters(map_yaml: str) -> dict:
     """
-    Return the ``map_server`` parameters of one boat, placeholders resolved.
+    Return the parameters of the one shared map server (``demo_nav_map_launch.py``).
 
-    What ``nav2_params`` writes into the file for the composed bring-up (which resolves
-    ``<tf_prefix>`` itself), for a map server started outside it.
+    ``topic_name`` is relative to the node's namespace ``STATIC_MAP_NAMESPACE`` and so
+    resolves to ``STATIC_MAP_TOPIC``, the name every boat's static layer subscribes.
     """
     return {
         'yaml_filename': map_yaml,
-        'topic_name': STATIC_MAP_TOPIC,
-        'frame_id': STATIC_MAP_FRAME.replace('<tf_prefix>', boat),
+        'topic_name': STATIC_MAP_TOPIC[len(STATIC_MAP_NAMESPACE) + 1:],
+        'frame_id': STATIC_MAP_FRAME,
     }
 
 

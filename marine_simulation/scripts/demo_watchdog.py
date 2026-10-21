@@ -61,7 +61,9 @@ Parameters: ``boat`` (the name used in task labels), ``section_index`` and ``sec
 ``survey_speed_knots``, ``line_heading_deg`` (NaN: the long side of the area), and
 ``grid_file`` (a bathymetry GeoTIFF, the one the sonars sample: the lines are clipped to water
 at least ``min_depth_m`` deep with ``shore_margin_m`` of it to spare; empty: the polygon is
-trusted).
+trusted), and ``costmap_yaml`` (the nav2 map_server map both costmaps read, built at
+``costmap_origin_latitude``/``longitude``: the lines are clipped again to its free cells with
+``map_clearance_m`` to spare, so they end where the planner can reach; empty: no map clip).
 """
 
 import dataclasses
@@ -96,6 +98,10 @@ SECTION_DEFAULTS = {
     # line at both ends (half the 35 m hull plus turn room); needs grid_file
     'min_depth_m': 2.0,
     'shore_margin_m': 50.0,
+    # and, with costmap_yaml, to the free cells of the costmap map at least this far from
+    # an obstacle (2-D, the same map nav2 plans on; the grid clip above is 1-D along the
+    # line and let a line end sit on an occupied cell, run 5 of 2026-10-21)
+    'map_clearance_m': 20.0,
 }
 
 
@@ -120,6 +126,9 @@ class DemoWatchdog(Node):
         for name, value in SECTION_DEFAULTS.items():
             self.declare_parameter(name, value)
         self.declare_parameter('grid_file', '')
+        self.declare_parameter('costmap_yaml', '')
+        self.declare_parameter('costmap_origin_latitude', float('nan'))
+        self.declare_parameter('costmap_origin_longitude', float('nan'))
 
         self.boat = self.get_parameter('boat').value
         self.map_frame = self.get_parameter('map_frame').value
@@ -134,6 +143,13 @@ class DemoWatchdog(Node):
                                  for name in SECTION_DEFAULTS}
         self.grid_file = str(self.get_parameter('grid_file').value)
         self.depth_at = None            # loaded at the first plan (GDAL, a few seconds)
+        self.costmap_yaml = str(self.get_parameter('costmap_yaml').value)
+        self.costmap_origin = (float(self.get_parameter('costmap_origin_latitude').value),
+                               float(self.get_parameter('costmap_origin_longitude').value))
+        if self.costmap_yaml and not all(math.isfinite(v) for v in self.costmap_origin):
+            raise ValueError('costmap_yaml needs costmap_origin_latitude and '
+                             'costmap_origin_longitude (the origin the map was built at)')
+        self.navigable_at = None        # loaded at the first plan (the map's dilation)
         self.areas = survey_sections.AreaBook()
         self._area_type = SurveyArea
         self._area_asked = time.monotonic()
@@ -184,6 +200,10 @@ class DemoWatchdog(Node):
                'clipped to %g m of water by %s' % (self.section_settings['min_depth_m'],
                                                    self.grid_file)
                if self.grid_file else 'not clipped to water (no grid_file)'))
+        if self.costmap_yaml:
+            self.get_logger().info(
+                'lines clipped to the free cells of %s with %g m to spare'
+                % (self.costmap_yaml, self.section_settings['map_clearance_m']))
 
     # -- the mission ---------------------------------------------------------------------------
 
@@ -222,6 +242,27 @@ class DemoWatchdog(Node):
             self.depth_at = grid.getDepthAtLatLon
         return self.depth_at
 
+    def load_map(self):
+        """
+        Return ``navigable_at`` of ``costmap_yaml`` (``None`` with no file), loading it once.
+
+        A map that cannot be read is a ``ValueError`` (no section), like an unreadable grid:
+        a section planned without the map it was told to respect ends on the obstacles.
+        """
+        if not self.costmap_yaml:
+            return None
+        if self.navigable_at is None:
+            try:
+                from marine_simulation import demo_costmap
+                clearance = demo_costmap.MapClearance.from_yaml(
+                    self.costmap_yaml, self.costmap_origin[0], self.costmap_origin[1],
+                    self.section_settings['map_clearance_m'])
+            except Exception as error:
+                raise ValueError('cannot read costmap_yaml %s: %s: %s'
+                                 % (self.costmap_yaml, type(error).__name__, error)) from None
+            self.navigable_at = clearance.navigable_at
+        return self.navigable_at
+
     def _make_mission(self, generation, nonce):
         first = self.areas.first()
         if first is None:
@@ -229,11 +270,12 @@ class DemoWatchdog(Node):
         s = self.section_settings
         heading = None if math.isnan(s['line_heading_deg']) else s['line_heading_deg']
         depth_at = self.load_depth()
+        navigable_at = self.load_map()
         try:
             section = survey_sections.plan_section(
                 first[1], self.section_index, self.section_count, s['line_spacing'],
                 s['edge_margin'], s['min_line_length'], heading, self.position,
-                depth_at, s['min_depth_m'], s['shore_margin_m'])
+                depth_at, s['min_depth_m'], s['shore_margin_m'], navigable_at)
         except survey_sections.SectionError as error:
             raise ValueError(str(error)) from None
         prefix = '%s_%s_s%d' % (self.boat, nonce, generation) if nonce \

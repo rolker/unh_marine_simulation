@@ -115,10 +115,9 @@ GUARD_QUIET_SECONDS = 15.0
 GUARD_TIMEOUT_SECONDS = 240.0
 # The demo truth grid built by `ros2 run mbes_sim build_demo_bathy` (see the README). The
 # launch uses it when it exists and otherwise falls back to the packaged chart grid.
-DEMO_GRID = '~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif'
-DEMO_GRID_ENV = 'MBES_DEMO_GRID'
-BUILD_COMMAND = ('ros2 run mbes_sim build_demo_bathy --bbox -70.7405 43.0537 -70.6695 43.0937 '
-                 '--out ' + DEMO_GRID)
+DEMO_GRID = demo_costmap.DEMO_GRID
+DEMO_GRID_ENV = demo_costmap.DEMO_GRID_ENV
+BUILD_COMMAND = demo_costmap.BUILD_COMMAND
 
 # asv_sim zeroes throttle and rudder after 0.5 s without a command, so a held
 # stick needs the joystick driver to repeat faster than that (2 Hz) with margin.
@@ -449,7 +448,8 @@ def _frame_parameters(boat: Boat, **names: str) -> List[ScopedSetParameter]:
 
 
 def watchdog_parameters(boat: Boat, section_index: int, section_count: int,
-                        overrides: dict, grid_file: str = '') -> dict:
+                        overrides: dict, grid_file: str = '', costmap_yaml: str = '',
+                        map_origin: Tuple[float, float] = None) -> dict:
     """
     Return the parameters of one boat's watchdog that the launch decides.
 
@@ -459,12 +459,23 @@ def watchdog_parameters(boat: Boat, section_index: int, section_count: int,
     the demo values live. ``grid_file`` is the bathymetry the sonars sample: the watchdog clips
     its survey lines to the water in it (the polygon's edges lie on the shore, and on
     2026-10-21 every boat drove its line ends onto the beach); empty, the polygon is trusted.
+    ``costmap_yaml`` is the nav2 map both costmaps plan on (``demo_costmap``, built at
+    ``map_origin``): the watchdog clips its lines to that map's free cells too, since the
+    depth clip is one-dimensional and a line end can pass it yet sit on an obstacle the
+    planner refuses (run 5, 2026-10-21); empty, no map clip.
     """
     params = {'boat': boat.name, 'map_frame': boat.frame('map'),
               'section_index': section_index, 'section_count': section_count}
     params.update({k: v for k, v in overrides.items() if v is not None})
     if grid_file:
         params['grid_file'] = grid_file
+    if costmap_yaml:
+        if map_origin is None:
+            raise ValueError('a costmap_yaml for the watchdog needs the map origin it was '
+                             'built at')
+        params['costmap_yaml'] = costmap_yaml
+        params['costmap_origin_latitude'] = float(map_origin[0])
+        params['costmap_origin_longitude'] = float(map_origin[1])
     return params
 
 
@@ -610,7 +621,9 @@ def boat_actions(
             emulate_tty=True, respawn=True, respawn_delay=2.0,
             parameters=[watchdog_parameters(boat, section[0], section[1],
                                             settings['watchdog_overrides'],
-                                            settings['mbes_grid_file'])]))
+                                            settings['mbes_grid_file'],
+                                            settings.get('costmap_yaml', ''),
+                                            settings.get('map_origin'))]))
 
     if joystick is not None:
         actions.append(Node(
@@ -654,10 +667,9 @@ def nav_actions(boat: Boat, params_file: str, index: int = 0, shim: str = '',
     with the group.
 
     ``map_yaml`` is the static costmap map (``demo_costmap``) both costmaps read through
-    their static layer. The composed stack holds the boat's ``map_server`` as one more
-    component, with its parameters from the file; the real bring-up knows no map server, so
-    without composition one is started here, in the boat's namespace, as a plain node (it
-    is a lifecycle node the demo launch manager converges, like ``mission_manager``).
+    their static layer; the one map server that publishes it is the launch manager's
+    ``nav_map`` group (``demo_nav_map_launch.py``), shared by every boat, so neither
+    bring-up starts one.
     """
     environment = []
     if shim:
@@ -666,7 +678,6 @@ def nav_actions(boat: Boat, params_file: str, index: int = 0, shim: str = '',
                 shim, os.environ.get('LD_PRELOAD', ''))),
             SetEnvironmentVariable('DEMO_ZMQ_PORT_OFFSET', str(demo_nav.zmq_port_offset(index))),
         ]
-    extra = []
     if composition:
         stack = _include('marine_simulation', 'launch', 'demo_nav2_composed_launch.py',
                          launch_arguments={'namespace': boat.name, 'params_file': params_file})
@@ -678,42 +689,22 @@ def nav_actions(boat: Boat, params_file: str, index: int = 0, shim: str = '',
             'use_respawn': 'False',
             'params_file': params_file,
         })
-        if map_yaml:
-            package, _plugin, name = demo_nav.MAP_SERVER_NODE
-            extra = [Node(package=package, executable=name, name=name, namespace=boat.name,
-                          emulate_tty=True,
-                          parameters=[demo_nav.static_map_parameters(boat.name, map_yaml)])]
     return GroupAction(environment + [
         ScopedSetParameter(name='bond_timeout', value=demo_nav.BOND_TIMEOUT_S),
         stack,
-    ] + extra)
+    ])
 
 
 def resolve_mbes_grid(requested: str, env, demo_grid: str, chart_grid: str) -> Tuple[str, str]:
     """
-    Choose the ground-truth grid and say why.
+    Choose the ground-truth grid and say why (``demo_costmap.resolve_grid``).
 
     An explicit argument wins and must be a file. Otherwise ``$MBES_DEMO_GRID``, then the
     demo grid when it exists, then the packaged chart grid. Returns ``(path, message)``.
+    The rule lives in ``demo_costmap`` because the map server launch must choose the same
+    file.
     """
-    if requested:
-        path = os.path.expanduser(requested)
-        if not os.path.isfile(path):
-            raise ValueError('mbes_grid_file %r is not a file' % requested)
-        return path, 'mbes_grid_file: %s (argument)' % path
-    from_env = env.get(DEMO_GRID_ENV, '')
-    if from_env:
-        path = os.path.expanduser(from_env)
-        if not os.path.isfile(path):
-            raise ValueError('$%s=%r is not a file' % (DEMO_GRID_ENV, from_env))
-        return path, 'mbes_grid_file: %s (from $%s)' % (path, DEMO_GRID_ENV)
-    demo = os.path.expanduser(demo_grid)
-    if os.path.isfile(demo):
-        return demo, 'mbes_grid_file: %s (demo truth grid)' % demo
-    return chart_grid, (
-        'WARNING: mbes_grid_file: demo truth grid not found at %s; falling back to the 5 m '
-        'chart grid '
-        '%s. Build the demo grid with: %s' % (demo, chart_grid, BUILD_COMMAND))
+    return demo_costmap.resolve_grid(requested, env, demo_grid, chart_grid)
 
 
 def check_mbes_grid(path: str, boats: Sequence[Boat]) -> List[str]:
@@ -820,7 +811,7 @@ def launch_setup(context, *args, **kwargs):
     map_yaml = ''
     if enable_nav:
         for package in ('mission_manager', 'ben_project11', 'nav2_bringup', 'manda_coverage',
-                        'rclcpp_components', 'nav2_map_server'):
+                        'rclcpp_components'):
             require_package(package, 'it is part of the navigation stack; launch with '
                                      'enable_nav:=false to run the boats without it')
 
@@ -851,6 +842,7 @@ def launch_setup(context, *args, **kwargs):
             min_depth_m=costmap_min_depth, margin_m=costmap_margin,
             resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M)
         nav_params = demo_nav.write_params(nav_dir, map_yaml=map_yaml)
+        settings['costmap_yaml'] = map_yaml      # the watchdogs clip their lines to it
 
     actions = [
         SetParametersFromFile(PathJoinSubstitution([

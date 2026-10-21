@@ -979,8 +979,8 @@ def test_bad_costmap_arguments_are_refused(tmp_path, no_host_checks, overrides):
         demo.launch_setup(_setup_context(tmp_path, **overrides))
 
 
-def test_the_real_bringup_gets_a_map_server_of_its_own_and_the_composed_one_does_not(
-        included, monkeypatch):
+def test_neither_bringup_starts_a_map_server_of_its_own(included, monkeypatch):
+    # one shared map server serves every boat (the manager's nav_map group, run 5)
     started = []
     real_node = demo.Node
 
@@ -991,11 +991,6 @@ def test_the_real_bringup_gets_a_map_server_of_its_own_and_the_composed_one_does
     monkeypatch.setattr(demo, 'Node', recording_node)
     boat = demo.Boat('a', '', (0, 0, 0), 43.0, -70.0, 0.0, 0)
     demo.nav_actions(boat, '/p.yaml', map_yaml='/m.yaml')
-    (server,) = started
-    assert (server['package'], server['executable'], server['name'], server['namespace']) == \
-        ('nav2_map_server', 'map_server', 'map_server', 'a')
-    assert server['parameters'] == [demo.demo_nav.static_map_parameters('a', '/m.yaml')]
-    started.clear()
     demo.nav_actions(boat, '/p.yaml', composition=True, map_yaml='/m.yaml')
     demo.nav_actions(boat, '/p.yaml')
     assert started == []          # the composed stack carries its own; no map, no server
@@ -1079,15 +1074,21 @@ def test_the_guard_with_nav_expects_mission_manager_and_leaves_nav2_to_nav2(rost
 
 # -- the joystick watchdog --------------------------------------------------------------------
 
+watchdog_maps = []
+
+
 @pytest.fixture
 def watchdogs(monkeypatch):
+    watchdog_maps.clear()
     """Record the watchdog parameters the launch asks for: (boat, index, count, overrides)."""
     calls = []
+    calls_maps = watchdog_maps
     real = demo.watchdog_parameters
 
-    def record(boat, index, count, overrides, grid_file=''):
+    def record(boat, index, count, overrides, grid_file='', costmap_yaml='', map_origin=None):
         calls.append((boat.name, index, count, dict(overrides), grid_file))
-        return real(boat, index, count, overrides, grid_file)
+        calls_maps.append((boat.name, costmap_yaml, map_origin))
+        return real(boat, index, count, overrides, grid_file, costmap_yaml, map_origin)
 
     monkeypatch.setattr(demo, 'watchdog_parameters', record)
     return calls
@@ -1140,6 +1141,13 @@ def test_the_watchdog_parameters_name_the_boat_its_frame_and_its_place(roster):
                       'section_count': 3, 'idle_timeout': 5.0}
     with_grid = demo.watchdog_parameters(boat, 1, 3, {}, '/data/truth.tif')
     assert with_grid['grid_file'] == '/data/truth.tif'
+    with_map = demo.watchdog_parameters(boat, 1, 3, {}, '', '/s/nav/costmap-a.yaml',
+                                        (43.07, -70.7))
+    assert (with_map['costmap_yaml'], with_map['costmap_origin_latitude'],
+            with_map['costmap_origin_longitude']) == ('/s/nav/costmap-a.yaml', 43.07, -70.7)
+    assert 'grid_file' not in with_map
+    with pytest.raises(ValueError, match='origin'):
+        demo.watchdog_parameters(boat, 1, 3, {}, '', '/s/nav/costmap-a.yaml')
 
 
 def test_the_watchdog_clips_its_lines_to_the_sonars_grid(
@@ -1147,6 +1155,18 @@ def test_the_watchdog_clips_its_lines_to_the_sonars_grid(
     # the polygon's edges lie on the shore: the watchdog gets the resolved mbes_grid_file
     demo.launch_setup(_setup_context(tmp_path, enable_nav='true'))
     assert {g for _, _, _, _, g in watchdogs} == {str(tmp_path / 'grid.tiff')}
+
+
+def test_the_watchdog_clips_its_lines_to_the_costmap_map_too(
+        tmp_path, no_host_checks, nav_state, included, watchdogs):
+    # ... and to the map nav2 plans on, built at the shared origin (run 5: the 1-D depth
+    # clip let a line end sit on an occupied cell)
+    demo.launch_setup(_setup_context(tmp_path, enable_nav='true'))
+    assert {(y, o) for _, y, o in watchdog_maps} == {
+        (os.path.join(str(nav_state), 'costmap-stub.yaml'), TARGET_ORIGIN)}
+    watchdog_maps.clear()
+    demo.launch_setup(_setup_context(tmp_path, enable_nav='true', enable_watchdog='false'))
+    assert watchdog_maps == []
 
 
 def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
@@ -1158,9 +1178,11 @@ def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
     assert watchdog_core.Params().idle_timeout == 30.0
     known = set(watchdog_core.Params.__dataclass_fields__) | {
         'line_spacing', 'edge_margin', 'min_line_length', 'survey_speed_knots',
-        'line_heading_deg', 'min_depth_m', 'shore_margin_m'}
+        'line_heading_deg', 'min_depth_m', 'shore_margin_m', 'map_clearance_m'}
     assert params['min_depth_m'] == 2.0 and params['shore_margin_m'] == 50.0
-    assert params['recover_reverse_s'] == 4.0 and params['recover_max'] == 3
+    assert params['map_clearance_m'] == 20.0
+    # six tries of six seconds: a 35 m hull at ~2.7 m/s2 astern backs off some 50 m each
+    assert params['recover_reverse_s'] == 6.0 and params['recover_max'] == 6
     assert set(params) <= known, set(params) - known
     watchdog_core.Params(**{k: v for k, v in params.items()
                             if k in watchdog_core.Params.__dataclass_fields__}).validate()

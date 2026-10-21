@@ -770,8 +770,8 @@ per-boat topics).
 real boats run, from the real launch files:
 
 - `mission_manager` (`mission_manager_launch.py`, `map_frame` = the boat's own `<boat>/map`),
-  one more lifecycle node the manager and the guard own, and the static costmap layer's
-  `map_server` (below), another (eleven per boat), inside the boat's namespace;
+  one more lifecycle node the manager and the guard own (nine per boat), inside the boat's
+  namespace;
 - the boat's nav2 stack, in the boat's namespace and without respawn: by default composed into
   one container per boat (`nav_composition:=true`, see
   [Discovery server and nav2 composition](#discovery-server-and-nav2-composition-issue-116)),
@@ -797,14 +797,23 @@ real boats run, from the real launch files:
   conservative by up to 3 m at high; the hull grounds at 0.4 m) is occupied, grown by
   `costmap_margin` (30 m, half the hull plus turn room), the rest free; a
   `nav2_costmap_2d::StaticLayer` in the chart layer's slot of both costmaps (`demo_nav`) folds
-  it in, Ben's inflation layer inflates it as it did the chart. One `map_server` per boat
-  publishes `<boat>/nav/static_map` (not `map`: that is the frame's name) in the boat's
-  `<boat>/map` frame, as one more component of the composed stack (a plain node beside the
-  real bring-up), converged by the launch manager like `mission_manager` (eleven lifecycle
-  nodes per boat with nav). One file serves all four boats because their map frames
-  coincide: every boat's `mru_transform` anchors `<boat>/map` at the same point, the target
-  area's bounding box centre (`target_file`, the same point the fused CUBE's `demo_survey`
-  frame uses), instead of the boat's first fix. The map is the grid resampled (minimum
+  it in, Ben's inflation layer inflates it at 40 m instead of Ben's 150 (the map's obstacles
+  already carry the hull margin; 150 m of inflation over a map that is three quarters
+  occupied drowned the channel). ONE `map_server` serves every boat: the launch manager's
+  `nav_map` group (`demo_nav_map_launch.py`, only with `--nav`; `/demo/nav/map_server`,
+  converged by the manager, started before the boats so the transient-local map is latched
+  when the costmaps subscribe) publishes `/demo/nav/static_map` (an absolute name, not
+  `map`, which is the frame's name; a relative name resolved under the costmap NODE's
+  namespace and no layer ever became current, run 4) in the static `demo_survey` frame the
+  fused CUBE uses, and the static layer transforms it into each boat's costmap frame through
+  TF. It was one map server per boat composed into each nav2 container until run 5
+  (2026-10-21): four of them loading the same 4.5 MB image at once through ImageMagick
+  segfaulted one container and took that boat's navigation down with it. One file serves
+  all four boats because their map frames coincide: every boat's `mru_transform` anchors
+  `<boat>/map` at the same point, the target area's bounding box centre (`target_file`, the
+  same point the fused CUBE's `demo_survey` frame uses), instead of the boat's first fix.
+  The map server launch builds (or reuses) the map with the same inputs the boats launch
+  uses, so it is the same cached file. The map is the grid resampled (minimum
   depth per cell) onto an east/north metre grid centred there (transverse Mercator, `k = 1`,
   which is `mru_transform`'s tangent plane to well under a metre over the target), at the
   global costmap's 2.5 m; the files are `costmap-<hash>.{pgm,yaml}` under the demo's
@@ -918,7 +927,14 @@ of the sonars' bathymetry grid (`grid_file`, the resolved `mbes_grid_file`): eac
 its longest run of water at least `min_depth_m` deep (2 m) with `shore_margin_m` (50 m) of such
 water to spare along the line at both ends, sampled every 2 m, because the polygon's edges lie
 on the shore and on 2026-10-21 all four boats drove their line ends onto the beach at 13 to
-22 m/s and stuck there; without a grid the polygon is trusted. The lines are run alternating
+22 m/s and stuck there; without a grid the polygon is trusted. With nav the lines are clipped
+once more, to the costmap map nav2 plans on (`costmap_yaml`, the file the boats launch built,
+with `costmap_origin_latitude`/`longitude`): every 2 m sample must lie in a free cell at
+least `map_clearance_m` (20 m, a disc) from any occupied or unknown cell, the longest such run
+of each line kept (`demo_costmap.MapClearance`). The depth clip is one-dimensional along the
+line while the map's obstacles are grown in two dimensions, so on run 5 a line end 27 m from
+the nearest shallow cell passed the depth clip and sat on an occupied cell, where NavFn
+refused every plan and the boat ran the line into the obstacle regardless. The lines are run alternating
 direction, from the end of the band nearer the boat and beginning at the line end nearer the boat (the
 watchdog reads the boat's nav fix; a fixed first corner put two boats' first goal 1.65 km away
 on 2026-10-21, outside nav2's planning window), and
@@ -972,10 +988,11 @@ What the watchdog does about the things that go wrong:
 - A boat that runs aground while surveying is backed off: on a terrain or charted-object
   contact of this boat on `/asv_sim/collisions`, or a line the navigator records failed, the
   watchdog puts the helm in `standby` (neither the pad nor nav2 drives), clears the mission,
-  gives `asv_helm` half reverse on `marine/control/helm` for `recover_reverse_s` (4 s, a
-  message every tick since the simulator forgets a helm after 0.5 s), then announces
-  `autonomous` and sends the section again from the corner nearest the boat. At most
-  `recover_max` (3) recoveries per hand-over (`recoveries` in the state); after that the boat is
+  gives `asv_helm` half reverse on `marine/control/helm` for `recover_reverse_s` (6 s: a 35 m
+  hull at about 2.7 m/s² astern backs off some 50 m; a message every tick since the simulator
+  forgets a helm after 0.5 s), then announces `autonomous` and sends the section again from
+  the corner nearest the boat. At most `recover_max` (6) recoveries per hand-over
+  (`recoveries` in the state); after that the boat is
   left to the navigator's own failure handling above. The boat keeper, which resets a boat
   400 m outside the area, is the backstop.
 

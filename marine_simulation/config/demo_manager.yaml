@@ -36,6 +36,24 @@ groups:
     # the running demo, which has to be started again.
     restart: never
 
+  nav_map:
+    description: the one map server of the nav2 costmaps' static layer (only with --nav)
+    # Land and the shallows of the truth grid, served to every boat's costmaps from one
+    # process outside the nav2 containers (four in-container map servers loading the same
+    # image segfaulted one container, 2026-10-21). Present in every profile; demo_manager.py
+    # takes it out again (and out of the requires of boats) without --nav. It requires the
+    # cube group for the static demo_survey frame the map is published in, and the boats
+    # require it, so the transient-local map is latched before any costmap subscribes.
+    launch: {package: marine_simulation, file: demo_nav_map_launch.py}
+    arguments:
+      target_file: {type: string, default: '${target_file}'}
+    requires: [cube]
+    follows: [camp]
+    lifecycle:
+      nodes: [/demo/nav/map_server]
+      target: active
+    restart: on-failure
+
   boats:
     description: the boats and their sonars (demo_boats_launch.py); the CUBE is the cube group
     launch: {package: marine_simulation, file: demo_boats_launch.py}
@@ -51,7 +69,7 @@ groups:
       target_file: {type: string, default: '${target_file}'}
       # The manager is the one convergence loop; the launch's own guard stays off.
       lifecycle_guard: {type: bool, default: false}
-    requires: [discovery]
+    requires: [discovery, nav_map]
     follows: [camp]
     lifecycle:
       match: '^/(${boats_regex})/'
@@ -171,8 +189,8 @@ groups:
 
 profiles:
   # everything the event needs
-  demo: [discovery, boats, cube, camp, scorer, target_area, keeper, layout, rqt]
+  demo: [discovery, cube, nav_map, boats, camp, scorer, target_area, keeper, layout, rqt]
   # the boats and the scorer without a display (live checks, a head-less laptop)
-  headless: [discovery, boats, cube, scorer, target_area, keeper]
+  headless: [discovery, cube, nav_map, boats, scorer, target_area, keeper]
   # only the boats and their grid (what demo_boats_selftest.py drives)
-  boats: [discovery, boats, cube]
+  boats: [discovery, cube, nav_map, boats]

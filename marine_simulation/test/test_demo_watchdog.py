@@ -266,3 +266,70 @@ def test_a_helm_action_is_published_to_the_helm_topic(node):
     assert node.helm_pub.topic_name.endswith('/marine/control/helm')
     node.perform([('helm', '-0.5 0.0')])                         # no exception: published
     assert node.helm_pub.get_subscription_count() == 0
+
+
+# -- the lines are clipped to the costmap map nav2 plans on (costmap_yaml) ----------------------
+
+def test_without_a_costmap_yaml_the_planner_gets_no_map(node, monkeypatch):
+    assert node.costmap_yaml == '' and node.load_map() is None
+    seen = {}
+    real = node.module.survey_sections.plan_section
+
+    def spy(*args, **kwargs):
+        seen['navigable_at'] = args[11] if len(args) > 11 else kwargs.get('navigable_at')
+        return real(*args, **kwargs)
+    monkeypatch.setattr(node.module.survey_sections, 'plan_section', spy)
+    node.on_area(area('a', BIGGER, 1))
+    node.make_mission(1)
+    assert seen['navigable_at'] is None
+
+
+def test_an_unreadable_costmap_yaml_means_no_section_not_a_crash(node):
+    node.costmap_yaml = '/nonexistent/costmap.yaml'
+    node.costmap_origin = (43.07, -70.7)
+    node.on_area(area('a', BIGGER, 1))
+    with pytest.raises(ValueError, match='costmap_yaml'):
+        node.make_mission(1)
+    assert node.navigable_at is None
+
+
+def test_a_costmap_yaml_without_its_origin_is_refused_at_start(monkeypatch):
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(1 + os.getpid() % 100))
+    monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
+    spec = importlib.util.spec_from_file_location('demo_watchdog_origin', SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    rclpy.init(args=['--ros-args', '-p', 'boat:=testboat', '-p', 'map_frame:=testboat/map',
+                     '-p', 'costmap_yaml:=/some/map.yaml'])
+    try:
+        with pytest.raises(ValueError, match='costmap_origin'):
+            module.DemoWatchdog()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_the_costmap_map_clips_the_lines_through_the_planner(node, monkeypatch, tmp_path):
+    import numpy as np
+    from marine_simulation import demo_costmap
+    # a map with nothing free: the section has no line, by the map rather than the polygon
+    occupied = np.ones((20, 20), dtype=bool)
+    (tmp_path / 'm.pgm').write_bytes(demo_costmap.pgm_bytes(occupied))
+    (tmp_path / 'm.yaml').write_text(
+        demo_costmap.map_yaml_text('m.pgm', 2.5, (-25.0, -25.0), 'test'))
+    node.costmap_yaml = str(tmp_path / 'm.yaml')
+    node.costmap_origin = (BIGGER[0][0], BIGGER[0][1])
+    node.on_area(area('a', BIGGER, 1))
+    with pytest.raises(ValueError, match='navigable water'):
+        node.make_mission(1)
+    assert node.navigable_at is not None            # loaded once, then reused
+    loaded = node.navigable_at
+    with pytest.raises(ValueError):
+        node.make_mission(2)
+    assert node.navigable_at is loaded
+
+
+def test_the_map_clearance_is_a_demo_value_the_script_knows():
+    values = _demo_watchdog_values()
+    assert values['map_clearance_m'] == 20.0
+    # the recovery budget of the demo: six tries of six seconds of half reverse
+    assert values['recover_reverse_s'] == 6.0 and values['recover_max'] == 6

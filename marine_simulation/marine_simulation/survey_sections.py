@@ -279,6 +279,9 @@ def nearest_first(lines: List[List[Tuple[float, float, float]]],
 
 
 Depth = Callable[[float, float], Optional[float]]
+# ``navigable_at(lat, lon)``: True where a boat may be, judged on the SAME map nav2 plans on
+# (``demo_costmap.MapClearance``); the clearance from the map's obstacles is built into it.
+Navigable = Callable[[float, float], bool]
 
 
 def navigable_runs(depths: Sequence[Optional[float]], step: float, min_depth: float,
@@ -356,6 +359,54 @@ def clip_to_water(lines: List[List[Tuple[float, float, float]]], to_latlon,
     return out
 
 
+def clip_to_map(lines: List[List[Tuple[float, float, float]]], to_latlon,
+                navigable_at: Navigable, min_length: float
+                ) -> List[List[Tuple[float, float, float]]]:
+    """
+    Cut every segment back to its longest run of samples ``navigable_at`` accepts.
+
+    The same sampling as ``clip_to_water`` (every ``CLIP_STEP_M`` or less, both ends
+    included), but the judge is the costmap map nav2 plans on, with the clearance from its
+    obstacles already built into ``navigable_at``: no erosion here, a sample is in or out.
+    The longest run of each segment is kept, runs under ``min_length`` and lines left with
+    no segment are dropped, directions are kept.
+
+    Found live (2026-10-21, run 5): the grid clip is one-dimensional along the line while
+    the costmap's obstacles are grown in two dimensions, so a line end 27 m from the
+    nearest shallow cell passed the clip and sat on an occupied cell; NavFn refused every
+    plan to it and the boat ran its line into the obstacle regardless.
+    """
+    out = []
+    for line in lines:
+        clipped = []
+        for v, u0, u1 in line:
+            forward = u1 >= u0
+            lo, hi = (u0, u1) if forward else (u1, u0)
+            length = hi - lo
+            count = max(2, int(math.ceil(length / CLIP_STEP_M)) + 1)
+            step = length / (count - 1)
+            us = [lo + k * step for k in range(count)]
+            good = [bool(navigable_at(*to_latlon(u, v))) for u in us]
+            best = None
+            start = None
+            for i, g in enumerate(good + [False]):
+                if g and start is None:
+                    start = i
+                elif not g and start is not None:
+                    if best is None or i - 1 - start > best[1] - best[0]:
+                        best = (start, i - 1)
+                    start = None
+            if best is None:
+                continue
+            a, b = us[best[0]], us[best[1]]
+            if b - a < min_length:
+                continue
+            clipped.append((v, a, b) if forward else (v, b, a))
+        if clipped:
+            out.append(clipped)
+    return out
+
+
 class Section:
     """One boat's part of the area: its lines in order, as latitude/longitude end points."""
 
@@ -378,7 +429,8 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
                  heading_deg: Optional[float] = None,
                  start: Optional[Point] = None,
                  depth_at: Optional[Depth] = None, min_depth_m: float = 0.0,
-                 shore_margin_m: float = 0.0) -> Section:
+                 shore_margin_m: float = 0.0,
+                 navigable_at: Optional[Navigable] = None) -> Section:
     """
     Return section ``index`` (0-based) of ``count`` of the ``area`` (a ring of (lat, lon)).
 
@@ -389,8 +441,11 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
     order. ``depth_at(lat, lon)`` (metres, positive down, ``None`` off the grid) clips every
     line to its longest run of water at least ``min_depth_m`` deep with ``shore_margin_m``
     of such water to spare along the line at both ends (``clip_to_water``); ``None`` trusts
-    the polygon. Raises ``SectionError`` for a bad request or an area that leaves this
-    section no line.
+    the polygon. ``navigable_at(lat, lon)`` (``demo_costmap.MapClearance.navigable_at``: the
+    costmap map nav2 plans on, with a clearance from its obstacles) clips every line again
+    to its longest run of navigable samples (``clip_to_map``), after the depth clip when
+    both are given; ``None`` skips it. Raises ``SectionError`` for a bad request or an area
+    that leaves this section no line.
     """
     if count > MAX_BOATS:
         raise SectionError('%d sections; the limit is %d' % (count, MAX_BOATS))
@@ -433,13 +488,17 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
     if raw and depth_at is not None:
         raw = clip_to_water(raw, lambda u, v: plane.to_latlon(*rotate((u, v), angle)),
                             depth_at, min_depth_m, shore_margin_m, min_length)
+    if raw and navigable_at is not None:
+        raw = clip_to_map(raw, lambda u, v: plane.to_latlon(*rotate((u, v), angle)),
+                          navigable_at, min_length)
     if raw and start is not None:
         raw = nearest_first(raw, rotate(plane.to_xy(start[0], start[1]), -angle))
     if not raw:
         raise SectionError('section %d of %d has no line: the area is too small for a spacing '
                            'of %g m and a minimum line length of %g m%s'
                            % (index + 1, count, spacing, min_length,
-                              ', or has no navigable water' if depth_at is not None else ''))
+                              ', or has no navigable water'
+                              if depth_at is not None or navigable_at is not None else ''))
     lines = []
     for line in raw:
         out = []

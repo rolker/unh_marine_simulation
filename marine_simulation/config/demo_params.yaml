@@ -139,8 +139,14 @@
 # edges lie on the shore and on 2026-10-21 all four boats drove their line ends onto the
 # beach at 13 to 22 m/s and stuck. A boat that still runs aground (a terrain or charted-
 # object contact from asv_sim, or a line the navigator gives up) is recovered: helm in
-# standby, mission cleared, recover_reverse_s of half reverse, then the section again, at most
-# recover_max times per hand-over; the boat keeper (400 m outside the area) is the backstop.
+# standby, mission cleared, recover_reverse_s of half reverse (6 s: a 35 m hull at about
+# 2.7 m/s2 astern backs off some 50 m), then the section again, at most recover_max (6)
+# times per hand-over; the boat keeper (400 m outside the area) is the backstop. With
+# costmap_yaml (the launch passes the nav2 map it built, with the origin it was built at)
+# the lines are also clipped to that map's free cells with map_clearance_m (20 m) to spare:
+# the depth clip is one-dimensional along the line, the map's obstacles are grown in two,
+# and on run 5 of 2026-10-21 a line end 27 m from the nearest shallow cell passed the depth
+# clip and sat on an occupied cell, where the planner refused every plan.
 # section_index/section_count, boat, map_frame and grid_file come from the launch (the boats
 # that run, in roster order; the resolved mbes_grid_file).
 /**/demo_watchdog:
@@ -155,8 +161,9 @@
     survey_speed_knots: 38.8
     min_depth_m: 2.0
     shore_margin_m: 50.0
-    recover_reverse_s: 4.0
-    recover_max: 3
+    map_clearance_m: 20.0
+    recover_reverse_s: 6.0
+    recover_max: 6
     on_complete: repeat
     repeat_delay: 10.0
     failed_repeat_delay: 120.0
