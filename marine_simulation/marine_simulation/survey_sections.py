@@ -43,7 +43,7 @@ kilometres across, so the error is well under a metre); nothing here needs ROS.
 
 import json
 import math
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 EARTH_RADIUS_M = 6371008.8
 KNOTS_TO_MS = 0.514444
@@ -56,6 +56,8 @@ MAX_BOATS = 64
 
 # an extra sample of the area per spacing/this many metres when integrating band areas
 _SAMPLES_PER_SPACING = 20.0
+# the depth along a line is sampled at most this far apart (the demo truth grid's cell)
+CLIP_STEP_M = 2.0
 
 
 class SectionError(ValueError):
@@ -276,6 +278,84 @@ def nearest_first(lines: List[List[Tuple[float, float, float]]],
     return out
 
 
+Depth = Callable[[float, float], Optional[float]]
+
+
+def navigable_runs(depths: Sequence[Optional[float]], step: float, min_depth: float,
+                   margin: float) -> List[Tuple[int, int]]:
+    """
+    Return the ``(first, last)`` sample indices of every run of navigable samples.
+
+    A sample is navigable when its depth is a number at least ``min_depth`` (``None``, off the
+    grid or no data, is not), and when every sample within ``margin`` metres of it along the
+    line (``step`` metres apart) is navigable too: the runs are eroded by the margin at both
+    ends and around every gap, so a line end keeps that much water between it and the shore.
+    """
+    good = [d is not None and math.isfinite(d) and d >= min_depth for d in depths]
+    n = len(good)
+    reach = int(math.ceil(margin / step)) if step > 0.0 and margin > 0.0 else 0
+    bad_before = [0]
+    for g in good:
+        bad_before.append(bad_before[-1] + (0 if g else 1))
+    kept = []
+    for i in range(n):
+        lo, hi = max(0, i - reach), min(n, i + reach + 1)
+        kept.append(bad_before[hi] - bad_before[lo] == 0)
+    runs = []
+    start = None
+    for i, k in enumerate(kept + [False]):
+        if k and start is None:
+            start = i
+        elif not k and start is not None:
+            runs.append((start, i - 1))
+            start = None
+    return runs
+
+
+def clip_to_water(lines: List[List[Tuple[float, float, float]]], to_latlon,
+                  depth_at: Depth, min_depth: float, margin: float,
+                  min_length: float) -> List[List[Tuple[float, float, float]]]:
+    """
+    Cut every segment of ``lines`` back to the longest run of navigable water along it.
+
+    ``lines`` is ``band_lines``' answer in the rotated frame and ``to_latlon(u, v)`` maps a
+    point of that frame to (lat, lon) for ``depth_at``. Each segment is sampled every
+    ``CLIP_STEP_M`` (or less) from end to end; ``navigable_runs`` says which parts are water
+    with ``margin`` to spare, and the longest such run replaces the segment (one run, so a
+    line stays one straight pass; a second pocket of water on the same line is left for a
+    later survey). Runs shorter than ``min_length`` are dropped, and so are lines left with no
+    segment; the running direction of each segment is kept.
+
+    Found live (2026-10-21): the target polygon's edges lie on the shore, the geometric
+    ``edge_margin`` knows nothing of depth, and all four boats drove their line ends onto the
+    beach at 13 to 22 m/s and stuck there.
+    """
+    out = []
+    for line in lines:
+        clipped = []
+        for v, u0, u1 in line:
+            forward = u1 >= u0
+            lo, hi = (u0, u1) if forward else (u1, u0)
+            length = hi - lo
+            count = max(2, int(math.ceil(length / CLIP_STEP_M)) + 1)
+            step = length / (count - 1)
+            us = [lo + k * step for k in range(count)]
+            depths = [depth_at(*to_latlon(u, v)) for u in us]
+            best = None
+            for first, last in navigable_runs(depths, step, min_depth, margin):
+                if best is None or last - first > best[1] - best[0]:
+                    best = (first, last)
+            if best is None:
+                continue
+            a, b = us[best[0]], us[best[1]]
+            if b - a < min_length:
+                continue
+            clipped.append((v, a, b) if forward else (v, b, a))
+        if clipped:
+            out.append(clipped)
+    return out
+
+
 class Section:
     """One boat's part of the area: its lines in order, as latitude/longitude end points."""
 
@@ -296,7 +376,9 @@ class Section:
 def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
                  edge_margin: float = 15.0, min_length: float = 30.0,
                  heading_deg: Optional[float] = None,
-                 start: Optional[Point] = None) -> Section:
+                 start: Optional[Point] = None,
+                 depth_at: Optional[Depth] = None, min_depth_m: float = 0.0,
+                 shore_margin_m: float = 0.0) -> Section:
     """
     Return section ``index`` (0-based) of ``count`` of the ``area`` (a ring of (lat, lon)).
 
@@ -304,8 +386,11 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
     the area's smallest bounding box. ``start`` is where the boat is (lat, lon): the lines are
     then run from the end of the band nearer the boat, the first line beginning at the end
     nearer the boat, alternating from there (``nearest_first``); ``None`` keeps the fixed
-    order. Raises ``SectionError`` for a bad request or an area that leaves this section no
-    line.
+    order. ``depth_at(lat, lon)`` (metres, positive down, ``None`` off the grid) clips every
+    line to its longest run of water at least ``min_depth_m`` deep with ``shore_margin_m``
+    of such water to spare along the line at both ends (``clip_to_water``); ``None`` trusts
+    the polygon. Raises ``SectionError`` for a bad request or an area that leaves this
+    section no line.
     """
     if count > MAX_BOATS:
         raise SectionError('%d sections; the limit is %d' % (count, MAX_BOATS))
@@ -321,6 +406,9 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
             raise SectionError('the start (%r) is not a latitude and longitude' % (start,))
     if not spacing > 0.0 or edge_margin < 0.0 or min_length < 0.0:
         raise SectionError('spacing must be positive, the margin and the minimum length not '
+                           'negative')
+    if not all(math.isfinite(v) and v >= 0.0 for v in (min_depth_m, shore_margin_m)):
+        raise SectionError('the minimum depth and the shore margin must be finite and not '
                            'negative')
     ring = list(dict.fromkeys(tuple(p) for p in area))
     if len(ring) < 3:
@@ -342,12 +430,16 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
     edges = band_edges(rotated, count, spacing / _SAMPLES_PER_SPACING)
     v_low, v_high = edges[index], edges[index + 1]
     raw = band_lines(rotated, v_low, v_high, spacing, edge_margin, min_length)
+    if raw and depth_at is not None:
+        raw = clip_to_water(raw, lambda u, v: plane.to_latlon(*rotate((u, v), angle)),
+                            depth_at, min_depth_m, shore_margin_m, min_length)
     if raw and start is not None:
         raw = nearest_first(raw, rotate(plane.to_xy(start[0], start[1]), -angle))
     if not raw:
         raise SectionError('section %d of %d has no line: the area is too small for a spacing '
-                           'of %g m and a minimum line length of %g m'
-                           % (index + 1, count, spacing, min_length))
+                           'of %g m and a minimum line length of %g m%s'
+                           % (index + 1, count, spacing, min_length,
+                              ', or has no navigable water' if depth_at is not None else ''))
     lines = []
     for line in raw:
         out = []

@@ -31,6 +31,7 @@
 
 import json
 import math
+import os
 import pathlib
 
 from marine_simulation import survey_sections as ss
@@ -378,3 +379,126 @@ def test_every_boat_starts_its_section_inside_the_planning_window():
         for s, e in _xy_segments(section, plane):
             for x, y in (s, e):
                 assert math.hypot(x - here[0], y - here[1]) < 1700.0
+
+
+# -- the lines are clipped to navigable water ------------------------------------------------
+
+def test_navigable_runs_erodes_the_margin_around_every_gap_and_at_the_ends():
+    depths = [5.0] * 10 + [None] + [5.0] * 10
+    assert ss.navigable_runs(depths, 1.0, 2.0, 0.0) == [(0, 9), (11, 20)]
+    assert ss.navigable_runs(depths, 1.0, 2.0, 3.0) == [(0, 6), (14, 20)]
+    # the margin erodes around gaps and at a gap's edge, not at the ends of a line: beyond
+    # the ends the polygon's own edge margin applies, and all-water samples keep the run
+    assert ss.navigable_runs([5.0] * 5, 1.0, 2.0, 100.0) == [(0, 4)]
+    assert ss.navigable_runs([1.0, 2.0, float('nan'), 3.0], 1.0, 2.0, 0.0) == [(1, 1), (3, 3)]
+
+
+def _slab(lat=43.0, lon=-70.7):
+    """Return a plane and a 800 x 400 m rectangle on it, survey lines east-west (90)."""
+    plane = ss.LocalPlane(lat, lon)
+    area = [plane.to_latlon(x, y) for x, y in ((0.0, 0.0), (800.0, 0.0), (800.0, 400.0),
+                                               (0.0, 400.0))]
+    return plane, area
+
+
+def _depth_by_x(plane, rule):
+    def depth_at(lat, lon):
+        return rule(plane.to_xy(lat, lon)[0])
+    return depth_at
+
+
+def _x_spans(section, plane):
+    spans = []
+    for s, e in section.segments():
+        x0, x1 = plane.to_xy(*s)[0], plane.to_xy(*e)[0]
+        spans.append((min(x0, x1), max(x0, x1)))
+    return spans
+
+
+def test_a_line_that_crosses_the_shore_is_cut_back_by_the_margin():
+    plane, area = _slab()
+    shore = _depth_by_x(plane, lambda x: 10.0 if x < 600.0 else -1.0)
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, min_length=10.0,
+                              heading_deg=90.0, depth_at=shore, min_depth_m=2.0,
+                              shore_margin_m=50.0)
+    assert section.segments()
+    for lo, hi in _x_spans(section, plane):
+        assert lo == pytest.approx(0.0, abs=2.5)
+        assert hi == pytest.approx(550.0, abs=2.5)
+
+
+def test_a_line_entirely_on_land_is_dropped_and_an_all_land_band_is_refused():
+    plane, area = _slab()
+    land = _depth_by_x(plane, lambda x: -1.0)
+    with pytest.raises(ss.SectionError, match='navigable water'):
+        ss.plan_section(area, 0, 1, 100.0, heading_deg=90.0, depth_at=land, min_depth_m=2.0)
+    # the north half is land: the lines there go, the rest stay
+    north_land = (lambda lat, lon: 10.0 if plane.to_xy(lat, lon)[1] < 200.0 else None)
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, heading_deg=90.0,
+                              depth_at=north_land, min_depth_m=2.0)
+    ys = [plane.to_xy(*s)[1] for s, _ in section.segments()]
+    assert ys and max(ys) < 200.0
+
+
+def test_a_lagoon_splits_a_line_and_the_longest_run_is_kept():
+    plane, area = _slab()
+    shoal = _depth_by_x(plane, lambda x: 0.5 if 300.0 <= x <= 400.0 else 10.0)
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, min_length=10.0,
+                              heading_deg=90.0, depth_at=shoal, min_depth_m=2.0,
+                              shore_margin_m=50.0)
+    for lo, hi in _x_spans(section, plane):
+        assert lo == pytest.approx(450.0, abs=2.5)          # the east run (350 m), not the west
+        assert hi == pytest.approx(800.0, abs=2.5)
+
+
+def test_without_a_depth_source_the_lines_are_the_plain_ones():
+    plane, area = _slab()
+    plain = ss.plan_section(area, 0, 1, 100.0, heading_deg=90.0)
+    deep = ss.plan_section(area, 0, 1, 100.0, heading_deg=90.0,
+                           depth_at=lambda lat, lon: 30.0, min_depth_m=2.0, shore_margin_m=50.0)
+    assert plain.segments() == ss.plan_section(area, 0, 1, 100.0, heading_deg=90.0,
+                                               depth_at=None).segments()
+    for (s1, e1), (s2, e2) in zip(plain.segments(), deep.segments()):
+        assert length_m(plane, s1, e1) == pytest.approx(length_m(plane, s2, e2), abs=2.5)
+
+
+def test_the_clipped_lines_still_start_at_the_corner_nearest_the_boat():
+    plane, area = _slab()
+    shore = _depth_by_x(plane, lambda x: 10.0 if x < 600.0 else -1.0)
+    boat = plane.to_latlon(590.0, 390.0)                  # north-east, past the clip
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, heading_deg=90.0,
+                              start=boat, depth_at=shore, min_depth_m=2.0, shore_margin_m=50.0)
+    first = _first_point(section, plane)
+    assert first[0] == pytest.approx(550.0, abs=2.5) and first[1] > 300.0
+
+
+@pytest.mark.parametrize('bad', [{'min_depth_m': -1.0}, {'shore_margin_m': float('nan')}])
+def test_a_bad_depth_setting_is_refused(bad):
+    with pytest.raises(ss.SectionError, match='depth'):
+        ss.plan_section(square(), 0, 1, 100.0, depth_at=lambda a, b: 10.0, **bad)
+
+
+TRUTH_GRID = pathlib.Path(os.path.expanduser('~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif'))
+
+
+@pytest.mark.skipif(not TRUTH_GRID.is_file(), reason='the demo truth grid is not provisioned')
+def test_every_boats_section_on_the_truth_grid_stays_in_two_metres_of_water():
+    pytest.importorskip('osgeo')
+    from mbes_sim.bathy_grid import BathyGrid
+    grid = BathyGrid(str(TRUTH_GRID))
+    area = shipped_area()
+    starts = _roster_starts()
+    plane = ss.LocalPlane(sum(p[0] for p in area) / len(area),
+                          sum(p[1] for p in area) / len(area))
+    for index, start in enumerate(starts):
+        section = ss.plan_section(area, index, len(starts), 60.0, 40.0, 30.0, None, start,
+                                  grid.getDepthAtLatLon, 2.0, 50.0)
+        assert section.segments(), index
+        for s, e in section.segments():
+            (x0, y0), (x1, y1) = plane.to_xy(*s), plane.to_xy(*e)
+            n = max(2, int(math.hypot(x1 - x0, y1 - y0) / 2.0) + 1)
+            for k in range(n):
+                f = k / (n - 1)
+                lat, lon = plane.to_latlon(x0 + f * (x1 - x0), y0 + f * (y1 - y0))
+                depth = grid.getDepthAtLatLon(lat, lon)
+                assert depth is not None and depth >= 2.0, (index, lat, lon, depth)
