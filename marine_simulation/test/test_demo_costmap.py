@@ -135,6 +135,18 @@ def test_dilate_grows_a_cell_into_a_disc_and_zero_is_a_copy():
     assert (same == mask).all() and same is not mask
 
 
+def test_dilate_with_a_radius_wider_than_the_array_fills_it_from_one_cell():
+    # a 60 m clearance on a small test map (24 cells on a 20 x 20 array) used to break the
+    # shifted-OR slicing; every cell within the disc of the one occupied cell is reached
+    mask = np.zeros((5, 7), dtype=bool)
+    mask[2, 3] = True
+    assert demo_costmap.dilate(mask, 24).all()
+    mask = np.zeros((5, 7), dtype=bool)
+    mask[0, 0] = True
+    grown = demo_costmap.dilate(mask, 6)
+    assert grown[0, 6] and grown[4, 0] and not grown[4, 6]      # 4^2 + 6^2 > 6^2
+
+
 def test_dilate_at_the_edge_does_not_wrap():
     mask = np.zeros((10, 10), dtype=bool)
     mask[0, 0] = True

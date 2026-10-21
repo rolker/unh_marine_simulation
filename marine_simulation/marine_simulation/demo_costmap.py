@@ -214,6 +214,8 @@ def dilate(mask: np.ndarray, radius_cells: int) -> np.ndarray:
         for dx in range(-radius_cells, radius_cells + 1):
             if dx == 0 and dy == 0 or dx * dx + dy * dy > r2:
                 continue
+            if abs(dy) >= rows or abs(dx) >= cols:
+                continue        # an offset past the array's edge reaches no cell at all
             # out[y, x] |= mask[y - dy, x - dx] for every cell where that source exists
             ys = slice(max(0, dy), rows + min(0, dy))
             xs = slice(max(0, dx), cols + min(0, dx))
