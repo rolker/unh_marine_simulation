@@ -53,6 +53,12 @@ def _write_platform_file(path, extra=None):
     demo = yaml.safe_load(DEMO_CONFIG.read_text())['asv_sim']['ros__parameters']
     for key, value in demo.items():
         params[key.replace('models.demo.', 'models.demo_fast.', 1)] = value
+    # The geometry below (boats 14 m apart bow to bow, a shore 50 m off) assumes the
+    # C-Worker 4 hull; the demo's own hull is a 35 m ship for the CAMP display and
+    # is not what these node mechanics are about.
+    for m in ('demo', 'demo_fast'):
+        params['models.%s.length' % m] = 4.0
+        params['models.%s.beam' % m] = 1.7
     # ``extra`` overrides everything, the demo file's node-level keys included.
     params.update(extra or {})
     params['models.demo_fast.max_speed'] = FAST_MAX_SPEED

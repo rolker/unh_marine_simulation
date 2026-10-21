@@ -5,7 +5,9 @@
 # platforms.<name>.* block per boat from marine_simulation/config/demo_roster.yaml,
 # all with `model: demo`, so this file only holds the shared dynamics.
 #
-# The hull (mass, footprint, draft) is the C-Worker 4 from cw4.yaml; the drive
+# The mass and draft are the C-Worker 4's from cw4.yaml; the footprint is a
+# 35 m by 15 m ship so the boats show at a real size on the CAMP map (the
+# demo launch reads length and beam from here for platform_sender); the drive
 # is arcade (umbrella #87): a prop, no idle and no clutch (a released stick
 # gives no thrust and the stopped prop brakes the boat, so it does not coast for
 # hundreds of metres as the cubic drag alone would let it), a 100 m/s top
@@ -69,6 +71,10 @@ asv_sim:
     # A boat that touches the shore stops dead (any angle) rather than
     # sliding along it at speed, which at 100 m/s looked like no collision.
     collision.stop_on_terrain:          true
-    models.demo.length:                 4.0
-    models.demo.beam:                   1.7
+    # length and beam are also what CAMP draws (demo_boats_launch.py reads them
+    # for platform_sender). Contact is checked every half beam along a step, so
+    # a 15 m beam means 7.5 m hops; the hull capsule is wider than a hop, so a
+    # pier is still not skipped. (C-Worker 4: 4.0 by 1.7.)
+    models.demo.length:                 35.0
+    models.demo.beam:                   15.0
     models.demo.draft:                  0.4
