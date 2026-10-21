@@ -794,12 +794,17 @@ real boats run, from the real launch files:
   22 m/s on the way to their first line). `marine_simulation.demo_costmap` turns the truth
   grid the sonars sample (`mbes_grid_file`) into a nav2 `map_server` map at launch: every
   cell shallower than `costmap_min_depth` (2 m of MLLW depth, no tide: exact at low water,
-  conservative by up to 3 m at high; the hull grounds at 0.4 m) is occupied, grown by
-  `costmap_margin` (30 m, half the hull plus turn room), the rest free; a
-  `nav2_costmap_2d::StaticLayer` in the chart layer's slot of both costmaps (`demo_nav`) folds
-  it in, Ben's inflation layer inflates it at 40 m instead of Ben's 150 (the map's obstacles
-  already carry the hull margin; 150 m of inflation over a map that is three quarters
-  occupied drowned the channel). ONE `map_server` serves every boat: the launch manager's
+  conservative by up to 3 m at high; the hull grounds at 0.4 m) is occupied (black, lethal);
+  the band `costmap_margin` wide around that (30 m, half the hull plus turn room) is a grey
+  CAUTION level (the yaml's `mode: scale` and the static layer's `trinary_costmap: false`
+  turn it into a cost of about 150 of 254: dear, so NavFn goes around it, but passable, so
+  a boat that ends up inside it can plan its way out; until run 6 of 2026-10-21 the band
+  was occupied too, NavFn refuses to plan FROM a lethal cell, and a boat that overran a line
+  end at 20 m/s or backed into the band during a recovery was stuck for good); the rest
+  free. A `nav2_costmap_2d::StaticLayer` in the chart layer's slot of both costmaps
+  (`demo_nav`) folds it in, Ben's inflation layer inflates it at 40 m instead of Ben's 150
+  (the map's obstacles already carry the hull margin; 150 m of inflation over a map that is
+  three quarters occupied drowned the channel). ONE `map_server` serves every boat: the launch manager's
   `nav_map` group (`demo_nav_map_launch.py`, only with `--nav`; `/demo/nav/map_server`,
   converged by the manager, started before the boats so the transient-local map is latched
   when the costmaps subscribe) publishes `/demo/nav/static_map` (an absolute name, not
@@ -886,6 +891,21 @@ global costmap, so the first mission line was marked failed. `demo_nav.BOND_TIME
 the coarser global costmap are the answer; with them four boats passed the self-test through the
 launch manager. A slower computer than this one may still need fewer boats (`--boats`) with nav.
 
+On the event computer (20 cores) four boats with nav ran at a load average of 19 on
+2026-10-21, and the boats' odometry arrived at 8.9 Hz for a 10 Hz source with messages
+lost. If that stays the case, these are the knobs, all in Ben's `nav2_params.yaml` unless
+noted and overridable in `demo_nav.py`'s delta: the follower's `controller_frequency`
+(5 Hz, the path follower's loop; 2 to 3 Hz still tracks a 20 m/s line that is a kilometre
+long), the local costmap's `update_frequency` 5 Hz / `publish_frequency` 2 Hz and the global
+costmap's 1 Hz / 1 Hz (each global update inflates the whole 2.6 million cell window at
+40 m; its publish is 2.6 million cells on the wire per boat per second, and nothing but a
+viewer reads it, so `publish_frequency` 0.2 is free), `expected_planner_frequency` (0.2 Hz,
+already low), the fused CUBE's `grid_publish_interval` (0.5 s in `demo_cube_launch.py`, a
+few hundred milliseconds of CPU per publish), the sonars' `ping_interval` (0.05 s; 20 Hz
+x 60 beams x 4 boats into one CUBE) and `asv_sim`'s `update_rate` (30 Hz in `demo.yaml`)
+with its `nav_update_divisor`. Measure before turning any of them: the first one to try is
+the global costmap's publish rate, the last the controller's.
+
 ### The joystick watchdog
 
 With `enable_nav`, each boat also runs `demo_watchdog.py` (switch it off with
@@ -930,7 +950,7 @@ on the shore and on 2026-10-21 all four boats drove their line ends onto the bea
 22 m/s and stuck there; without a grid the polygon is trusted. With nav the lines are clipped
 once more, to the costmap map nav2 plans on (`costmap_yaml`, the file the boats launch built,
 with `costmap_origin_latitude`/`longitude`): every 2 m sample must lie in a free cell at
-least `map_clearance_m` (20 m, a disc) from any occupied or unknown cell, the longest such run
+least `map_clearance_m` (60 m, a disc) from any occupied or caution cell, the longest such run
 of each line kept (`demo_costmap.MapClearance`). The depth clip is one-dimensional along the
 line while the map's obstacles are grown in two dimensions, so on run 5 a line end 27 m from
 the nearest shallow cell passed the depth clip and sat on an occupied cell, where NavFn
@@ -992,9 +1012,15 @@ What the watchdog does about the things that go wrong:
   hull at about 2.7 m/s² astern backs off some 50 m; a message every tick since the simulator
   forgets a helm after 0.5 s), then announces `autonomous` and sends the section again from
   the corner nearest the boat. At most `recover_max` (6) recoveries per hand-over
-  (`recoveries` in the state); after that the boat is
-  left to the navigator's own failure handling above. The boat keeper, which resets a boat
-  400 m outside the area, is the backstop.
+  (`recoveries` in the state); after that, with `teleport_when_stuck` (the demo: on; the
+  watchdog's own default: off), the boat is sent back to its start (`std_msgs/Bool` on
+  `/asv_sim/<boat>/sim_reset`, the keeper's topic: the boat reappears on the starting line
+  at rest, `teleports` in the state), put in `manual` with the mission cleared, and handed
+  over again after the usual idle time with a fresh recovery budget; a section that ends
+  with every line failed goes back the same way at once instead of waiting
+  `failed_repeat_delay` on the beach (run 6 of 2026-10-21: `section ... complete (7 lines,
+  7 failed)`). Without it the boat is left to the navigator's own failure handling above.
+  The boat keeper, which resets a boat 400 m outside the area, is the backstop.
 
 The state is published as JSON on `<boat>/demo_watchdog/state` (latched): `state` (`BOOT`,
 `MANUAL`, `AUTONOMOUS`), `reason` (`idle`, `pad_missing`), `mission` (`NOT_LOADED`, `LOADING`,
