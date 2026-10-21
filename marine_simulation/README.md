@@ -529,7 +529,12 @@ everything else from it: namespaces, TF frames (`<name>/base_link`, `<name>/map`
 `<name>/odom`, `<name>/map_tide`, `<name>/chart_datum`, ...), the `asv_sim`
 platform (including `mru_frame: <name>/motion_sensor`), and the `platform_sender`
 name, which is the tab title in CAMP (CAMP makes one tab per `/marine/platforms`
-platform name). To rename a boat, edit the roster. To add a fifth, add a roster
+platform name). The size CAMP draws each boat at is not in the roster: the launch
+reads `models.demo.length` and `models.demo.beam` from `asv_sim`'s `config/demo.yaml`
+(the hull `asv_sim` grounds and collides) and hands them to `platform_sender` as
+`length` and `width`, reference point at the centre, so the drawn boat and the
+colliding boat are always the same hull. The launch refuses to start when those two
+keys are missing or not greater than zero. To rename a boat, edit the roster. To add a fifth, add a roster
 entry and one more device line in the same position in the joystick file.
 
 The first four boats are `bluefin` (blue pad), `clownfish` (orange), `urchin`

@@ -347,6 +347,40 @@ def asv_sim_parameters(
     return params
 
 
+def demo_model_file() -> str:
+    """Return the asv_sim model file of the demo boats (also handed to asv_sim)."""
+    return os.path.join(get_package_share_directory('asv_sim'), 'config', 'demo.yaml')
+
+
+def read_hull(path: str) -> Tuple[float, float]:
+    """
+    Return (length, beam) in metres of the demo model from asv_sim's demo.yaml.
+
+    CAMP draws each platform from the width and length platform_sender publishes,
+    and asv_sim grounds and collides the same hull from ``models.demo.length`` /
+    ``beam``; reading the size here keeps the drawn boat and the colliding boat the
+    same, from the one place that holds it.
+    """
+    try:
+        with open(path) as f:
+            data = yaml.safe_load(f)
+    except OSError as e:
+        raise RuntimeError('cannot read the demo model file %s: %s' % (path, e)) from None
+    try:
+        params = data['asv_sim']['ros__parameters']
+        length = params['models.demo.length']
+        beam = params['models.demo.beam']
+    except (KeyError, TypeError):
+        raise ValueError('%s must hold asv_sim.ros__parameters.models.demo.length and '
+                         '.beam (the hull CAMP draws and asv_sim collides)' % path) from None
+    hull = (number(length, 'models.demo.length in ' + path),
+            number(beam, 'models.demo.beam in ' + path))
+    if min(hull) <= 0.0:
+        raise ValueError('models.demo.length and .beam in %s must be greater than zero, '
+                         'got %s and %s' % (path, length, beam))
+    return hull
+
+
 def asv_sim_remappings(boats: Sequence[Boat]) -> List[Tuple[str, str]]:
     """Return the ``asv_sim`` topic remappings, five per boat."""
     remaps = []
@@ -466,11 +500,17 @@ def boat_actions(
             _include('helm_manager', 'launch', 'helm_manager_launch.py'),
         ]),
 
-        # What CAMP shows: one platform per boat, in the colour of its pad.
+        # What CAMP shows: one platform per boat, in the colour of its pad and the
+        # size of the hull asv_sim collides (platform_sender's own default is 1 m by
+        # 1 m), with the reference point (base_link) at the centre of the outline.
         GroupAction([
             ScopedSetParameter(name='color.red', value=boat.color[0]),
             ScopedSetParameter(name='color.green', value=boat.color[1]),
             ScopedSetParameter(name='color.blue', value=boat.color[2]),
+            ScopedSetParameter(name='length', value=settings['hull'][0]),
+            ScopedSetParameter(name='width', value=settings['hull'][1]),
+            ScopedSetParameter(name='reference_x', value=0.0),
+            ScopedSetParameter(name='reference_y', value=0.0),
             _include('marine_autonomy', 'launch', 'platform_sender_launch.py',
                      launch_arguments={'name': n}),
         ]),
@@ -650,6 +690,7 @@ def launch_setup(context, *args, **kwargs):
         'deadzone': 0.1,
         'autorepeat_rate': 10.0,
         'enable_nav': enable_nav,
+        'hull': read_hull(demo_model_file()),
     }
     tide_speed_factor = parse_tide_speed_factor(arg('tide_speed_factor'))
     enc_dir = ''

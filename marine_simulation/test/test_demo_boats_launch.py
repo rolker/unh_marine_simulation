@@ -645,6 +645,69 @@ def test_the_launch_hands_asv_sim_the_grid_the_sonars_use():
     assert call in text
 
 
+def _model_file(tmp_path, length=35.0, beam=15.0, drop=()):
+    params = {'models.demo.length': length, 'models.demo.beam': beam,
+              'models.demo.max_speed': 100.0}
+    for key in drop:
+        del params[key]
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / 'demo.yaml'
+    path.write_text(yaml.safe_dump({'asv_sim': {'ros__parameters': params}}))
+    return str(path)
+
+
+def test_the_hull_is_read_from_the_asv_sim_demo_model(tmp_path):
+    assert demo.read_hull(_model_file(tmp_path)) == (35.0, 15.0)
+
+
+@pytest.mark.parametrize('drop', [('models.demo.length',), ('models.demo.beam',)])
+def test_a_demo_model_without_a_hull_is_refused(tmp_path, drop):
+    with pytest.raises(ValueError, match='models.demo.length'):
+        demo.read_hull(_model_file(tmp_path, drop=drop))
+
+
+@pytest.mark.parametrize('length, beam', [(0.0, 15.0), (35.0, -1.0), ('35', 15.0)])
+def test_a_hull_that_is_not_a_positive_size_is_refused(tmp_path, length, beam):
+    with pytest.raises(ValueError):
+        demo.read_hull(_model_file(tmp_path, length=length, beam=beam))
+
+
+def test_a_missing_demo_model_file_is_refused(tmp_path):
+    with pytest.raises(RuntimeError, match='demo model file'):
+        demo.read_hull(str(tmp_path / 'absent.yaml'))
+
+
+def test_the_shipped_demo_model_holds_a_hull():
+    length, beam = demo.read_hull(demo.demo_model_file())
+    assert length > 0.0 and beam > 0.0
+
+
+def test_camp_draws_each_boat_at_the_hull_asv_sim_collides(tmp_path, no_host_checks,
+                                                           included, monkeypatch):
+    monkeypatch.setattr(demo, 'demo_model_file', lambda: _model_file(tmp_path, 35.0, 15.0))
+    actions = demo.launch_setup(_setup_context(tmp_path))
+    senders = [(p, n, a) for p, n, a in included if n == 'platform_sender_launch.py']
+    assert len(senders) == 4
+
+    def groups(entities):
+        for e in entities:
+            if isinstance(e, GroupAction):
+                yield e
+                yield from groups(e.get_sub_entities())
+
+    sizes = []
+    for group in groups(actions):
+        context = LaunchContext()
+        for e in group.get_sub_entities():
+            if isinstance(e, demo.ScopedSetParameter):
+                e.execute(context)
+        settings = dict(context.launch_configurations.get('global_params', []))
+        if 'length' in settings:
+            sizes.append((settings['length'], settings['width'],
+                          settings['reference_x'], settings['reference_y']))
+    assert sizes == [(35.0, 15.0, 0.0, 0.0)] * 4
+
+
 def test_asv_sim_remappings_are_five_per_boat_and_stay_in_the_boats_namespace(roster):
     remaps = demo.asv_sim_remappings(roster)
     assert len(remaps) == 5 * len(roster)
@@ -689,10 +752,12 @@ def _processes(actions):
 
 
 @pytest.fixture
-def no_host_checks(monkeypatch):
+def no_host_checks(monkeypatch, tmp_path):
     monkeypatch.setattr(demo, 'check_datum_grids', lambda *a, **k: None)
     monkeypatch.setattr(demo, 'check_mbes_grid', lambda *a, **k: [])    # the grid is a stub
     monkeypatch.setattr(demo, 'get_package_prefix', lambda package: '/opt/' + package)
+    # The hull CAMP draws comes from asv_sim's demo.yaml; a stub keeps these hermetic.
+    monkeypatch.setattr(demo, 'demo_model_file', lambda: _model_file(tmp_path / 'model'))
 
 
 def test_the_guard_runs_by_default_after_the_boats(tmp_path, no_host_checks):
