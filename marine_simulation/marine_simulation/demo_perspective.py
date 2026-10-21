@@ -89,8 +89,8 @@ PING_PROFILE_PLUGIN_ID = 'rqt_ping_profile/rqt_ping_profile/PingProfilePlugin'
 SIM_TIDE_PLUGIN_ID = 'rqt_sim_tide/rqt_sim_tide/SimTidePlugin'
 SIM_TIDE_TITLE = 'Tide and reset'
 COVERAGE_TOPIC = 'coverage_assessment'
-# 0 to 30 m of water below the transducer. CAMP's live coverage layer shows the same 30 m of
-# water at Portsmouth, but in ellipsoid heights (demo_camp_profile.conf), so the numbers differ.
+# 0 to 30 m of water below the transducer. CAMP's bathymetry grid layer shows the same 30 m
+# of water at Portsmouth, but in ellipsoid heights (demo_camp_profile.conf), so the numbers differ.
 DEPTH_MIN = 0.0
 DEPTH_MAX = 30.0
 RQT_SETTINGS_RELATIVE = os.path.join('ros.org', 'rqt_gui.ini')

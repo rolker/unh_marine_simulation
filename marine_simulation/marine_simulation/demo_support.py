@@ -31,13 +31,15 @@
 Shared helpers of the demo: CAMP's settings, the one-demo lock, the scorer's parameters.
 
 The launch manager's starter (``scripts/demo_manager.py``) and the launch files its groups run
-(``demo_camp_launch.py``, ``demo_target_area_launch.py``, ``demo_layout_launch.py``) import this
-module; nothing is loaded by file path. Everything that can be checked without a launch
-context is a plain module-level function so it can be unit tested.
+(``demo_camp_launch.py``, ``demo_target_area_launch.py``, ``demo_cube_launch.py``,
+``demo_layout_launch.py``) import this module; nothing is loaded by file path. Everything that
+can be checked without a launch context is a plain module-level function so it can be unit
+tested.
 
-The boat names come from the roster only (``marine_simulation.roster``). The scorer parameters
-and CAMP's live coverage layers are generated from it at start, so no boat name is copied into
-a second file.
+The boat names come from the roster only (``marine_simulation.roster``); the scorer parameters
+are generated from it at start, so no boat name is copied into a second file. CAMP shows the
+one fused bathymetry grid (``marine_simulation.demo_cube``) as one ``GridMap`` layer seeded
+from the profile; nothing per boat is seeded.
 """
 
 import fcntl
@@ -60,6 +62,7 @@ from launch.actions import RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
+from marine_simulation import demo_cube
 import yaml
 
 # Where a launch keeps what it generates. It is rebuilt from nothing on every
@@ -74,9 +77,10 @@ CAMP_APPLICATION = 'CCOMAutonomousMissionPlanner'
 # exists without it is somebody else's and is never deleted.
 ROOT_MARKER = '.marine_simulation_demo'
 
-# The namespace CAMP's live coverage layer is keyed by for a boat (read from a
-# real CAMP settings file: live:%2F<boat>%2Fsensors%2Fmbes%2Fcube_bathymetry).
-LIVE_SOURCE_NAMESPACE = '/%s/sensors/mbes/cube_bathymetry'
+# CAMP keys a live coverage layer by its source namespace (read from a real CAMP settings
+# file: live:%2F<namespace>, see live_layer_key). The demo's one CUBE still publishes the
+# tile topics CAMP makes such a layer from; that layer is seeded switched off and hidden.
+LIVE_SOURCE_NAMESPACE = demo_cube.LIVE_SOURCE_NAMESPACE
 
 # The target-area publisher (issue #93) is a script of this package.
 TARGET_AREA_EXECUTABLE = 'publish_survey_area.py'
@@ -169,27 +173,44 @@ def parse_profile(text: str) -> Dict[str, List[str]]:
     return sections
 
 
-def live_layer_key(boat: str) -> str:
-    """Return the ``MapItem`` group name of the boat's live coverage layer."""
-    namespace = LIVE_SOURCE_NAMESPACE % boat
+def live_layer_key(namespace: str) -> str:
+    """Return the ``MapItem`` group name of the live coverage layer of a CUBE namespace."""
     # CAMP: "live:" + percent-encoded namespace, then QSettings percent-encodes the
     # result again (':' becomes %3A and each '%' becomes %25).
     inner = 'live:' + namespace.replace('/', '%2F')
     return inner.replace('%', '%25').replace(':', '%3A')
 
 
-# The template section holding what every boat's live coverage layer is seeded with; it is not a
-# CAMP section (it is removed from the profile and copied into each boat's ``MapItem`` group).
-LIVE_LAYER_SECTION = 'LiveCoverageLayer'
-# The keys of a live coverage layer CAMP reads in ``SonarLiveCacheLayer::readSettings`` that the
-# demo seeds: the palette, and the colormap range (``manual`` needs both bounds, else CAMP
-# falls back to its data-driven auto range).
-LIVE_LAYER_KEYS = ('colormap', 'range_mode', 'range_min', 'range_max')
-
-
-def live_layer_defaults(lines: Sequence[str]) -> List[str]:
+def grid_layer_key(topic: str) -> str:
     """
-    Return the validated ``key=value`` lines of the template's live-layer section.
+    Return the ``MapItem`` group name of the layer CAMP makes of a ``GridMap`` topic.
+
+    CAMP (``GridManager``) makes one ``GridMap`` layer per ``grid_map_msgs/GridMap`` topic it
+    discovers, named by the topic under the top-level ``CAMP`` item's ``Layers`` list, and
+    reads its settings under ``MapItem/<itemID>`` with ``itemID`` = ``CAMP/Layers/`` + the
+    topic (``map_item.cpp``). QSettings treats ``/`` as a group separator and collapses the
+    double slash of a topic's leading ``/``, so in the INI the key is ``CAMP``, ``Layers`` and
+    the topic's path parts joined with backslashes.
+    """
+    if not topic.startswith('/'):
+        raise ValueError('a GridMap topic must be fully qualified, got %r' % topic)
+    return 'CAMP\\Layers' + topic.replace('/', '\\')
+
+
+# The template section holding what the fused grid's layer is seeded with; it is not a CAMP
+# section (it is removed from the profile and written into that layer's ``MapItem`` group).
+GRID_LAYER_SECTION = 'BathymetryGridLayer'
+# The keys CAMP's ``GridMap::readSettings`` (and ``SonarLiveCacheLayer::readSettings``) share
+# that the demo seeds: the palette, and the colormap range (``manual`` needs both bounds, else
+# CAMP falls back to its data-driven auto range).
+COLOUR_LAYER_KEYS = ('colormap', 'range_mode', 'range_min', 'range_max')
+# GridMap topics CAMP would also make a layer of, hidden so one grid shows (demo_cube).
+HIDDEN_GRID_TOPICS = (demo_cube.TILES_TOPIC, demo_cube.COVERAGE_GRID_TOPIC)
+
+
+def colour_layer_defaults(lines: Sequence[str], section: str = GRID_LAYER_SECTION) -> List[str]:
+    """
+    Return the validated ``key=value`` lines of the template's colour-layer section.
 
     Raises ``ValueError`` for a key CAMP does not read, a ``range_mode`` other than ``auto`` or
     ``manual``, a ``manual`` range without two finite bounds in order, or a repeated key.
@@ -197,28 +218,28 @@ def live_layer_defaults(lines: Sequence[str]) -> List[str]:
     values: Dict[str, str] = {}
     for line in lines:
         key, value = (part.strip() for part in line.split('=', 1))
-        if key not in LIVE_LAYER_KEYS:
-            raise ValueError('[%s]: %r is not a live layer key CAMP reads (%s)'
-                             % (LIVE_LAYER_SECTION, key, ', '.join(LIVE_LAYER_KEYS)))
+        if key not in COLOUR_LAYER_KEYS:
+            raise ValueError('[%s]: %r is not a layer colour key CAMP reads (%s)'
+                             % (section, key, ', '.join(COLOUR_LAYER_KEYS)))
         if key in values:
-            raise ValueError('[%s]: %s is set twice' % (LIVE_LAYER_SECTION, key))
+            raise ValueError('[%s]: %s is set twice' % (section, key))
         values[key] = value
     mode = values.get('range_mode', 'auto')
     if mode not in ('auto', 'manual'):
         raise ValueError("[%s]: range_mode must be 'auto' or 'manual', got %r"
-                         % (LIVE_LAYER_SECTION, mode))
+                         % (section, mode))
     if mode == 'manual':
         try:
             low, high = float(values['range_min']), float(values['range_max'])
         except (KeyError, ValueError):
             raise ValueError('[%s]: a manual range needs range_min and range_max numbers'
-                             % LIVE_LAYER_SECTION)
+                             % section)
         if not (math.isfinite(low) and math.isfinite(high) and low < high):
             raise ValueError('[%s]: range_min %r must be below range_max %r, both finite'
-                             % (LIVE_LAYER_SECTION, low, high))
+                             % (section, low, high))
     if 'colormap' in values and not values['colormap']:
-        raise ValueError('[%s]: colormap is empty' % LIVE_LAYER_SECTION)
-    return ['%s=%s' % (key, values[key]) for key in LIVE_LAYER_KEYS if key in values]
+        raise ValueError('[%s]: colormap is empty' % section)
+    return ['%s=%s' % (key, values[key]) for key in COLOUR_LAYER_KEYS if key in values]
 
 
 # What CAMP writes about its own window and map when it closes (mainwindow.cpp, camp#90), and
@@ -287,11 +308,14 @@ def build_profile(template: str, boats: Sequence, view_lat: Optional[float] = No
     """
     Return the settings file CAMP starts from.
 
-    ``template`` holds the fixed part (background maps) and, in its ``[LiveCoverageLayer]``
-    section, the colormap and fixed range every live layer starts with; this adds the map view
-    and a live coverage layer, switched on and seeded with those, for each boat. Everything else
-    CAMP would restore (chart lists, vector layers) is left out on purpose, so a fresh profile
-    shows exactly these layers and nothing else.
+    ``template`` holds the fixed part (background maps) and, in its ``[BathymetryGridLayer]``
+    section, the colormap and fixed range of the one fused grid's layer; this adds the map
+    view, that layer (visible, seeded with those; CAMP makes the layer itself from the
+    ``/demo/mbes/grid`` topic, the settings only wait for it), the other GridMap layers CAMP
+    would make hidden (``HIDDEN_GRID_TOPICS``) and the CUBE's live coverage layer switched off
+    and hidden (the demo does not use the tile path). Nothing is seeded per boat. Everything
+    else CAMP would restore (chart lists, vector layers) is left out on purpose, so a fresh
+    profile shows exactly these layers and nothing else.
 
     ``saved`` (``carry_over`` of the file CAMP wrote last time) is the exception: its window
     geometry and state, and its map view when it holds a whole one, are written back exactly as
@@ -324,13 +348,16 @@ def build_profile(template: str, boats: Sequence, view_lat: Optional[float] = No
         # Keep the live tile cache where the launch can empty it, so tiles from an
         # earlier session are not warm-loaded into this one.
         sections['LiveTileCache'] = ['cache_dir=' + qt_ini_string(tile_cache_dir)]
-    live_defaults = live_layer_defaults(sections.pop(LIVE_LAYER_SECTION, []))
+    colour = colour_layer_defaults(sections.pop(GRID_LAYER_SECTION, []))
     items = sections.setdefault('MapItem', [])
-    for boat in boats:
-        key = live_layer_key(boat.name)
-        items.append('%s\\live_enabled=true' % key)
-        items.append('%s\\visible=true' % key)
-        items.extend('%s\\%s' % (key, line) for line in live_defaults)
+    grid = grid_layer_key(demo_cube.GRID_TOPIC)
+    items.append('%s\\visible=true' % grid)
+    items.extend('%s\\%s' % (grid, line) for line in colour)
+    for topic in HIDDEN_GRID_TOPICS:
+        items.append('%s\\visible=false' % grid_layer_key(topic))
+    live = live_layer_key(LIVE_SOURCE_NAMESPACE)
+    items.append('%s\\live_enabled=false' % live)
+    items.append('%s\\visible=false' % live)
     lines = ['; Generated by marine_simulation (the demo manager) on every start, except the',
              '; window and map view CAMP saved. Edit config/demo_camp_profile.conf, not this.']
     if not keep_view:
@@ -738,19 +765,22 @@ def refuse_running_camp(proc_root: str = '/proc') -> None:
 # area whose bounding box has more than ``max_raster_cells`` lattice cells (1,000,000 in the
 # example), and the demo's polygon (1.77 km2, a box of about 1408 x 1774 m) is 2.5 million cells
 # at 1 m ("Rejecting SurveyArea ... polygon spans 2.49846e+06 lattice cells") and about 625,000
-# at 2 m. CUBE itself keeps mapping at its own cell size (the boats launch's ``cell_size``);
-# this only sets how finely the scorer rasterises the target. A test pins that the shipped
-# polygon fits.
+# at 2 m, the cell size the one CUBE maps at too (``demo_cube.DEFAULT_CELL_SIZE``, the cube
+# launch's ``cell_size``), so the scorer never resamples. A test pins that the shipped polygon
+# fits.
 DEMO_SCORER_CELL_SIZE = 2.0
+# The one source the scorer credits: every boat's soundings fused by the one CUBE.
+SCORER_SOURCE_NAME = 'fleet'
 
 
 def scorer_parameters(template: dict, boats: Sequence) -> dict:
     """
     Return the scorer's parameter file content for ``boats``.
 
-    ``template`` is the example ``coverage_assessment.yaml`` of the scorer package;
-    the grid topics, source names and the frames of the tide boat come from the
-    boats instead of the names written in the example.
+    ``template`` is the example ``coverage_assessment.yaml`` of the scorer package; the grid
+    topic, source name and map frame are the one fused CUBE grid's (``demo_cube``) instead of
+    the per-boat names written in the example, and the water surface is read off the first
+    boat's tide frames (every boat sees the same simulated tide).
     """
     try:
         params = template['/**/coverage_assessment']['ros__parameters']
@@ -762,13 +792,20 @@ def scorer_parameters(template: dict, boats: Sequence) -> dict:
     out = {'/**/coverage_assessment': {'ros__parameters': dict(params)}}
     p = out['/**/coverage_assessment']['ros__parameters']
     first = boats[0]
-    p['grid_topics'] = ['/%s/sensors/mbes/grid' % b.name for b in boats]
-    p['source_names'] = [b.name for b in boats]
-    p['map_frame'] = first.frame('map')
+    # One fused grid from the one CUBE (demo_cube): one source, credited to the fleet.
+    p['grid_topics'] = [demo_cube.GRID_TOPIC]
+    p['source_names'] = [SCORER_SOURCE_NAME]
+    p['map_frame'] = demo_cube.SURVEY_FRAME
     p['water_surface_frame'] = first.frame('map_tide')
     p['water_surface_boat_frame'] = first.frame('base_link')
     p['cell_size'] = DEMO_SCORER_CELL_SIZE
     return out
+
+
+def demo_params_file() -> str:
+    """Return the installed ``demo_params.yaml`` (the demo's node parameters, the CUBE's too)."""
+    return os.path.join(get_package_share_directory('marine_simulation'), 'config',
+                        'demo_params.yaml')
 
 
 def write_scorer_parameters(template_path: str, boats: Sequence, out_dir: str) -> str:

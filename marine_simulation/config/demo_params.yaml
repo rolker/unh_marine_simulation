@@ -78,7 +78,8 @@
             position: "sensors/nav/position"
             velocity: "sensors/nav/velocity"
 
-# cube_bathymetry: no draft_dir and no prior_store_dir, for every boat. The CUBE grid
+# cube_bathymetry: no draft_dir and no prior_store_dir for the demo's one CUBE
+# (/demo/mbes/cube_bathymetry, demo_cube_launch.py; the wildcard still matches). The CUBE grid
 # is persisted to and reloaded from disk only when these are set. The between-rounds
 # reset is a lifecycle cleanup/configure cycle (it empties the grid) and starts from
 # nothing only if nothing is reloaded. Both default to empty; they are stated here so a

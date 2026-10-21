@@ -40,7 +40,7 @@ import os
 import pathlib
 
 from launch import LaunchContext, LaunchDescription, LaunchService
-from launch.actions import ExecuteProcess, GroupAction, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, GroupAction, OpaqueFunction
 from launch_ros.actions import SetParameter, SetRemap
 import numpy as np
 from osgeo import gdal
@@ -763,6 +763,36 @@ def test_cube_never_reloads_from_disk():
     assert 'bizzyboat' not in LAUNCH.read_text()
 
 
+def test_every_boat_feeds_the_one_cube_and_runs_no_cube_of_its_own(
+        tmp_path, no_host_checks, included, roster):
+    actions = demo.launch_setup(_setup_context(tmp_path))
+    files = [f for _, f, _ in included]
+    assert files.count('detections_to_pointcloud_launch.py') == len(roster)
+    assert 'cube_bathymetry_launch.py' not in files
+
+    def remaps(entities):
+        for e in entities:
+            if isinstance(e, GroupAction):
+                yield from remaps(e.get_sub_entities())
+            elif isinstance(e, demo.ScopedSetRemap):
+                context = LaunchContext()
+                e.execute(context)
+                yield from context.launch_configurations.get('ros_remaps', [])
+
+    soundings = [dst for src, dst in remaps(actions) if src == 'soundings']
+    # mbes_sim's own 'soundings' goes to original_soundings per boat; the point cloud
+    # of every boat goes to the one CUBE's topic
+    assert soundings.count(demo.demo_cube.SOUNDINGS_TOPIC) == len(roster)
+    assert all(d == demo.demo_cube.SOUNDINGS_TOPIC or d.endswith('/original_soundings')
+               for d in soundings)
+
+
+def test_cell_size_is_the_cube_launchs_argument_not_this_ones():
+    declared = {a.name: a for a in demo.generate_launch_description().entities
+                if isinstance(a, DeclareLaunchArgument)}
+    assert 'cell_size' not in declared
+
+
 # -- the lifecycle guard (issue 96) ----------------------------------------------------------
 
 
@@ -773,7 +803,7 @@ def _setup_context(tmp_path, **overrides):
         'boats': '', 'roster_file': str(ROSTER), 'joystick_config': str(JOYSTICKS),
         'enable_joysticks': 'false', 'enable_nav': 'false', 'nav_composition': 'true',
         'tide_speed_factor': '10',
-        'current_speed': '0.0', 'mbes_grid_file': str(grid), 'cell_size': '1.0',
+        'current_speed': '0.0', 'mbes_grid_file': str(grid),
         'ping_interval': '0.2', 'beam_count': '120', 'swath_angle': '150',
         'lifecycle_guard': 'true',
         'enable_watchdog': 'true', 'idle_timeout': '', 'missing_pad_grace': '',

@@ -58,7 +58,7 @@ boat's ``joy`` topic, so ``joy_to_helm``, ``helm_manager``, ``asv_helm`` and
   colour (these are the CAMP tab names and colours),
 - driving one boat moves only that boat,
 - all four driven at once move, on different courses,
-- every boat's CUBE coverage topics deliver.
+- the one CUBE (``/demo/mbes/cube_bathymetry``) is there and its fused grid delivers.
 
 With ``--nav`` the boats run the navigation stack (``enable_nav:=true``, or ``--nav`` of the
 manager with ``--demo``), and the self-test also checks that every nav2 lifecycle node of every
@@ -103,6 +103,7 @@ import sys
 import time
 
 import check_multi_boat_graph as graph
+from marine_simulation import demo_cube
 from marine_simulation import demo_nav
 from marine_simulation import demo_support
 import yaml
@@ -111,9 +112,12 @@ import yaml
 BOAT_NODES = (
     'asv_helm', 'chart_datum', 'helm_manager', 'joint_state_publisher', 'joy_to_helm',
     'mbes_sim', 'mru_transform', 'platform_sender', 'robot_state_publisher',
-    'sea_surface_estimator', 'sensors/mbes/cube_bathymetry',
-    'sensors/mbes/detections_to_pointcloud',
+    'sea_surface_estimator', 'sensors/mbes/detections_to_pointcloud',
 )
+# The one CUBE of the whole demo (demo_cube_launch.py), outside the boats' namespaces, and
+# the fused grid it publishes: what CAMP draws and the scorer scores.
+CUBE_NODE = demo_cube.CUBE_NODE_NAME
+GRID_TOPIC = demo_cube.GRID_TOPIC
 # With navigation on, every boat also has these (relative to its namespace): mission_manager
 # and the nodes of ben_project11's nav2 bring-up (see marine_simulation.demo_nav).
 NAV_NODES = ('mission_manager', 'lifecycle_manager_navigation') + demo_nav.NAV2_SERVERS \
@@ -356,8 +360,8 @@ class SelfTest:
                  watchdog=None):
         import rclpy
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-        from marine_interfaces.msg import (
-            PlatformList, SonarVisualizationTile, TileCatalog)
+        from grid_map_msgs.msg import GridMap
+        from marine_interfaces.msg import PlatformList
         from sensor_msgs.msg import NavSatFix
         from std_msgs.msg import Bool
 
@@ -400,10 +404,9 @@ class SelfTest:
                     lambda m, b=b: self._on_heartbeat(b, m), 10)
         self.joy_pub = {}
         self.reset_pub = {}
-        self.catalog_entries = {b: None for b in boats}
-        self.tile_count = {b: 0 for b in boats}
-        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
-                             reliability=ReliabilityPolicy.RELIABLE)
+        self.grid_count = 0
+        self.grid_cells = 0
+        self.node.create_subscription(GridMap, GRID_TOPIC, self._on_grid, 10)
         for b in boats:
             self.node.create_subscription(
                 NavSatFix, '/%s/sensors/nav/position' % b,
@@ -412,13 +415,12 @@ class SelfTest:
                 self._joy_type(), '/%s/joy' % b, 10)
             self.reset_pub[b] = self.node.create_publisher(
                 Bool, '/asv_sim/%s/sim_reset' % b, 10)
-            self.node.create_subscription(
-                TileCatalog, '/%s/sensors/mbes/cube_bathymetry/coverage_catalog' % b,
-                lambda m, b=b: self.catalog_entries.__setitem__(b, len(m.entries)), latched)
-            self.node.create_subscription(
-                SonarVisualizationTile, '/%s/sensors/mbes/cube_bathymetry/coverage_tiles' % b,
-                lambda m, b=b: self.tile_count.__setitem__(b, self.tile_count[b] + 1),
-                QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT))
+
+    def _on_grid(self, msg):
+        self.grid_count += 1
+        self.grid_cells = max(self.grid_cells, sum(
+            1 for layer, data in zip(msg.layers, msg.data) if layer == 'elevation'
+            for v in data.data if v == v))     # finite elevation cells (NaN != NaN)
 
     def _on_heartbeat(self, boat, msg):
         for item in msg.values:
@@ -480,7 +482,7 @@ class SelfTest:
     # --- checks -----------------------------------------------------------------
 
     def wait_for_nodes(self, timeout):
-        expected = {'/asv_sim'}
+        expected = {'/asv_sim', CUBE_NODE}
         for b in self.boats:
             expected.update('/%s/%s' % (b, n) for n in self.boat_nodes())
             if self.joysticks:
@@ -493,7 +495,7 @@ class SelfTest:
             missing = expected - present
             if not missing and len(self.fix) == len(self.boats):
                 break
-        self.record('node set (one asv_sim, %d nodes per boat)' % (
+        self.record('node set (one asv_sim, one CUBE, %d nodes per boat)' % (
             len(self.boat_nodes()) + (1 if self.joysticks else 0)),
             not missing, 'missing: %s' % ', '.join(sorted(missing)) if missing else '')
         self.record('every boat publishes a position', len(self.fix) == len(self.boats),
@@ -846,16 +848,16 @@ class SelfTest:
         self.check_nav_active('after the attract mode', timeout=30.0)
 
     def check_coverage(self, timeout):
+        """Check the one fused grid delivers, with mapped cells, after the boats pinged."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.spin(0.5)
-            if all(self.catalog_entries[b] and self.tile_count[b] for b in self.boats):
+            if self.grid_count and self.grid_cells:
                 break
-        for b in self.boats:
-            self.record('%s CUBE coverage topics deliver' % b,
-                        bool(self.catalog_entries[b]) and self.tile_count[b] > 0,
-                        'catalog entries %s, coverage_tiles messages %d'
-                        % (self.catalog_entries[b], self.tile_count[b]))
+        self.record('the fused CUBE grid %s delivers' % GRID_TOPIC,
+                    self.grid_count > 0 and self.grid_cells > 0,
+                    '%d grids, at most %d mapped cells in one' % (self.grid_count,
+                                                                  self.grid_cells))
 
     def check_scorer(self, timeout, centre):
         """

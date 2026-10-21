@@ -80,13 +80,13 @@ def spec():
 def test_the_shipped_configuration_loads_with_the_roster(spec):
     assert spec.name == 'demo_manager' and spec.default_profile == 'demo'
     assert spec.exit_when_all_stopped
-    assert set(spec.groups) == {'discovery', 'boats', 'camp', 'scorer', 'target_area',
+    assert set(spec.groups) == {'discovery', 'boats', 'cube', 'camp', 'scorer', 'target_area',
                                 'keeper', 'layout', 'rqt'}
-    assert spec.profiles['demo'] == ['discovery', 'boats', 'camp', 'scorer', 'target_area',
-                                     'keeper', 'layout', 'rqt']
-    assert spec.profiles['headless'] == ['discovery', 'boats', 'scorer', 'target_area',
+    assert spec.profiles['demo'] == ['discovery', 'boats', 'cube', 'camp', 'scorer',
+                                     'target_area', 'keeper', 'layout', 'rqt']
+    assert spec.profiles['headless'] == ['discovery', 'boats', 'cube', 'scorer', 'target_area',
                                          'keeper']
-    assert spec.profiles['boats'] == ['discovery', 'boats']
+    assert spec.profiles['boats'] == ['discovery', 'boats', 'cube']
 
 
 def test_closing_camp_stops_the_demo_is_expressed_as_follows(spec):
@@ -131,9 +131,11 @@ def test_scorer_is_one_lifecycle_node_at_a_fixed_name(spec):
     scorer = spec.groups['scorer']
     assert scorer.lifecycle.nodes == ['/coverage_assessment']
     params = _scorer_params()
-    assert params['ros__parameters']['source_names'] == roster_names()
-    assert params['ros__parameters']['grid_topics'] == [
-        '/%s/sensors/mbes/grid' % n for n in roster_names()]
+    # the one fused grid of the cube group, which the scorer therefore requires
+    assert params['ros__parameters']['source_names'] == ['fleet']
+    assert params['ros__parameters']['grid_topics'] == ['/demo/mbes/grid']
+    assert params['ros__parameters']['map_frame'] == 'demo_survey'
+    assert 'cube' in scorer.requires
 
 
 def _scorer_params(names=None):
@@ -141,20 +143,20 @@ def _scorer_params(names=None):
     return demo_manager.scorer_parameters(boats)['/**/coverage_assessment']
 
 
-def test_scorer_map_frame_is_the_first_boats_map_frame():
-    """Boats publish earth -> <boat>/map; a plain 'map' left the scorer never assessing."""
+def test_scorer_map_frame_is_the_grids_and_the_tide_is_the_first_boats():
+    """The grid lives in the static demo_survey frame; a plain 'map' would never assess."""
     p = _scorer_params()['ros__parameters']
     first = roster_names()[0]
-    assert p['map_frame'] == first + '/map'
+    assert p['map_frame'] == 'demo_survey'
     assert p['water_surface_frame'] == first + '/map_tide'
     assert p['water_surface_boat_frame'] == first + '/base_link'
 
 
-def test_scorer_map_frame_follows_the_selected_boats():
+def test_scorer_tide_frames_follow_the_selected_boats_and_the_source_does_not():
     second = roster_names()[1]
     p = _scorer_params([second])['ros__parameters']
-    assert p['map_frame'] == second + '/map'
-    assert p['source_names'] == [second]
+    assert p['water_surface_frame'] == second + '/map_tide'
+    assert p['source_names'] == ['fleet'] and p['map_frame'] == 'demo_survey'
 
 
 def test_every_placeholder_in_the_file_is_provided():
@@ -271,8 +273,11 @@ def test_manager_camp_gets_the_private_settings_directory(monkeypatch, tmp_path)
                         'CCOMAutonomousMissionPlanner.conf')
     text = conf.read_text()
     assert 'cache_dir=' in text and demo.cache_dir(str(tmp_path)) in text
+    # the one grid layer is seeded visible, nothing per boat, the tile layer switched off
+    assert demo.grid_layer_key('/demo/mbes/grid') + '\\visible=true' in text
+    assert demo.live_layer_key(demo.LIVE_SOURCE_NAMESPACE) + '\\live_enabled=false' in text
     for name in roster_names():
-        assert demo.live_layer_key(name) + '\\live_enabled=true' in text
+        assert name not in text
 
 
 def test_manager_camp_start_empties_the_tile_cache(monkeypatch, tmp_path):
@@ -406,7 +411,7 @@ def test_main_reports_scorer_parameter_failures_without_a_traceback(
 
 def test_the_scorer_waits_for_the_target_area_and_the_boats(spec):
     scorer = spec.groups['scorer']
-    assert sorted(scorer.requires) == ['boats', 'target_area']
+    assert sorted(scorer.requires) == ['boats', 'cube', 'target_area']
     assert scorer.follows == ['camp']
 
 
@@ -652,7 +657,7 @@ def test_the_default_demo_starts_every_part_with_the_installed_files(run_manager
     assert demo_manager.main(['--no-joysticks']) == 0
     (spec,) = run_manager_spy
     assert spec.default_profile == 'demo'
-    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'keeper',
+    assert spec.profiles['demo'] == ['boats', 'cube', 'camp', 'scorer', 'target_area', 'keeper',
                                      'layout', 'rqt']
     assert 'discovery' not in spec.groups       # peer to peer unless --discovery-server
     share = pathlib.Path(get_package_share_directory('marine_simulation'), 'config')
@@ -679,14 +684,16 @@ def test_no_layout_takes_the_placement_out_of_every_profile(run_manager_spy):
     assert demo_manager.main(['--no-joysticks', '--no-layout']) == 0
     (spec,) = run_manager_spy
     assert all('layout' not in members for members in spec.profiles.values())
-    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'keeper', 'rqt']
+    assert spec.profiles['demo'] == ['boats', 'cube', 'camp', 'scorer', 'target_area', 'keeper',
+                                     'rqt']
 
 
 def test_no_keeper_takes_the_boat_keeper_out_of_every_profile(run_manager_spy):
     assert demo_manager.main(['--no-joysticks', '--no-keeper']) == 0
     (spec,) = run_manager_spy
     assert all('keeper' not in members for members in spec.profiles.values())
-    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'layout', 'rqt']
+    assert spec.profiles['demo'] == ['boats', 'cube', 'camp', 'scorer', 'target_area', 'layout',
+                                     'rqt']
 
 
 def test_the_layout_and_no_layout_switches_exclude_each_other(run_manager_spy, capsys):
@@ -794,10 +801,10 @@ def _boats_arguments(spec):
 
 
 def test_a_declared_boats_launch_argument_reaches_the_boats_group(run_manager_spy):
-    assert demo_manager.main(['--no-joysticks', 'tide_speed_factor:=0', 'cell_size:=2.5']) == 0
+    assert demo_manager.main(['--no-joysticks', 'tide_speed_factor:=0', 'beam_count:=90']) == 0
     (spec,) = run_manager_spy
     arguments = _boats_arguments(spec)
-    assert arguments['tide_speed_factor'] == '0' and arguments['cell_size'] == '2.5'
+    assert arguments['tide_speed_factor'] == '0' and arguments['beam_count'] == '90'
     assert arguments['lifecycle_guard'] is False       # the manager's own settings are intact
     from launch_manager_proto.manager import launch_argument_text
     assert launch_argument_text(arguments['tide_speed_factor']) == '0'
@@ -986,12 +993,15 @@ def test_the_boats_group_leaves_nav2s_own_lifecycle_nodes_to_nav2(spec):
     life = spec.groups['boats'].lifecycle
     name = roster_names()[0]
     found = [n for n in ('/%s/helm_manager' % name, '/%s/mission_manager' % name,
-                         '/%s/sensors/mbes/cube_bathymetry' % name,
+                         '/%s/sensors/mbes/detections_to_pointcloud' % name,
+                         '/demo/mbes/cube_bathymetry',
                          '/%s/controller_server' % name, '/%s/bt_task_navigator' % name,
                          '/%s/global_costmap/global_costmap' % name)
              if re.search(life.match, n) and not re.search(life.exclude, n)]
+    # the one CUBE is the cube group's lifecycle node, not a boat's
     assert found == ['/%s/helm_manager' % name, '/%s/mission_manager' % name,
-                     '/%s/sensors/mbes/cube_bathymetry' % name]
+                     '/%s/sensors/mbes/detections_to_pointcloud' % name]
+    assert spec.groups['cube'].lifecycle.nodes == ['/demo/mbes/cube_bathymetry']
 
 
 def test_enable_nav_is_owned_by_the_manager_so_an_extra_one_is_refused(spec):

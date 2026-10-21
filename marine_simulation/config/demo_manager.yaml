@@ -37,7 +37,7 @@ groups:
     restart: never
 
   boats:
-    description: the boats, their sonars and CUBE chains (demo_boats_launch.py)
+    description: the boats and their sonars (demo_boats_launch.py); the CUBE is the cube group
     launch: {package: marine_simulation, file: demo_boats_launch.py}
     arguments:
       boats: {type: string, default: '${boats}'}
@@ -58,6 +58,23 @@ groups:
       expect: ${boats_expect}
       target: active
     ready: {timeout: 180}
+    restart: on-failure
+
+  cube:
+    description: the one fused CUBE grid of every boat's soundings (demo_cube_launch.py)
+    launch: {package: marine_simulation, file: demo_cube_launch.py}
+    arguments:
+      # The same file CAMP opens and the scorer scores against: the grid's window is
+      # centred on it and sized to it (plus window_margin_m).
+      target_area_file: {type: string, default: '${target_file}'}
+    # The boats publish into it, but it needs nothing of theirs to start (a cloud that
+    # arrives before its TF is known is dropped with a warning, the next one is folded in);
+    # it stops with CAMP like the scorer.
+    requires: [discovery]
+    follows: [camp]
+    lifecycle:
+      nodes: [/demo/mbes/cube_bathymetry]
+      target: active
     restart: on-failure
 
   camp:
@@ -96,8 +113,9 @@ groups:
     launch: {package: coverage_assessment, file: coverage_assessment_launch.py}
     arguments:
       params_file: {type: string, default: '${scorer_params}'}
-    # The scorer scores against the target area, so that is published first.
-    requires: [boats, target_area]
+    # The scorer scores against the target area, so that is published first, and folds in
+    # the one CUBE's grid.
+    requires: [boats, target_area, cube]
     follows: [camp]
     lifecycle:
       nodes: [/coverage_assessment]
@@ -150,8 +168,8 @@ groups:
 
 profiles:
   # everything the event needs
-  demo: [discovery, boats, camp, scorer, target_area, keeper, layout, rqt]
+  demo: [discovery, boats, cube, camp, scorer, target_area, keeper, layout, rqt]
   # the boats and the scorer without a display (live checks, a head-less laptop)
-  headless: [discovery, boats, scorer, target_area, keeper]
-  # only the boats (what demo_boats_selftest.py drives)
-  boats: [discovery, boats]
+  headless: [discovery, boats, cube, scorer, target_area, keeper]
+  # only the boats and their grid (what demo_boats_selftest.py drives)
+  boats: [discovery, boats, cube]

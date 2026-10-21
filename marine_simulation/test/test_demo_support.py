@@ -66,8 +66,8 @@ needs_scorer = pytest.mark.skipif(not _installed('coverage_assessment'),
 
 
 POLYGON = str(CONFIG / 'demo_target_polygon_camp.json')
-LIVE_DEFAULTS = demo.live_layer_defaults(
-    demo.parse_profile((CONFIG / 'demo_camp_profile.conf').read_text())['LiveCoverageLayer'])
+GRID_DEFAULTS = demo.colour_layer_defaults(
+    demo.parse_profile((CONFIG / 'demo_camp_profile.conf').read_text())['BathymetryGridLayer'])
 
 
 def _boat(name, index=0, lat=43.0, lon=-70.7):
@@ -133,9 +133,27 @@ def test_web_mercator_matches_camps_formula():
 # --- the profile --------------------------------------------------------------------
 
 def test_live_layer_key_matches_what_camp_writes():
-    # Copied from a real CAMP settings file.
-    assert demo.live_layer_key('bluefin') == \
+    # Copied from a real CAMP settings file (a per-boat CUBE of an earlier demo).
+    assert demo.live_layer_key('/bluefin/sensors/mbes/cube_bathymetry') == \
         'live%3A%252Fbluefin%252Fsensors%252Fmbes%252Fcube_bathymetry'
+
+
+def test_grid_layer_key_is_camps_item_id_with_the_topic():
+    # GridMap::readSettings groups under MapItem/<itemID>, itemID = CAMP/Layers/ + topic;
+    # QSettings turns the path's slashes into INI backslashes and drops the doubled one.
+    assert demo.grid_layer_key('/demo/mbes/grid') == 'CAMP\\Layers\\demo\\mbes\\grid'
+    with pytest.raises(ValueError, match='fully qualified'):
+        demo.grid_layer_key('grid')
+
+
+def test_the_grid_layer_key_is_read_back_by_qt_as_camp_opens_the_group(tmp_path):
+    qtcore = pytest.importorskip('PyQt5.QtCore')
+    path = tmp_path / 'p.conf'
+    path.write_text('[MapItem]\n%s\\visible=false\n' % demo.grid_layer_key('/demo/mbes/grid'))
+    settings = qtcore.QSettings(str(path), qtcore.QSettings.IniFormat)
+    settings.beginGroup('MapItem')
+    settings.beginGroup('CAMP/Layers//demo/mbes/grid')     # exactly what itemID() yields
+    assert settings.contains('visible') and settings.value('visible', type=bool) is False
 
 
 def test_the_shipped_template_parses_and_has_no_generated_section():
@@ -145,7 +163,15 @@ def test_the_shipped_template_parses_and_has_no_generated_section():
     assert 'seeded=true' in sections['BackgroundTileLayers']
 
 
-def test_profile_has_the_view_and_a_live_layer_per_boat():
+def _layer_values(profile_text, key):
+    """Return the keys under one ``MapItem`` group of a generated profile, as text."""
+    prefix = key + '\\'
+    return dict(line[len(prefix):].split('=', 1)
+                for line in demo.parse_profile(profile_text)['MapItem']
+                if line.startswith(prefix))
+
+
+def test_profile_has_the_view_and_the_one_grid_layer_and_nothing_per_boat():
     template = (CONFIG / 'demo_camp_profile.conf').read_text()
     boats = [_boat('one'), _boat('two')]
     text = demo.build_profile(template, boats, 43.0743, -70.7105, 1.25)
@@ -155,39 +181,33 @@ def test_profile_has_the_view_and_a_live_layer_per_boat():
     assert sections['MapView'][1] == r'mapView\scale=1.25'
     assert sections['MapView'][0].replace(r'mapView\center', 'mapCenter') == \
         sections['MainWindow'][0]
-    for name in ('one', 'two'):
-        key = demo.live_layer_key(name)
-        assert '%s\\live_enabled=true' % key in sections['MapItem']
-        assert '%s\\visible=true' % key in sections['MapItem']
+    grid = _layer_values(text, demo.grid_layer_key(demo.demo_cube.GRID_TOPIC))
+    assert grid['visible'] == 'true'
+    for topic in demo.HIDDEN_GRID_TOPICS:
+        assert _layer_values(text, demo.grid_layer_key(topic)) == {'visible': 'false'}
+    live = _layer_values(text, demo.live_layer_key(demo.LIVE_SOURCE_NAMESPACE))
+    assert live == {'live_enabled': 'false', 'visible': 'false'}
+    assert 'one' not in text and 'two' not in text        # nothing is seeded per boat
     # The fixed part is still there.
     assert 'openstreetmap\\visible=true' in sections['MapItem']
-    assert len(sections['MapItem']) == 4 + 2 * (2 + len(LIVE_DEFAULTS))
+    assert len(sections['MapItem']) == 4 + (1 + len(GRID_DEFAULTS)) + \
+        len(demo.HIDDEN_GRID_TOPICS) + 2
 
 
-def _live_layer_values(profile_text, boat):
-    """Return the live layer keys of ``boat`` in a generated profile, as text."""
-    prefix = demo.live_layer_key(boat) + '\\'
-    return dict(line[len(prefix):].split('=', 1)
-                for line in demo.parse_profile(profile_text)['MapItem']
-                if line.startswith(prefix))
-
-
-def test_every_boats_live_layer_is_seeded_with_the_fixed_range_and_the_colormap():
+def test_the_grid_layer_is_seeded_with_the_fixed_range_and_the_colormap():
     template = (CONFIG / 'demo_camp_profile.conf').read_text()
     boats = roster_module.load_roster(str(CONFIG / 'demo_roster.yaml'))
     text = demo.build_profile(template, boats, 43.0743, -70.7105, 1.25)
-    assert 'LiveCoverageLayer' not in demo.parse_profile(text)     # not a CAMP section
-    assert len(boats) >= 2
-    for boat in boats:
-        values = _live_layer_values(text, boat.name)
-        assert values['live_enabled'] == 'true' and values['visible'] == 'true'
-        assert values['colormap'] == 'viridis'
-        assert values['range_mode'] == 'manual'         # not CAMP's data-driven auto range
-        low, high = float(values['range_min']), float(values['range_max'])
-        # 0 to 30 m of depth, the Ping Profile's range, as ellipsoid heights (positive up):
-        # the deep end is range_min, and the sea surface (about -29.4 m at Portsmouth) is the top
-        assert high - low == pytest.approx(30.0)
-        assert -31.0 < high < -28.0
+    assert 'BathymetryGridLayer' not in demo.parse_profile(text)     # not a CAMP section
+    values = _layer_values(text, demo.grid_layer_key(demo.demo_cube.GRID_TOPIC))
+    assert values['visible'] == 'true'
+    assert values['colormap'] == 'viridis'
+    assert values['range_mode'] == 'manual'         # not CAMP's data-driven auto range
+    low, high = float(values['range_min']), float(values['range_max'])
+    # 0 to 30 m of depth, the Ping Profile's range, as ellipsoid heights (positive up): the
+    # deep end is range_min, and the sea surface (about -29.4 m at Portsmouth) is the top
+    assert high - low == pytest.approx(30.0)
+    assert -31.0 < high < -28.0
 
 
 def test_the_seeded_colormap_is_one_marine_colormap_registers():
@@ -202,28 +222,32 @@ def test_the_seeded_colormap_is_one_marine_colormap_registers():
         pytest.skip('marine_colormap is not in this workspace')
     names = set(re.findall(r'(?:even|Palette)\("(\w+)"', source.read_text()))
     assert len(names) >= 8
-    seeded = [line for line in LIVE_DEFAULTS if line.startswith('colormap=')]
+    seeded = [line for line in GRID_DEFAULTS if line.startswith('colormap=')]
     assert seeded and seeded[0].split('=', 1)[1] in names
 
 
-def test_the_live_layer_seed_is_read_back_by_qt_as_camp_reads_it(tmp_path):
+def test_the_grid_layer_seed_is_read_back_by_qt_as_camp_reads_it(tmp_path):
     qtcore = pytest.importorskip('PyQt5.QtCore')
     template = (CONFIG / 'demo_camp_profile.conf').read_text()
     path = tmp_path / 'p.conf'
     path.write_text(demo.build_profile(template, [_boat('one')], 43.074296, -70.7105, 0.9))
     settings = qtcore.QSettings(str(path), qtcore.QSettings.IniFormat)
     settings.beginGroup('MapItem')
-    settings.beginGroup(demo.live_layer_key('one').replace('%3A', ':').replace('%25', '%'))
+    settings.beginGroup('CAMP/Layers/' + demo.demo_cube.GRID_TOPIC)   # GridMap::itemID()
     assert settings.value('range_mode') == 'manual' and settings.value('colormap') == 'viridis'
     assert settings.contains('range_min') and settings.contains('range_max')
+    assert settings.value('visible', type=bool) is True
     # CAMP calls QVariant::toFloat(&ok) on these; a plain number string converts
     low = settings.value('range_min', type=float)
     high = settings.value('range_max', type=float)
     assert high - low == pytest.approx(30.0, abs=1e-4)
+    settings.endGroup()
+    settings.beginGroup('CAMP/Layers/' + demo.demo_cube.COVERAGE_GRID_TOPIC)
+    assert settings.value('visible', type=bool) is False
 
 
 @pytest.mark.parametrize('lines, message', [
-    (['volume=11'], 'not a live layer key'),
+    (['volume=11'], 'not a layer colour key'),
     (['colormap=viridis', 'colormap=turbo'], 'set twice'),
     (['range_mode=sometimes'], 'range_mode'),
     (['range_mode=manual', 'range_min=-5'], 'range_min and range_max'),
@@ -232,14 +256,15 @@ def test_the_live_layer_seed_is_read_back_by_qt_as_camp_reads_it(tmp_path):
     (['range_mode=manual', 'range_min=nan', 'range_max=2'], 'below range_max'),
     (['colormap='], 'colormap is empty'),
 ])
-def test_a_bad_live_layer_seed_is_refused(lines, message):
+def test_a_bad_grid_layer_seed_is_refused(lines, message):
     with pytest.raises(ValueError, match=message):
-        demo.live_layer_defaults(lines)
+        demo.colour_layer_defaults(lines)
 
 
-def test_without_a_live_layer_section_the_layers_keep_camps_own_defaults():
+def test_without_a_grid_layer_section_the_layer_keeps_camps_own_defaults():
     text = demo.build_profile('', [_boat('one')], 43.0, -70.0, 1.0)
-    assert sorted(_live_layer_values(text, 'one')) == ['live_enabled', 'visible']
+    assert _layer_values(text, demo.grid_layer_key(demo.demo_cube.GRID_TOPIC)) == \
+        {'visible': 'true'}
 
 
 def test_profile_reads_back_the_same_view_in_qt(tmp_path):
@@ -252,12 +277,14 @@ def test_profile_reads_back_the_same_view_in_qt(tmp_path):
     assert (point.x(), point.y()) == pytest.approx(demo.web_mercator(43.074296, -70.7105))
     assert float(settings.value('MainWindow/mapScale')) == 0.9
     assert settings.value('MapView/mapView/center') == point
-    key = demo.live_layer_key('one')
     settings.beginGroup('MapItem')
+    settings.beginGroup('CAMP/Layers/' + demo.demo_cube.GRID_TOPIC)
+    assert settings.value('visible', type=bool) is True
+    settings.endGroup()
+    key = demo.live_layer_key(demo.LIVE_SOURCE_NAMESPACE)
     settings.beginGroup(key.replace('%3A', ':').replace('%25', '%'))
     # QSettings decodes the percent escapes of group names itself.
-    assert settings.value('visible') == 'true' or settings.value('visible') is True
-    assert settings.value('live_enabled') in ('true', True)
+    assert settings.value('live_enabled', type=bool) is False
 
 
 @pytest.mark.parametrize('section', ['MainWindow', 'MapView'])
@@ -385,10 +412,12 @@ TEMPLATE = {'/**/coverage_assessment': {'ros__parameters': {
 def test_scorer_parameters_follow_the_boats_not_the_template():
     out = demo.scorer_parameters(TEMPLATE, [_boat('one'), _boat('two', 1)])
     p = out['/**/coverage_assessment']['ros__parameters']
-    assert p['grid_topics'] == ['/one/sensors/mbes/grid', '/two/sensors/mbes/grid']
-    assert p['source_names'] == ['one', 'two']
+    # one fused grid, one source, in the grid's fixed frame; the tide off the first boat
+    assert p['grid_topics'] == ['/demo/mbes/grid']
+    assert p['source_names'] == ['fleet']
     assert (p['map_frame'], p['water_surface_frame'], p['water_surface_boat_frame']) == \
-        ('one/map', 'one/map_tide', 'one/base_link')
+        ('demo_survey', 'one/map_tide', 'one/base_link')
+    assert p['cell_size'] == demo.demo_cube.DEFAULT_CELL_SIZE    # CUBE maps at the same cell
     assert p['survey_area_topic'] == '/survey_area' and p['max_areas'] == 20
     assert 'zzz' not in yaml.safe_dump(out)
 
@@ -412,8 +441,7 @@ def test_the_installed_scorer_example_is_a_usable_template(tmp_path, roster):
                             'config', 'coverage_assessment.yaml')
     path = demo.write_scorer_parameters(template, roster, str(tmp_path))
     p = yaml.safe_load(open(path))['/**/coverage_assessment']['ros__parameters']
-    assert p['source_names'] == [b.name for b in roster]
-    assert 'grid_topics' in p
+    assert p['source_names'] == ['fleet'] and p['grid_topics'] == ['/demo/mbes/grid']
 
 
 def _fake_proc(tmp_path, commands):
@@ -559,8 +587,9 @@ def test_camp_actions_seed_the_private_settings_and_empty_the_tile_cache(
     conf = pathlib.Path(demo.settings_root(str(tmp_path)), 'UNH-CCOMJHC',
                         'CCOMAutonomousMissionPlanner.conf').read_text()
     assert 'cache_dir=' in conf and demo.cache_dir(str(tmp_path)) in conf
-    for boat in roster:
-        assert demo.live_layer_key(boat.name) + '\\live_enabled=true' in conf
+    assert demo.grid_layer_key(demo.demo_cube.GRID_TOPIC) + '\\visible=true' in conf
+    assert demo.live_layer_key(demo.LIVE_SOURCE_NAMESPACE) + '\\live_enabled=false' in conf
+    assert not any(boat.name in conf for boat in roster)
     assert not (cache / 'old_tile.bin').exists() and (cache / demo.ROOT_MARKER).is_file()
 
 

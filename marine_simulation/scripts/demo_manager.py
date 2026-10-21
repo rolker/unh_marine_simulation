@@ -69,7 +69,8 @@ import yaml
 # Lifecycle nodes each boat runs (counted from a live run of demo_boats_launch.py). The
 # manager calls the boats READY only once it has seen this many per boat, so a node that
 # never appeared is reported ("N of M expected lifecycle nodes seen") instead of ignored.
-MIN_LIFECYCLE_NODES_PER_BOAT = 9
+# The CUBE is not per boat (the cube group runs the one for all of them).
+MIN_LIFECYCLE_NODES_PER_BOAT = 8
 
 
 def boats_regex(names: Sequence[str]) -> str:
@@ -85,10 +86,10 @@ def scorer_template_path() -> str:
 
 def scorer_parameters(boats: Sequence, template: dict = None) -> dict:
     """
-    Return the coverage_assessment parameters scoring these boats' CUBE grids.
+    Return the coverage_assessment parameters scoring the one fused CUBE grid.
 
-    The scorer's ``map_frame`` is the first boat's map frame (the boats publish
-    ``earth -> <boat>/map``, never a plain ``map``) and its tide frames are that boat's too.
+    The scorer's ``map_frame`` is the grid's fixed ``demo_survey`` frame (``demo_cube``);
+    its tide frames are the first boat's (every boat sees the same simulated tide).
     """
     if template is None:
         with open(scorer_template_path()) as f:

@@ -32,8 +32,10 @@ Launch the demo boats: several simulated boats at once, with or without a naviga
 
 The boats come from ``config/demo_roster.yaml`` (the only place their names
 appear). Each boat gets its own ROS namespace and TF frame prefix, its own
-helm, sonar and CUBE chain, and optionally a joystick. One shared ``asv_sim``
-node simulates all of them. See ``marine_simulation/README.md``.
+helm and sonar, and optionally a joystick. One shared ``asv_sim`` node simulates
+all of them, and every boat's soundings go to the one CUBE of ``demo_cube_launch.py``
+(``marine_simulation.demo_cube``), not to a CUBE per boat. See
+``marine_simulation/README.md``.
 
 The checks that stop a mis-wired demo from starting are plain functions at
 module level (``load_roster``, ``select_boats``, ``assign_joysticks``,
@@ -71,6 +73,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 from launch_ros.utilities.evaluate_parameters import evaluate_parameter_dict
 # The roster lives in the package so the launch manager can import it too.
+from marine_simulation import demo_cube
 from marine_simulation import demo_nav
 from marine_simulation import demo_support
 from marine_simulation.roster import Boat
@@ -98,8 +101,9 @@ GEOID_GRID = os.path.join('geoid', 'us_noaa_g2018u0.tif')
 VDATUM_DIR = 'vdatum'
 
 # Lifecycle nodes each boat runs (counted from a live run; demo_manager.py checks that its own
-# copy of this number agrees). The guard below waits for this many per boat.
-LIFECYCLE_NODES_PER_BOAT = 9
+# copy of this number agrees). The guard below waits for this many per boat. The CUBE is not
+# among them since it is one node for all boats (demo_cube_launch.py).
+LIFECYCLE_NODES_PER_BOAT = 8
 # The guard leaves a node alone until its state has been quiet this long, so a slow launch
 # chain (which sends its transitions unconditionally) is never raced; rclpy lifecycle nodes
 # die on a transition that is invalid for their state.
@@ -554,21 +558,16 @@ def boat_actions(
             _include('mbes_sim', 'launch', 'mbes_sim_launch.py'),
         ]),
 
-        # Detections -> point cloud -> CUBE, in <n>/sensors/mbes.
+        # Detections -> point cloud, in <n>/sensors/mbes; the cloud goes to the one CUBE of
+        # the whole demo (demo_cube_launch.py), which fuses every boat's soundings.
         GroupAction([
             PushROSNamespace('sensors/mbes'),
-            GroupAction([
-                *_frame_parameters(boat, base_link_frame='base_link',
-                                   level_frame='base_link_north_up',
-                                   tide_frame='map_tide'),
-                ScopedSetRemap(src='odom', dst=odom),
-                _include('cube_bathymetry', 'launch', 'detections_to_pointcloud_launch.py'),
-            ]),
-            GroupAction([
-                *_frame_parameters(boat, map_frame='map', base_link_frame='base_link'),
-                ScopedSetParameter(name='cell_size', value=settings['cell_size']),
-                _include('cube_bathymetry', 'launch', 'cube_bathymetry_launch.py'),
-            ]),
+            *_frame_parameters(boat, base_link_frame='base_link',
+                               level_frame='base_link_north_up',
+                               tide_frame='map_tide'),
+            ScopedSetRemap(src='odom', dst=odom),
+            ScopedSetRemap(src='soundings', dst=demo_cube.SOUNDINGS_TOPIC),
+            _include('cube_bathymetry', 'launch', 'detections_to_pointcloud_launch.py'),
         ]),
     ]
 
@@ -739,7 +738,6 @@ def launch_setup(context, *args, **kwargs):
         # tan(swath/2) is the half width per metre of depth; 180 is infinite, so the
         # bound is exclusive at the top.
         'swath_angle': parse_swath_angle(arg('swath_angle')),
-        'cell_size': parse_float(arg('cell_size'), 'cell_size', positive=True),
         'mbes_grid_file': mbes_grid_file,
         'deadzone': 0.1,
         'autorepeat_rate': 10.0,
@@ -870,8 +868,6 @@ def generate_launch_description():
                 'Ground-truth bathymetry GeoTIFF sampled by the simulated multibeams. Empty '
                 '(default): $MBES_DEMO_GRID, else the demo truth grid at %s when it exists, '
                 'else the packaged 5 m chart grid.' % DEMO_GRID),
-        declare('cell_size', TextSubstitution(text='1.0'),
-                'CUBE grid cell size in metres.'),
         declare('ping_interval', TextSubstitution(text='0.2'),
                 'Seconds between simulated multibeam pings.'),
         declare('beam_count', TextSubstitution(text='120'),

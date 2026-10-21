@@ -143,7 +143,7 @@ is fitted to the target area, see below).
 ```bash
 run_demo.sh tide_speed_factor:=1 current_speed:=0.3
 run_demo.sh --boats bluefin,clownfish tide_speed_factor:=0
-ros2 run marine_simulation demo_manager.py --profile headless cell_size:=2 ping_interval:=0.5
+ros2 run marine_simulation demo_manager.py --profile headless beam_count:=30 ping_interval:=0.5
 ```
 
 Each name is checked against what `demo_boats_launch.py` itself declares (read from the launch
@@ -191,20 +191,29 @@ symlink, and only when they hold the marker file the demo writes. The file is
 `config/demo_camp_profile.conf` (OpenStreetMap as the only background map) plus,
 generated at launch:
 
-- **the live coverage layers' colormap and range.** The profile's `[LiveCoverageLayer]` section
-  (not a CAMP section: it is copied into every boat's layer) seeds each layer with
+- **the one bathymetry grid layer's colormap and range.** CAMP makes a map layer of every
+  `grid_map_msgs/GridMap` topic it discovers (keyed `CAMP\Layers\<topic>` in its settings), and
+  the demo's one CUBE (see [One CUBE, one grid](#one-cube-one-grid)) publishes the fused
+  surface of every boat on `/demo/mbes/grid`. The profile's `[BathymetryGridLayer]` section (not
+  a CAMP section: it is written into that layer's `MapItem` group) seeds it visible with
   `colormap=viridis` and a **manual** range of -59.4 to -29.4 m, written on every start (what
   the operator changes in CAMP's colormap menu is not kept, only the window and view are). CAMP
-  reads these keys per layer in `SonarLiveCacheLayer::readSettings`: `colormap`, `range_mode`
-  (`manual`; without it CAMP tracks the data), `range_min`, `range_max`, `visible`,
-  `live_enabled`. The numbers are negative because the live layer colours the tiles' `depth`
-  band, which is the seabed's WGS84 ellipsoid height in metres, positive up (see the
-  `cube_bathymetry` README), not a depth: over 17 m of water at Portsmouth it reads about -46 m.
-  The sea surface is at about -29.4 m there (measured from a demo run's tile cache against the
-  chart grid), so -29.4 down to -59.4 is 0 to 30 m of water, the Ping Profile's range, with the
-  deep end first: viridis then runs dark (deep) to light yellow (shallow), a perceptually uniform
-  ramp whose luminance rises monotonically. The surface height is a property of the Portsmouth
-  site (geoid separation), so another site needs its own two numbers.
+  reads these keys in `GridMap::readSettings`: `colormap`, `range_mode` (`manual`; without it
+  CAMP stretches the palette over each message's own extents, so the colours would shift as
+  the survey grows), `range_min`, `range_max`, `visible`. The numbers are negative because the
+  grid's `elevation` layer is the seabed's height in the `demo_survey` frame, which like every
+  `<boat>/map` is anchored at WGS84 ellipsoid altitude 0 (`mru_transform`'s `MapFrame`), so it
+  is the ellipsoid height in metres, positive up, not a depth: over 17 m of water at Portsmouth
+  it reads about -46 m. The sea surface is at about -29.4 m there (measured from a demo run's
+  tiles against the chart grid), so -29.4 down to -59.4 is 0 to 30 m of water, the Ping
+  Profile's range, with the deep end first: viridis then runs dark (deep) to light yellow
+  (shallow), a perceptually uniform ramp whose luminance rises monotonically. The surface height
+  is a property of the Portsmouth site (geoid separation), so another site needs its own two
+  numbers. The other GridMap topics CAMP would also show, the CUBE's `tiles` and the scorer's
+  `coverage_grid`, are written `visible=false`, and the CUBE's live coverage (tile) layer, which
+  CAMP makes of its `coverage_catalog`, is written switched off and hidden: the demo draws the
+  grid, not the over-the-horizon tile stream (a 5 s catalog, best-effort pushes, catch-up
+  requests), so a ping shows on the map within the grid publish interval (0.5 s) plus the render.
 
 - **what CAMP remembers.** When CAMP closes it saves its window (`MainWindow/geometry`,
   `MainWindow/state`, which include maximised or not) and its map view
@@ -236,15 +245,12 @@ generated at launch:
   on every start. What the helper sees can differ: CAMP applies the centre at its
   first window size and the window is then maximised, which may shift the
   map (rolker/camp#242). Check the view at the rehearsal.
-- one live coverage layer per roster boat, switched on (`live_enabled` and
-  `visible`), keyed by `/<boat>/sensors/mbes/cube_bathymetry`.
+- nothing per boat: the boats' platforms come from `/marine/platforms` and need no settings.
 
 Everything else CAMP would restore (chart, raster and vector lists) is left out on purpose,
 so exactly these layers show and nothing else. The window size, position and panel
 arrangement are CAMP's own, saved and restored as described above; the window layout below
-does not place CAMP. The ROS-driven layers (boat
-platforms, which come from `/marine/platforms`) need no settings. Colormap and
-range of the live layers are CAMP's defaults.
+does not place CAMP.
 
 Known limits of this approach:
 
@@ -255,8 +261,9 @@ Known limits of this approach:
 - The fitted view assumes CAMP's panel and bars take 15 % of the width and 200 px of the
   height; check at the rehearsal that the whole polygon shows with a margin, and set
   `scale` in `config/demo_camp_view.yaml` if it does not.
-- The live layer key pattern was read from a real CAMP settings file; the
-  rehearsal confirms it matches this graph.
+- The grid layer key (`CAMP\Layers\demo\mbes\grid`) follows CAMP's `GridMap::itemID()` and was
+  checked by reading the settings back with Qt; the live layer key pattern was read from a real
+  CAMP settings file. The rehearsal confirms both match this graph.
 - The file is only the first source of truth for the layers: an operator who
   changes them in CAMP during the demo changes only that run.
 - `camp_launch.py` takes no arguments, so `demo_camp_launch.py` starts the CAMP
@@ -269,7 +276,7 @@ that are run (`--boats`, `--roster`); for the whole roster it is the shipped
 `config/demo.perspective`: **Survey Coverage** (`rqt_coverage/CoveragePlugin`, topic
 `coverage_assessment`) and one **Ping Profile** (`rqt_ping_profile/PingProfilePlugin`) per roster
 boat, titled with the boat's name, on the full topic `/<boat>/sensors/mbes/detections`, fixed
-depth range 0 to 30 m (the range the live coverage layer in CAMP uses, so the two displays
+depth range 0 to 30 m (the range the bathymetry grid layer in CAMP uses, so the two displays
 cover the same 30 m of water at Portsmouth; the numbers differ, see above; the plugin draws
 the platform's colour itself). The file is generated from the roster by
 `python3 -m marine_simulation.demo_perspective config/demo_roster.yaml config/demo.perspective`,
@@ -447,9 +454,9 @@ target; a file the publisher refuses makes `target_area` `FAILED` and the scorer
 **The demo scores on a 2 m lattice.** The scorer refuses a target area whose bounding box has
 more than `max_raster_cells` (1,000,000) lattice cells. The shipped polygon (1.77 km², a box of
 about 1408 x 1774 m) is 2.5 million cells at the example's 1 m and about 625,000 at 2 m, so the
-generated scorer parameters set `cell_size: 2.0` (`demo_support.DEMO_SCORER_CELL_SIZE`). CUBE
-itself keeps mapping at the boats launch's `cell_size` (1 m); this only sets how finely the
-scorer rasterises the target. A test fails if the shipped polygon no longer fits, so a larger
+generated scorer parameters set `cell_size: 2.0` (`demo_support.DEMO_SCORER_CELL_SIZE`), the
+cell the one CUBE maps at too (`demo_cube_launch.py`'s `cell_size`), so the scorer never
+resamples. A test fails if the shipped polygon no longer fits, so a larger
 polygon (or a smaller scoring cell) is caught in CI and not at the event. For your own
 target, check the box: (north-south metres / cell) x (east-west metres / cell) must stay
 under 1,000,000.
@@ -493,7 +500,8 @@ ros2 run marine_simulation demo_boats_selftest.py --start-launch
 ros2 run marine_simulation demo_manager.py --no-layout
 ```
 
-The launch starts about 50 processes and other ROS machines on the network
+The launch starts about 47 processes (the one CUBE is the `cube` group's, not a boat's) and
+other ROS machines on the network
 may share the default ROS domain, so run the demo, the self-test and any
 `ros2 topic` checks on a private `ROS_DOMAIN_ID` and leave discovery at its
 default (see the self-test notes below for why not `ROS_LOCALHOST_ONLY`).
@@ -511,8 +519,9 @@ TF frame prefix and these nodes (the lifecycle ones start from the same per-node
 launch files the real boats use): `robot_state_publisher`, `joint_state_publisher`, `mru_transform`,
 `sea_surface_estimator`, `chart_datum`, `asv_helm`, `helm_manager`,
 `platform_sender`, `mbes_sim`, `detections_to_pointcloud` (in `<boat>/sensors/mbes`),
-`cube_bathymetry` (same namespace), `joy_to_helm`, and with joysticks on a
-`joy_node` (the `joy_linux` driver). There is no `udp_bridge`, `command_bridge` or
+`joy_to_helm`, and with joysticks on a `joy_node` (the `joy_linux` driver). There is no CUBE
+per boat: every boat's point cloud goes to the one `cube_bathymetry` of the whole demo (see
+[One CUBE, one grid](#one-cube-one-grid)). There is no `udp_bridge`, `command_bridge` or
 `s57_grids`; `mission_manager` and nav2 run only with `enable_nav`
 (see [The navigation stack](#the-navigation-stack)).
 
@@ -534,7 +543,6 @@ The venue is Portsmouth Harbour. The simulated multibeams sample the demo truth 
 | `tide_speed_factor` | `10` | Tide speed multiplier (10 = about a 75 minute cycle, 0 = a frozen tide). |
 | `current_speed` | `0.0` | Water current in m/s. `asv_sim` itself defaults to 1.0 m/s toward 090, which drifts an undriven boat east at about 2 knots. |
 | `mbes_grid_file` | empty | Ground-truth bathymetry the simulated multibeams sample. Empty means `$MBES_DEMO_GRID`, else `~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif` when it exists, else `mbes_sim/data/US5NH02M.tiff` (the launch prints which and why, on stderr). An explicit path must be a file. |
-| `cell_size` | `1.0` | CUBE cell size in metres. |
 | `ping_interval` | `0.2` | Seconds between simulated multibeam pings. |
 | `beam_count` | `120` | Beams per ping. |
 | `swath_angle` | `150` | Full swath angle of the simulated multibeam in degrees, more than 0 and less than 180 (`mbes_sim` alone defaults to 120). The swath half width is depth times tan(angle / 2): at 150 degrees a boat in 13 m of water paints a strip about 96 m wide, against 45 m at 120. Live on each boat: `ros2 param set /<boat>/mbes_sim swath_angle 160.0`. |
@@ -549,7 +557,7 @@ a `jsN` node (the `-event-joystick` link), `when_missing` is anything but
 `refuse` or `wait`, `joy_linux` is not installed,
 `deadzone` is outside [0, 1) or `autorepeat_rate` is 2 Hz or less, a boolean
 argument is anything but `true`/`1`/`yes`/`on` or `false`/`0`/`no`/`off`,
-an explicit `mbes_grid_file` (or `$MBES_DEMO_GRID`) is not a file, `cell_size`, `beam_count` or `ping_interval` is
+an explicit `mbes_grid_file` (or `$MBES_DEMO_GRID`) is not a file, `beam_count` or `ping_interval` is
 not positive (or not finite), `swath_angle` is not between 0 and 180 (both excluded), `tide_speed_factor` or `current_speed` is negative
 (or not finite; 0 is allowed for both), the datum grids above are missing, or
 `enable_nav` is true and `mission_manager`, `ben_project11` or `nav2_bringup` is not installed. It also refuses a truth grid GDAL cannot read or whose CRS is not projected in metres, and prints a warning for every boat whose start position has no water in the grid (the sonar publishes nothing there).
@@ -637,6 +645,38 @@ full_mode_factor 0.6`); see `joy_to_helm/README.md` in `unh_marine_autonomy`.
 6. Drive each boat in turn and confirm it is the boat with the matching colour in CAMP; unplug and replug one pad and confirm it still drives the same boat (unverified until the dry run: `joy_linux` is expected to re-open the device itself, and the launch does not respawn the node).
 7. Press every button while driving: nothing may change (the mode and drive buttons are all `-1` in `config/demo_params.yaml`). Before that config, B and X asked for a piloting mode change that nothing handled and stopped the helm until the next heartbeat.
 
+### One CUBE, one grid
+
+The demo fuses every boat's soundings into **one** `cube_bathymetry` node, the launch
+manager's `cube` group (`demo_cube_launch.py`, `marine_simulation.demo_cube`), rather than a
+CUBE per boat. Each boat still runs its own `mbes_sim` and `detections_to_pointcloud` (the
+cloud needs the boat's own base link, level and tide frames), but every cloud is published on
+`/demo/mbes/soundings` and CUBE transforms each from its own frame to `earth` through TF, so
+four boats in four map frames land on one surface and overlapping swaths improve the
+estimate instead of sitting on four separate ones. The grid is expressed in, and its window
+centred on, a fixed frame `demo_survey`: a level east-north-up frame at the centre of the
+target area's bounding box at ellipsoid altitude 0 (the convention `mru_transform` anchors
+every `<boat>/map` with), published by a `static_transform_publisher` from numbers
+`demo_cube.survey_frame_transform` computes. CUBE's `grid` is a window of `ca_window_radius_m`
+around `window_frame`; with the static frame the window is fixed, and its radius is the
+larger half extent of the target's bounding box plus `window_margin_m` (100 m): about 1000 m
+for the shipped polygon, 1000 x 1000 cells of 2 m, about 8 MB, published every
+`grid_publish_interval` (0.5 s; the next ping after the interval triggers one, so a ping
+shows in CAMP within that plus the render). CAMP draws exactly that topic as one layer (see
+"CAMP starts in a known state") and the scorer folds it in as its one source, `fleet`.
+
+| Argument of `demo_cube_launch.py` | Default | Meaning |
+|---|---|---|
+| `target_area_file` | the installed polygon | The CAMP file the window is centred on and sized to (the same file CAMP opens and the scorer scores against). |
+| `params_file` | the installed `demo_params.yaml` | CUBE's parameter file (no `draft_dir`, no `prior_store_dir`: nothing reloads from disk). |
+| `cell_size` | `2.0` | CUBE cell size in metres; the scorer rasterises at the same 2 m. 1 m would be four million cells per publish. |
+| `window_margin_m` | `100.0` | Grid beyond the target's bounding box on every side, metres. |
+| `grid_publish_interval` | `0.5` | Seconds between two publishes of the fused grid. |
+
+The `window_frame` and `grid_publish_interval` parameters are `cube_bathymetry`'s (added for
+this demo); until a CUBE with them is installed the node refuses the unknown parameters, so
+the `cube` group fails loudly rather than publishing a window around a vessel.
+
 ### Resetting between rounds
 
 Each boat returns to its start pose, at rest, on `std_msgs/Bool` to
@@ -646,13 +686,14 @@ Each boat returns to its start pose, at rest, on `std_msgs/Bool` to
 ros2 topic pub --once /asv_sim/sim_reset std_msgs/msg/Bool "{data: true}"
 ```
 
-`sim_reset` moves the boats only. It does not clear the CUBE grids; emptying them
-is a lifecycle cleanup and configure of each boat's `cube_bathymetry` node, a
+`sim_reset` moves the boats only. It does not clear the CUBE grid; emptying it
+is a lifecycle cleanup and configure of the one `/demo/mbes/cube_bathymetry` node, a
 host procedure that is not part of this launch.
 
 `cube_bathymetry` keeps no state on disk for the demo: `draft_dir` and
-`prior_store_dir` are set empty for every boat in `config/demo_params.yaml`. A
-round reset that cleans up and reconfigures the CUBE nodes only starts from an
+`prior_store_dir` are set empty in `config/demo_params.yaml` (the `/**/cube_bathymetry`
+wildcard matches the one CUBE). A
+round reset that cleans up and reconfigures the CUBE node only starts from an
 empty grid when nothing is reloaded from disk, so **do not layer `bizzyboat.yaml`
 or any other config that sets `draft_dir` or `prior_store_dir` onto the demo**.
 
@@ -661,11 +702,12 @@ or any other config that sets `draft_dir` or `prior_store_dir` onto the demo**.
 `demo_boats_selftest.py` needs no gamepad. It publishes Xbox-shaped
 `sensor_msgs/Joy` (8 axes, 11 buttons) to each `<boat>/joy`, with `joy_to_helm`,
 `helm_manager`, `asv_helm` and `asv_sim` in the loop, and checks the node set (one
-`asv_sim`, twelve nodes per boat, plus a `joy_node` each with `--joysticks`, and fourteen more per
-boat with `--nav`, one more with `--watchdog`), every boat's TF frames, the graph
+`asv_sim`, the one CUBE `/demo/mbes/cube_bathymetry`, eleven nodes per boat, plus a `joy_node` each
+with `--joysticks`, and fourteen more per boat with `--nav`, one more with `--watchdog`), every
+boat's TF frames, the graph
 check below, that driving one boat moves only that boat, that with all boats driven
 at once an idle boat stays put and only the boats given a rudder turn, and that
-every boat's `cube_bathymetry/coverage_catalog` and `coverage_tiles` deliver, and
+the fused grid `/demo/mbes/grid` delivers with mapped cells, and
 that `/marine/platforms` carries one platform per boat with the roster's name
 and colour (the CAMP tab names and colours). With `--start-launch` it passes
 `--boats` and `--roster` on to the launch (`--joysticks` starts the real
@@ -689,7 +731,7 @@ It resets the boats at the end and exits non-zero if a check fails. It needs the
 datum grids above: the launch refuses to start without them. Run it on a
 private `ROS_DOMAIN_ID` and leave discovery at its default: with
 `ROS_LOCALHOST_ONLY=1` (or `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`) a second
-process on the machine saw only part of the roughly 50 processes of the four-boat
+process on the machine saw only part of the roughly 47 processes of the four-boat
 stack.
 
 `check_multi_boat_graph.py` is the graph part alone, for a launch that is already
@@ -1031,9 +1073,9 @@ explanation.
 
 Checked against the scorer's example config by reading both (not yet against a running
 graph with the scorer): the scorer's `/survey_area` matches this node's topic in the root
-namespace; `cube_bathymetry` publishes a relative `grid` in `<boat>/sensors/mbes`, so
-`/<boat>/sensors/mbes/grid` matches `grid_topics`; the demo's TF frames are
-`<boat>/map`, `<boat>/map_tide` and `<boat>/base_link`, matching `map_frame`,
+namespace; the one `cube_bathymetry` publishes `/demo/mbes/grid`, the scorer's one
+`grid_topics` entry (source `fleet`); the grid's frame `demo_survey` is the scorer's
+`map_frame`, and the first boat's `<boat>/map_tide` and `<boat>/base_link` match
 `water_surface_frame` and `water_surface_boat_frame`. Starting the scorer and this node
 together with the boats is the single demo launch (issue #94).
 
@@ -1089,15 +1131,16 @@ ros2 run launch_manager_proto launch_manager_proto status       # what is it doi
 
 | Group | Launch file | Rule |
 |---|---|---|
-| `boats` | `demo_boats_launch.py` (with `lifecycle_guard:=false`) | READY when every boat's nine lifecycle nodes are `active`; `follows: [camp]` |
+| `boats` | `demo_boats_launch.py` (with `lifecycle_guard:=false`) | READY when every boat's eight lifecycle nodes are `active`; `follows: [camp]` |
+| `cube` | `demo_cube_launch.py` (the static `earth -> demo_survey` frame and the one `cube_bathymetry` of every boat's soundings, see "One CUBE, one grid") | `requires: [discovery]`, `follows: [camp]`, lifecycle node `/demo/mbes/cube_bathymetry` to `active`, `restart: on-failure` |
 | `camp` | `demo_camp_launch.py` (CAMP on the demo's private settings and an emptied live tile cache, via `marine_simulation.demo_support.camp_actions`; not CAMP's own `camp_launch.py`, which would show the operator's settings and an earlier session's coverage) | `requires: [boats]`, `restart: never`: starts only once the boats are READY |
 | `target_area` | `demo_target_area_launch.py` (`publish_survey_area.py`, latched, on the target file) | READY when `/survey_area_publisher` is in the graph; `follows: [camp]` |
-| `scorer` | `coverage_assessment_launch.py`, parameters generated from the roster by `demo_support.scorer_parameters` (map frame = the first boat's) | `requires: [boats, target_area]`, `follows: [camp]`, lifecycle node `/coverage_assessment` to `active` |
+| `scorer` | `coverage_assessment_launch.py`, parameters generated by `demo_support.scorer_parameters` (the one grid `/demo/mbes/grid` as source `fleet` in `demo_survey`; the tide off the first boat) | `requires: [boats, target_area, cube]`, `follows: [camp]`, lifecycle node `/coverage_assessment` to `active` |
 | `rqt` | `demo_rqt_launch.py` (`rqt --perspective-file` on the perspective generated for the boats, on a first start or `--rqt-fresh`, `--perspective @demo-<hash>.perspective` after; see "rqt and the coverage plugin") | no `requires`, `follows: [camp]`, `restart: never`; a missing `rqt` is a log message, never a failed demo |
 | `layout` | `demo_layout_launch.py` (`place_windows.py`, once) | `requires: [camp]`, `follows: [camp]`, `restart: never` (run once, see "Window layout") |
 | `keeper` | `demo_boat_keeper_launch.py` (`demo_boat_keeper.py` on the target file and the roster) | `requires: [boats]`, `follows: [camp]`, READY when `/demo_boat_keeper` is in the graph; `--no-keeper` takes it out (see "Boat keeper") |
 
-Profiles: `demo` (all of them), `headless` (boats, target area, scorer and keeper), `boats`
+Profiles: `demo` (all of them), `headless` (boats, cube, target area, scorer and keeper), `boats`
 (boats only); `--no-layout` takes `layout` out of every profile, `--no-keeper` `keeper`. The groups that **follow** CAMP stop
 when its window closes and the manager exits, so the terminal returns. Boat names come from
 `config/demo_roster.yaml` only; the configuration has placeholders that the script fills in.
