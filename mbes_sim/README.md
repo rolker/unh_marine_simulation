@@ -33,6 +33,7 @@ grid, subscribes to the pose source and starts the ping timer.
 | `tide_level_topic` | `tide_level` | See above. |
 | `attitude_latency` | `0.0` | Seconds. The swath is laid from the pose of this long before the ping (see below). |
 | `max_range` | `0.0` | Metres; 0 = no limit. A beam whose range along its ray to the seabed is longer is not published (`stats['beams_far']`), and its ray walk stops at the first iterate past the limit, so no grid lookup is spent on it. Read every ping (live); negative or non-finite = off, with a warning. |
+| `rx_beamwidth_deg` | `1.0` | Across-track receive beam width, degrees, published as `ping_info.rx_beamwidths` (radians, one per beam) so `detections_to_pointcloud`'s error model uses it instead of its generic device value (and stops warning). Read every ping (live); a non-positive or non-finite value falls back to 1.0 with a warning. |
 | `max_incidence_deg` | `0.0` | Degrees from the vertical, in the world frame after the attitude; 0 = no limit. A steeper beam is not published (`stats['beams_oblique']`) and is never walked. Either cull or both may be used. Live, same validation. |
 | `truth_pose_topic` | `''` | Empty: pose from `odom`. Set: pose from this `GeoPoseStamped` topic. |
 | `pose_buffer_seconds` | `2.0` | How long poses are kept for the latency lookup (at least twice the latency and half a second). |

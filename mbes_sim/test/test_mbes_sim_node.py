@@ -289,3 +289,22 @@ def test_sixty_beams_ping_in_a_few_milliseconds(truth_node):
     per_ping = (time.perf_counter() - start) / 50
     print('\n%.2f ms per 60-beam ping' % (per_ping * 1e3))
     assert per_ping < 0.02        # 20 Hz pings x 4 boats share a core comfortably
+
+
+def test_every_published_beam_carries_the_receive_beam_width(truth_node):
+    truth_node.truth_callback(truth_msg(10.0, heading=45.0))
+    assert truth_node.ping(truth_node.pose_for_ping(10.0), Time(nanoseconds=10 * 10**9))
+    (detections,) = truth_node.detections_publisher.messages
+    widths = list(detections.ping_info.rx_beamwidths)
+    assert len(widths) == len(detections.rx_angles) == 60
+    assert np.allclose(widths, np.radians(1.0))
+    truth_node.set_parameters([rclpy.parameter.Parameter(
+        'rx_beamwidth_deg', rclpy.parameter.Parameter.Type.DOUBLE, 2.0)])
+    assert truth_node.ping(truth_node.pose_for_ping(10.0), Time(nanoseconds=11 * 10**9))
+    assert np.allclose(truth_node.detections_publisher.messages[-1].ping_info.rx_beamwidths,
+                       np.radians(2.0))
+    truth_node.set_parameters([rclpy.parameter.Parameter(
+        'rx_beamwidth_deg', rclpy.parameter.Parameter.Type.DOUBLE, -1.0)])
+    assert truth_node.ping(truth_node.pose_for_ping(10.0), Time(nanoseconds=12 * 10**9))
+    assert np.allclose(truth_node.detections_publisher.messages[-1].ping_info.rx_beamwidths,
+                       np.radians(1.0))              # a bad value falls back to the default

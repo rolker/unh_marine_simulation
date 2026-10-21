@@ -99,6 +99,7 @@ class SonarSim(Node):
         self.declare_parameter('max_incidence_deg', 0.0)
         self.declare_parameter('truth_pose_topic', '')
         self.declare_parameter('pose_buffer_seconds', 2.0)
+        self.declare_parameter('rx_beamwidth_deg', 1.0)
         self.depth_publisher = self.create_lifecycle_publisher(Float32, 'depth', 5)
         self.detections_publisher = self.create_lifecycle_publisher(
             SonarDetections, 'detections', 5)
@@ -297,6 +298,12 @@ class SonarSim(Node):
                 throttle_duration_sec=10.0)
             spacing = 'across'
         frame_id = self.get_parameter('sonar_frame_id').get_parameter_value().string_value
+        beamwidth = self.get_parameter('rx_beamwidth_deg').get_parameter_value().double_value
+        if not (math.isfinite(beamwidth) and beamwidth > 0.0):
+            self.get_logger().warning(
+                'rx_beamwidth_deg %r is not a positive number; using 1.0' % (beamwidth,),
+                throttle_duration_sec=10.0)
+            beamwidth = 1.0
 
         lat_deg = math.degrees(pose.lat)
         lon_deg = math.degrees(pose.lon)
@@ -353,6 +360,9 @@ class SonarSim(Node):
         detections.header = header
         detections.ping_info.frequency = self.frequency
         detections.ping_info.sound_speed = self.sound_speed
+        # one across-track beam width per published beam (radians): the projector's error
+        # model takes a generic device value, and warns, when the array is empty
+        detections.ping_info.rx_beamwidths = [math.radians(beamwidth)] * len(soundings)
         for s in soundings:
             detections.two_way_travel_times.append(2.0 * s.range_m / self.sound_speed)
             detections.flags.append(DetectionFlag(flag=DetectionFlag.DETECT_OK))
