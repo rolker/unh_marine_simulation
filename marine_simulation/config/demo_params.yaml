@@ -31,8 +31,8 @@
 # a pad reporting fewer than 11 buttons still drives. (Before this, the buttons were
 # harmless only because nothing receives marine/send_command; now they are not read.)
 # Every value here can be changed on a running boat for experiments, e.g.
-#   ros2 param set /bluefin/joy_to_helm full_mode_factor 0.6
-#   ros2 param set /bluefin/joy_to_helm throttle_axes "[1]"     # left stick only
+#   ros2 param set /<boat>/joy_to_helm full_mode_factor 0.6
+#   ros2 param set /<boat>/joy_to_helm throttle_axes "[1]"     # left stick only
 # The single-axis form (throttle_axis: 1, rudder_axis: 3, slow_mode_axis: 2, the
 # node defaults) is what an empty *_axes list falls back to; slow_mode_axes is left
 # at its empty default here (a `[]` in a parameter file loads as "not set", which
