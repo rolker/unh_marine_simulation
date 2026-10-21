@@ -123,6 +123,112 @@ def test_everything_outside_the_delta_is_the_source():
     assert out == expected
 
 
+# -- the static costmap layer (land from the truth grid) --------------------------------
+
+def test_with_a_map_the_static_layer_takes_the_chart_layers_place_in_both_costmaps():
+    out = demo_nav.nav2_params(SOURCE, '/state/nav/costmap-abc.yaml')
+    for costmap in ('local_costmap', 'global_costmap'):
+        node = out[costmap][costmap]['ros__parameters']
+        assert node['plugins'] == ['static_layer', 'inflation_layer']   # chart's slot
+        assert 'chart_layer' not in node
+        assert node['static_layer'] == demo_nav.STATIC_LAYER_PARAMETERS
+        assert node['static_layer']['plugin'] == 'nav2_costmap_2d::StaticLayer'
+        assert node['static_layer']['map_topic'] == demo_nav.STATIC_MAP_TOPIC
+        assert node['static_layer']['map_subscribe_transient_local'] is True
+    assert out['map_server'] == {'ros__parameters': {
+        'yaml_filename': '/state/nav/costmap-abc.yaml',
+        'topic_name': demo_nav.STATIC_MAP_TOPIC,
+        'frame_id': '<tf_prefix>/map',
+    }}
+    # the map topic is not the map FRAME's name, and the frame placeholder is the file's
+    assert demo_nav.STATIC_MAP_TOPIC != 'map' and not demo_nav.STATIC_MAP_TOPIC.startswith('/')
+    assert '<tf_prefix>' in demo_nav.STATIC_MAP_FRAME
+
+
+def test_without_a_map_nothing_of_the_static_layer_is_written():
+    out = demo_nav.nav2_params(SOURCE)
+    assert 'map_server' not in out
+    for costmap in ('local_costmap', 'global_costmap'):
+        node = out[costmap][costmap]['ros__parameters']
+        assert 'static_layer' not in node and 'static_layer' not in node['plugins']
+
+
+def test_everything_outside_the_delta_is_the_source_with_a_map_too():
+    out = demo_nav.nav2_params(SOURCE, '/m.yaml')
+    expected = demo_nav.nav2_params(SOURCE)
+    for costmap in ('local_costmap', 'global_costmap'):
+        node = expected[costmap][costmap]['ros__parameters']
+        node['plugins'] = ['static_layer', 'inflation_layer']
+        node['static_layer'] = dict(demo_nav.STATIC_LAYER_PARAMETERS)
+    expected['map_server'] = {'ros__parameters': {
+        'yaml_filename': '/m.yaml', 'topic_name': demo_nav.STATIC_MAP_TOPIC,
+        'frame_id': demo_nav.STATIC_MAP_FRAME}}
+    assert out == expected
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda s: s['global_costmap']['global_costmap']['ros__parameters']['plugins'].append(
+        'static_layer'),
+    lambda s: s['local_costmap']['local_costmap']['ros__parameters'].update(
+        static_layer={'plugin': 'x'}),
+    lambda s: s.update(map_server={'ros__parameters': {'yaml_filename': '/theirs.yaml'}}),
+])
+def test_a_source_that_already_has_a_static_layer_or_map_server_is_refused(mutate):
+    source = copy.deepcopy(SOURCE)
+    mutate(source)
+    with pytest.raises(ValueError):
+        demo_nav.nav2_params(source, '/m.yaml')
+
+
+def test_the_map_server_component_is_not_one_of_bens_servers():
+    package, plugin, name = demo_nav.MAP_SERVER_NODE
+    assert (package, plugin, name) == ('nav2_map_server', 'nav2_map_server::MapServer',
+                                       'map_server')
+    assert name not in demo_nav.NAV2_SERVERS
+    assert name not in [n for _, _, n, _ in demo_nav.COMPOSED_NODES]
+
+
+def test_static_map_parameters_resolve_the_frame_placeholder_for_a_boat():
+    params = demo_nav.static_map_parameters('urchin', '/m.yaml')
+    assert params == {'yaml_filename': '/m.yaml', 'topic_name': demo_nav.STATIC_MAP_TOPIC,
+                      'frame_id': 'urchin/map'}
+
+
+def test_write_params_carries_the_map_and_is_a_different_file_with_it(tmp_path):
+    source = tmp_path / 'src.yaml'
+    source.write_text(yaml.safe_dump(SOURCE))
+    without = demo_nav.write_params(str(tmp_path), str(source))
+    with_map = demo_nav.write_params(str(tmp_path), str(source), map_yaml='/m.yaml')
+    assert with_map != without
+    written = yaml.safe_load(pathlib.Path(with_map).read_text())
+    assert written['map_server']['ros__parameters']['yaml_filename'] == '/m.yaml'
+    assert 'map_server' not in yaml.safe_load(pathlib.Path(without).read_text())
+
+
+def _composed_launch_module():
+    import importlib.util
+    path = pathlib.Path(__file__).resolve().parents[1] / 'launch' / 'demo_nav2_composed_launch.py'
+    spec = importlib.util.spec_from_file_location('demo_nav2_composed_launch', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_composed_stack_holds_the_map_server_outside_nav2s_lifecycle_list():
+    from launch import LaunchContext
+    from launch.utilities import perform_substitutions
+    launch = _composed_launch_module()
+    nodes = launch.composed_nodes('params', 'true', list(demo_nav.NAV2_SERVERS))
+    names = [perform_substitutions(LaunchContext(), n.node_name) for n in nodes]
+    assert names[-1] == demo_nav.LIFECYCLE_MANAGER_NAME
+    assert names[-2] == demo_nav.MAP_SERVER_NODE[2]
+    assert names[:-2] == [n for _, _, n, _ in demo_nav.COMPOSED_NODES]
+    from launch_ros.utilities import evaluate_parameters
+    (params,) = evaluate_parameters(LaunchContext(), nodes[-1].parameters)
+    assert list(params['node_names']) == list(demo_nav.NAV2_SERVERS)  # Ben's list, untouched
+    assert 'map_server' not in params['node_names']
+
+
 # -- the speed chain (60 m lines at 20 m/s) ---------------------------------------------
 
 def test_the_follower_is_set_up_for_the_survey_speed_old_to_new():
@@ -275,7 +381,8 @@ def test_every_nav2_server_of_ben_launch_is_listed():
 
 def test_node_counts_and_names():
     assert demo_nav.lifecycle_nodes_per_boat(9, False) == 9
-    assert demo_nav.lifecycle_nodes_per_boat(9, True) == 10
+    # mission_manager and the static costmap layer's map_server
+    assert demo_nav.lifecycle_nodes_per_boat(9, True) == 11
     names = demo_nav.nav_node_names('a')
     assert names['controller_server'] == '/a/controller_server'
     assert len(names) == len(demo_nav.NAV2_SERVERS) + len(demo_nav.NAV2_COSTMAPS)

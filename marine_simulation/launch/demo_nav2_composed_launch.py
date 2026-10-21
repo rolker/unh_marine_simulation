@@ -64,11 +64,21 @@ from nav2_common.launch import RewrittenYaml
 
 
 def composed_nodes(configured_params, autostart, lifecycle_nodes):
-    """Return the ``ComposableNode`` of every server and of the lifecycle manager."""
+    """
+    Return the ``ComposableNode`` of every server, the map server and the lifecycle manager.
+
+    The map server (``demo_nav.MAP_SERVER_NODE``, the static costmap layer's source; its
+    parameters come from the file's ``map_server`` block) is NOT in the lifecycle manager's
+    list: Ben's list is Ben's, and the demo launch manager converges the map server like
+    every other boat node (``demo_nav.NAV_MANAGED_NODES_PER_BOAT``).
+    """
     nodes = [
         ComposableNode(package=package, plugin=plugin, name=name,
                        parameters=[configured_params], remappings=list(remappings))
         for package, plugin, name, remappings in demo_nav.COMPOSED_NODES]
+    package, plugin, name = demo_nav.MAP_SERVER_NODE
+    nodes.append(ComposableNode(package=package, plugin=plugin, name=name,
+                                parameters=[configured_params]))
     nodes.append(ComposableNode(
         package='nav2_lifecycle_manager', plugin=demo_nav.LIFECYCLE_MANAGER_PLUGIN,
         name=demo_nav.LIFECYCLE_MANAGER_NAME,

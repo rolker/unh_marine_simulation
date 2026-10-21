@@ -82,8 +82,32 @@ LIFECYCLE_MANAGER_NAME = 'lifecycle_manager_navigation'
 LIFECYCLE_MANAGER_PLUGIN = 'nav2_lifecycle_manager::LifecycleManager'
 
 # Lifecycle nodes the demo launch manager owns per boat when navigation is on, on top of the
-# nine of a boat without it: ``mission_manager``.
-NAV_MANAGED_NODES_PER_BOAT = 1
+# nine of a boat without it: ``mission_manager`` and the ``map_server`` of the static costmap
+# layer (``STATIC_MAP``; nav2's own lifecycle manager does not list it, so the demo manager
+# converges it like any other boat node; the static layer's subscription is transient-local,
+# so a map that arrives after the costmaps are active is folded in all the same).
+NAV_MANAGED_NODES_PER_BOAT = 2
+
+# The static costmap layer that tells both costmaps where the land is (demo_costmap builds
+# the map from the truth grid; without it both costmaps were empty and nav2 planned every
+# transit straight through the beach, seen live 2026-10-21). ``STATIC_MAP_TOPIC`` is
+# relative: the map server in ``/<boat>`` publishes ``/<boat>/nav/static_map`` and the
+# static layer joins the same name with its parent costmap's namespace. Not ``map``: that
+# word is the boat's map FRAME (``<boat>/map``), and a topic of the same name would read as
+# the frame in every log line. The map's ``frame_id`` carries the ``<tf_prefix>`` placeholder
+# the bring-up replaces, like the rest of the file.
+STATIC_LAYER = 'static_layer'
+STATIC_MAP_TOPIC = 'nav/static_map'
+STATIC_MAP_FRAME = '<tf_prefix>/map'
+MAP_SERVER_NODE = ('nav2_map_server', 'nav2_map_server::MapServer', 'map_server')
+STATIC_LAYER_PARAMETERS = {
+    'plugin': 'nav2_costmap_2d::StaticLayer',
+    'enabled': True,
+    'map_topic': STATIC_MAP_TOPIC,
+    'map_subscribe_transient_local': True,
+    'subscribe_to_updates': False,
+    'transform_tolerance': 1.0,
+}
 
 # nav2's lifecycle manager gives a server this long to answer on its bond (heartbeat), at
 # bring-up and while running; the default is 4 s. Starting four boats with nav saturates a
@@ -191,17 +215,20 @@ def nav_exclude_regex(names: Sequence[str]) -> str:
     return '^/(%s)/(%s)$' % (boats, nodes)
 
 
-def nav2_params(source: dict) -> dict:
+def nav2_params(source: dict, map_yaml: str = '') -> dict:
     """
     Return Ben's nav2 parameters with the demo's delta applied (``source`` is not changed).
 
-    The delta: the chart layer is removed from both costmaps (no ENC tree, no ``s57_grids``),
-    the global costmap is ``GLOBAL_COSTMAP_SIZE_M`` square at ``GLOBAL_COSTMAP_RESOLUTION_M``
-    instead of 5000 m at 1 m, the ``GridBased`` planner is ``PLANNER_PLUGIN``, and the speed
-    chain is the demo's (``FOLLOW_PATH_DELTA``, ``FOLLOW_PATH_PID_DELTA``,
-    ``XY_GOAL_TOLERANCE_M``, ``VELOCITY_SMOOTHER_DELTA``; the reasoning is in the comment
-    above them). Raises ``ValueError`` when the source does not have the shape the delta
-    needs, so a platform change cannot make it a silent no-op.
+    The delta: the chart layer is removed from both costmaps (no ENC tree, no ``s57_grids``)
+    and, with ``map_yaml``, replaced in both by ``STATIC_LAYER`` in its place, fed by one
+    ``map_server`` per boat (``map_server.ros__parameters``: the file, ``STATIC_MAP_TOPIC``,
+    ``STATIC_MAP_FRAME``; ``demo_costmap`` writes the file); the global costmap is
+    ``GLOBAL_COSTMAP_SIZE_M`` square at ``GLOBAL_COSTMAP_RESOLUTION_M`` instead of 5000 m at
+    1 m, the ``GridBased`` planner is ``PLANNER_PLUGIN``, and the speed chain is the demo's
+    (``FOLLOW_PATH_DELTA``, ``FOLLOW_PATH_PID_DELTA``, ``XY_GOAL_TOLERANCE_M``,
+    ``VELOCITY_SMOOTHER_DELTA``; the reasoning is in the comment above them). Raises
+    ``ValueError`` when the source does not have the shape the delta needs, so a platform
+    change cannot make it a silent no-op.
     """
     params = copy.deepcopy(source)
     for costmap in ('local_costmap', 'global_costmap'):
@@ -214,8 +241,26 @@ def nav2_params(source: dict) -> dict:
         if CHART_LAYER not in plugins or CHART_LAYER not in node:
             raise ValueError('the %s of the nav2 parameters no longer has a %s to remove'
                              % (costmap, CHART_LAYER))
-        node['plugins'] = [p for p in plugins if p != CHART_LAYER]
+        if STATIC_LAYER in plugins or STATIC_LAYER in node:
+            raise ValueError('the %s of the nav2 parameters already has a %s; the demo adds '
+                             'its own' % (costmap, STATIC_LAYER))
+        # the static layer takes the chart layer's place in the order, so inflation (which
+        # Ben lists after the chart layer) still inflates what the layer before it marks
+        if map_yaml:
+            node['plugins'] = [STATIC_LAYER if p == CHART_LAYER else p for p in plugins]
+            node[STATIC_LAYER] = dict(STATIC_LAYER_PARAMETERS)
+        else:
+            node['plugins'] = [p for p in plugins if p != CHART_LAYER]
         del node[CHART_LAYER]
+    if map_yaml:
+        if 'map_server' in params:
+            raise ValueError('the nav2 parameters already have a map_server block; the demo '
+                             'writes its own')
+        params['map_server'] = {'ros__parameters': {
+            'yaml_filename': map_yaml,
+            'topic_name': STATIC_MAP_TOPIC,
+            'frame_id': STATIC_MAP_FRAME,
+        }}
     try:
         node = params['global_costmap']['global_costmap']['ros__parameters']
         for key in ('width', 'height'):
@@ -270,16 +315,18 @@ def source_path() -> str:
     return os.path.join(get_package_share_directory(SOURCE_PACKAGE), 'config', SOURCE_FILE)
 
 
-def write_params(directory: str, source_file: str = None) -> str:
+def write_params(directory: str, source_file: str = None, map_yaml: str = '') -> str:
     """
     Write the demo's nav2 parameters under ``directory`` and return the file's path.
 
-    The name carries a hash of the content, so a start with the same inputs reuses the file
-    and two demos never overwrite each other's.
+    ``map_yaml`` is the static costmap map (``demo_costmap.write_occupancy_map``); empty
+    leaves both costmaps without it. The name carries a hash of the content, so a start
+    with the same inputs reuses the file and two demos never overwrite each other's.
     """
     with open(source_file or source_path()) as f:
         source = yaml.safe_load(f)
-    text = yaml.safe_dump(nav2_params(source), default_flow_style=False, sort_keys=False)
+    text = yaml.safe_dump(nav2_params(source, map_yaml), default_flow_style=False,
+                          sort_keys=False)
     digest = hashlib.sha256(text.encode()).hexdigest()[:12]
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, 'nav2_params-%s.yaml' % digest)
@@ -318,6 +365,20 @@ def container_name(boat: str) -> str:
 def nav_node_names(boat: str) -> Dict[str, str]:
     """Return ``{short name: fully qualified name}`` of one boat's nav2 lifecycle nodes."""
     return {n: '/%s/%s' % (boat, n) for n in NAV2_SERVERS + NAV2_COSTMAPS}
+
+
+def static_map_parameters(boat: str, map_yaml: str) -> dict:
+    """
+    Return the ``map_server`` parameters of one boat, placeholders resolved.
+
+    What ``nav2_params`` writes into the file for the composed bring-up (which resolves
+    ``<tf_prefix>`` itself), for a map server started outside it.
+    """
+    return {
+        'yaml_filename': map_yaml,
+        'topic_name': STATIC_MAP_TOPIC,
+        'frame_id': STATIC_MAP_FRAME.replace('<tf_prefix>', boat),
+    }
 
 
 def zmq_port_offset(index: int) -> int:
