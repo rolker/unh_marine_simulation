@@ -116,12 +116,27 @@ def test_the_coverage_plugin_is_there_on_the_scorers_topic():
     assert config['topic'] == 'coverage_assessment'
 
 
-def test_the_tide_panel_is_there_on_the_plugins_own_defaults():
+def test_the_tide_panel_resets_boats_grid_and_score_on_one_click():
     groups = _instances(json.loads(SHIPPED.read_text()))
     (tide,) = [g for n, g in groups.items() if n.startswith('plugin__rqt_sim_tide__')]
     assert _value(tide['groups']['dock_widget__']['keys']['dock_widget_title']) == \
         dp.SIM_TIDE_TITLE
-    assert _value(tide['groups']['plugin']['keys']['config_yaml']) == ''
+    config = yaml.safe_load(_value(tide['groups']['plugin']['keys']['config_yaml']))
+    assert config == {'reset_topic': '/asv_sim/sim_reset',
+                      'cube_reset_service': '/demo/mbes/cube_bathymetry/reset',
+                      'scorer_reset_service': '/coverage_assessment/reset',
+                      'confirm_seconds': 0.0}
+    # the node and the tide topic stay on the plugin's defaults
+    assert 'node_name' not in config and 'tide_topic' not in config
+
+
+def test_the_reset_services_name_the_demo_cube_and_the_scorer():
+    # the single CUBE of demo_cube_launch.py and the scorer group of the manager
+    cube = (PACKAGE / 'launch' / 'demo_cube_launch.py').read_text() + \
+        (PACKAGE / 'marine_simulation' / 'demo_cube.py').read_text()
+    assert "'/demo/mbes'" in cube or '/demo/mbes' in cube
+    manager = (PACKAGE / 'config' / 'demo_manager.yaml').read_text()
+    assert '/coverage_assessment' in manager
 
 
 def test_running_plugins_list_every_instance_exactly_once():

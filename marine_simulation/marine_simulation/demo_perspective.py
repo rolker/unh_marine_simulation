@@ -89,6 +89,14 @@ PING_PROFILE_PLUGIN_ID = 'rqt_ping_profile/rqt_ping_profile/PingProfilePlugin'
 SIM_TIDE_PLUGIN_ID = 'rqt_sim_tide/rqt_sim_tide/SimTidePlugin'
 SIM_TIDE_TITLE = 'Tide and reset'
 COVERAGE_TOPIC = 'coverage_assessment'
+# What the tide panel's Reset button clears after the boats: the demo's single CUBE
+# (demo_cube_launch.py, node /demo/mbes/cube_bathymetry) and the scorer
+# (coverage_assessment_launch.py, node /coverage_assessment), both std_srvs/Trigger
+# ~/reset services. One click, no confirm step: the operator is at the keyboard.
+SIM_RESET_TOPIC = '/asv_sim/sim_reset'
+CUBE_RESET_SERVICE = '/demo/mbes/cube_bathymetry/reset'
+SCORER_RESET_SERVICE = '/coverage_assessment/reset'
+SIM_TIDE_CONFIRM_SECONDS = 0.0
 # 0 to 30 m of water below the transducer. CAMP's bathymetry grid layer shows the same 30 m
 # of water at Portsmouth, but in ellipsoid heights (demo_camp_profile.conf), so the numbers differ.
 DEPTH_MIN = 0.0
@@ -171,6 +179,19 @@ def ping_profile_config(boat_name: str) -> str:
                           sort_keys=True)
 
 
+def sim_tide_config() -> str:
+    """
+    Return the YAML ``rqt_sim_tide`` keeps in ``config_yaml``; the rest are defaults.
+
+    The reset topic is pinned explicitly next to the two services it precedes, so the
+    whole reset sequence of the demo reads from this one place.
+    """
+    return yaml.safe_dump({'reset_topic': SIM_RESET_TOPIC,
+                           'cube_reset_service': CUBE_RESET_SERVICE,
+                           'scorer_reset_service': SCORER_RESET_SERVICE,
+                           'confirm_seconds': SIM_TIDE_CONFIRM_SECONDS}, sort_keys=True)
+
+
 def build_perspective(boat_names: Sequence[str], mainwindow: Optional[dict] = None) -> dict:
     """
     Return the perspective, in the ``.perspective`` JSON structure, for the boats in order.
@@ -183,10 +204,10 @@ def build_perspective(boat_names: Sequence[str], mainwindow: Optional[dict] = No
                SIM_TIDE_PLUGIN_ID: [1]}
     groups = {instance_name(COVERAGE_PLUGIN_ID, 1): _plugin_group(
         'Survey Coverage', yaml.safe_dump({'topic': COVERAGE_TOPIC}, sort_keys=True))}
-    # The tide panel (and its reset-all-boats button) on the plugin's own defaults: the
-    # demo's asv_sim is /asv_sim with the default topics, so no key is pinned here and a
-    # changed plugin default follows without a regenerated file.
-    groups[instance_name(SIM_TIDE_PLUGIN_ID, 1)] = _plugin_group(SIM_TIDE_TITLE, '')
+    # The tide panel: node and tide topic on the plugin's defaults (the demo's asv_sim
+    # is /asv_sim), the reset sequence pinned (see sim_tide_config).
+    groups[instance_name(SIM_TIDE_PLUGIN_ID, 1)] = _plugin_group(
+        SIM_TIDE_TITLE, sim_tide_config())
     for serial, name in enumerate(boat_names, start=1):
         groups[instance_name(PING_PROFILE_PLUGIN_ID, serial)] = _plugin_group(
             name, ping_profile_config(name))

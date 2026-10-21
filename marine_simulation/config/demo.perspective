@@ -157,7 +157,7 @@
               "groups": {},
               "keys": {
                 "config_yaml": {
-                  "repr": "''",
+                  "repr": "'confirm_seconds: 0.0\\ncube_reset_service: /demo/mbes/cube_bathymetry/reset\\nreset_topic: /asv_sim/sim_reset\\nscorer_reset_service: /coverage_assessment/reset\\n'",
                   "type": "repr"
                 }
               }
