@@ -576,20 +576,26 @@ cable, and the demo must not start with a boat nobody can drive. Use plug-order
 mode on a computer without labelled ports (a development machine, the demo
 before the event computer exists); use the by-path file on the event computer.
 
-Controls (`joy_to_helm`, configured explicitly in `config/demo_params.yaml`): left
-stick up/down is throttle (`axes[1]`), the right stick sideways is rudder
-(`axes[3]`, sent as `rudder = -axes[3]`). Throttle is scaled to 35 % unless the
-left trigger (`axes[2]`) is pulled below zero, which gives full speed.
+Controls (`joy_to_helm`, configured explicitly in `config/demo_params.yaml`): either
+stick drives the boat. Up/down on a stick is throttle (`throttle_axes: [1, 4]`, left
+and right stick Y), sideways is rudder (`rudder_axes: [3, 0]`, sent as `rudder =
+-axes[i]`). When both sticks are pushed, the one pushed further wins on each axis
+(largest magnitude; opposing pushes resolve to the harder one, they do not cancel).
+Full speed always: there is no slow-mode trigger (`slow_mode_axis: -1`) and
+`full_mode_factor: 1.0` is the one throttle scale. Every mode and drive button is
+off (`-1`), so no button on the pad changes anything. All of it can be changed on
+a running boat for experiments (`ros2 param set /bluefin/joy_to_helm
+full_mode_factor 0.6`); see `joy_to_helm/README.md` in `unh_marine_autonomy`.
 
 #### Pad checklist (first real-pad test is at the dry run)
 
 1. Put the pad in XInput mode (GameSir G7 SE: see its manual for the mode switch) before plugging it in.
 2. Plug blue into port 1, orange into 2, purple into 3, white into 4.
 3. `ls -l /dev/input/by-path/ | grep -- '-joystick$'` shows one link per pad, each pointing at a `jsN`. Copy those into your `joystick_config`, in boat order.
-4. Launch, then `ros2 topic echo --once /<boat>/joy`: `axes` must have 8 entries and `buttons` 11. `joy_to_helm` reads `buttons[9]` and `buttons[10]` on every message and silently ignores a message from a pad that has fewer, so a wrong-mode pad just does not drive.
-5. Move each stick and trigger once: throttle on `axes[1]`, rudder on `axes[3]`, the left trigger takes `axes[2]` from 1.0 toward -1.0 (the joy_linux driver reports 0.0 until a trigger is first moved). Confirm right stick right turns the boat to starboard.
+4. Launch, then `ros2 topic echo --once /<boat>/joy`: `axes` must have 8 entries (a pad in the wrong mode reports a different layout, and then the sticks land on the wrong axes). The demo config reads no buttons, so a pad reporting fewer than 11 still drives.
+5. Move each stick once: throttle on `axes[1]` (left) and `axes[4]` (right), rudder on `axes[3]` (right) and `axes[0]` (left). Confirm that pushing either stick right turns the boat to starboard, and that either stick alone drives at full speed with no trigger pulled.
 6. Drive each boat in turn and confirm it is the boat with the matching colour in CAMP; unplug and replug one pad and confirm it still drives the same boat (unverified until the dry run: `joy_linux` is expected to re-open the device itself, and the launch does not respawn the node).
-7. Avoid B and X (buttons 1 and 2): `joy_to_helm` asks for a piloting mode change (standby, autonomous) that nothing handles (there is no `command_bridge`) and stops sending helm until the next heartbeat restores `manual`. A (button 0) asks for `manual`, which the boat is already in, so it does nothing.
+7. Press every button while driving: nothing may change (the mode and drive buttons are all `-1` in `config/demo_params.yaml`). Before that config, B and X asked for a piloting mode change that nothing handled and stopped the helm until the next heartbeat.
 
 ### Resetting between rounds
 
@@ -846,7 +852,7 @@ buoys, beacons, rocks, wrecks of the S-57 cells in `asv_sim/enc`) block the boat
 
 ### Known limits
 
-- There is no bridge or command bridge, so the pad's mode buttons (`joy_to_helm` sends them to `marine/send_command`, which nothing receives) do nothing, with the navigation stack on or off. A boat leaves `manual` only when something publishes on `<boat>/piloting_mode`.
+- The pad's buttons are not read at all (`joy_to_helm` has every mode and drive button set to `-1` in `config/demo_params.yaml`), and there is no bridge or command bridge for the mode requests they would send. A boat leaves `manual` only when something publishes on `<boat>/piloting_mode`, with the navigation stack on or off.
 - With the navigation stack on, nav2 knows no land and no other boat (no chart layer, no obstacle layer): a mission that crosses land or a boat is driven anyway.
 - The tide topic `/asv_sim/environment/tide_level` is shared by every boat on purpose.
 - `asv_sim`'s `set_pose` service and `sim_reset` topic work per boat (they were both broken before issue #88).

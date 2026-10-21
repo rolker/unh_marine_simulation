@@ -121,8 +121,11 @@ def fake_joy(throttle: float, rudder: float, full_speed: bool = True):
     """
     Return a Joy message as an Xbox pad would send it.
 
-    ``joy_to_helm`` publishes helm.rudder = -axes[3]; a negative slow-mode axis
-    (left trigger pulled) lifts its 35 % throttle limit.
+    ``joy_to_helm`` publishes helm.rudder = -axes[3]. The demo config
+    (``demo_params.yaml``) reads no slow-mode axis, so the throttle is at full
+    scale whatever ``full_speed`` says; the left trigger is still set the way
+    the node's default config (slow mode on ``axes[2]``) would want it, so the
+    test drives at full speed under either config.
     """
     from sensor_msgs.msg import Joy
     msg = Joy()

@@ -22,18 +22,32 @@
 #            5 right trigger, 6 d-pad X, 7 d-pad Y   (8 axes)
 #   buttons: 0 A, 1 B, 2 X, 3 Y, 4 LB, 5 RB, 6 back, 7 start, 8 guide,
 #            9 left stick click, 10 right stick click   (11 buttons)
-# joy_to_helm reads buttons[9] and buttons[10] on every message and ignores the
-# whole message if the pad reports fewer than 11 buttons.
-# Throttle = left stick up, rudder = right stick; throttle is scaled to 35 % unless
-# the left trigger (axis 2) is pulled below zero, which gives full speed.
+# Either stick drives the boat: throttle is the Y axis of whichever stick is pushed
+# further (1 left, 4 right), rudder the X axis of whichever is pushed further (3 right,
+# 0 left) — largest magnitude wins, so two sticks pushed against each other resolve to
+# the harder push. Full speed always: no slow-mode axis (-1), so no trigger to pull, and
+# full_mode_factor is the one throttle scale (lower it for a slower demo). Every mode
+# and drive button is off (-1): the pads can never change piloting or drive mode, and
+# a pad reporting fewer than 11 buttons still drives. (Before this, the buttons were
+# harmless only because nothing receives marine/send_command; now they are not read.)
+# Every value here can be changed on a running boat for experiments, e.g.
+#   ros2 param set /bluefin/joy_to_helm full_mode_factor 0.6
+#   ros2 param set /bluefin/joy_to_helm throttle_axes "[1]"     # left stick only
+# The single-axis form (throttle_axis: 1, rudder_axis: 3, slow_mode_axis: 2, the
+# node defaults) is what an empty *_axes list falls back to; slow_mode_axes is left
+# at its empty default here (a `[]` in a parameter file loads as "not set", which
+# the node reads as empty, so writing it would add nothing).
 /**/joy_to_helm:
   ros__parameters:
-    throttle_axis: 1
-    slow_mode_axis: 2
-    rudder_axis: 3
-    manual_button: 0
-    standby_button: 1
-    autonomous_button: 2
+    throttle_axes: [1, 4]
+    rudder_axes: [3, 0]
+    slow_mode_axis: -1
+    full_mode_factor: 1.0
+    manual_button: -1
+    standby_button: -1
+    autonomous_button: -1
+    helm_drive_button: -1
+    differential_drive_button: -1
 
 # mru_transform: the single simulated nav source asv_sim publishes under sensors/nav.
 /**/mru_transform:
