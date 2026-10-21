@@ -41,7 +41,9 @@ topics.
 
 Topics (relative to the boat's namespace unless they start with a slash):
 
-- in:  ``joy`` (``sensor_msgs/Joy``), ``marine/heartbeat`` (``marine_interfaces/Heartbeat``, key
+- in:  ``joy`` (``sensor_msgs/Joy``), ``sensors/nav/position`` (``sensor_msgs/NavSatFix``,
+  where the boat is: its section starts at the corner nearest it), ``marine/heartbeat``
+  (``marine_interfaces/Heartbeat``, key
   ``piloting_mode``), ``marine/status/mission_tasks`` (``marine_nav_interfaces/TaskFeedback``),
   ``/survey_area`` (``marine_interfaces/SurveyArea``, reliable and transient local, the first
   area by id), and TF ``earth`` to the boat's map frame.
@@ -93,6 +95,7 @@ class DemoWatchdog(Node):
         from marine_interfaces.msg import Heartbeat, SurveyArea
         from marine_nav_interfaces.msg import TaskFeedback
         from sensor_msgs.msg import Joy
+        from sensor_msgs.msg import NavSatFix
         from tf2_ros import Buffer, TransformListener
 
         self.declare_parameter('boat', '')
@@ -135,6 +138,10 @@ class DemoWatchdog(Node):
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                        reliability=ReliabilityPolicy.RELIABLE))
         self.create_subscription(Joy, 'joy', self.on_joy, 10)
+        # where the boat is, so its section starts at the corner nearest it (nav2 plans the
+        # transit in a window around the boat: on 2026-10-21 a far first corner was outside it)
+        self.position = None
+        self.create_subscription(NavSatFix, 'sensors/nav/position', self.on_position, 10)
         self.create_subscription(Heartbeat, 'marine/heartbeat', self.on_heartbeat, 10)
         self.create_subscription(TaskFeedback, 'marine/status/mission_tasks', self.on_tasks, 10)
         self._area_qos = latched
@@ -176,7 +183,7 @@ class DemoWatchdog(Node):
         try:
             section = survey_sections.plan_section(
                 first[1], self.section_index, self.section_count, s['line_spacing'],
-                s['edge_margin'], s['min_line_length'], heading)
+                s['edge_margin'], s['min_line_length'], heading, self.position)
         except survey_sections.SectionError as error:
             raise ValueError(str(error)) from None
         prefix = '%s_%s_s%d' % (self.boat, nonce, generation) if nonce \
@@ -186,6 +193,10 @@ class DemoWatchdog(Node):
         return survey_sections.mission_command(plan), set_id, line_ids
 
     # -- topics in -----------------------------------------------------------------------------
+
+    def on_position(self, msg):
+        if math.isfinite(msg.latitude) and math.isfinite(msg.longitude):
+            self.position = (msg.latitude, msg.longitude)
 
     def on_joy(self, msg):
         self.perform(self.core.on_joy(time.monotonic(), msg.axes, msg.buttons))

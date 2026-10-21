@@ -95,16 +95,20 @@ BOND_TIMEOUT_S = 30.0
 # The global costmap of Ben's file is 5000 m x 5000 m at 1 m (25 million cells per boat, sent
 # in full every second). The demo target is under 2 km across and the window follows the boat.
 # 2400 m at 1 m (5.8 million cells) still made four boats' planners miss nav2's ten second
-# acknowledge timeout on a 16 core computer, so the resolution is coarser too (2.6 million cells
-# at 3200 m); the planner only plans transits between survey lines, the lines themselves are
-# followed as sent.
-GLOBAL_COSTMAP_SIZE_M = 3200
-GLOBAL_COSTMAP_RESOLUTION_M = 2.0
+# acknowledge timeout on a 16 core computer, so the resolution is coarser too. The planner only
+# plans transits between survey lines, the lines themselves are followed as sent, but it plans
+# THROUGH the line (compute_path_through_poses), so its goal is the far END of the line: up to
+# 1.6 km from a boat on the starting line (seen 2026-10-21: 3200 m, +/-1600, answered 'Goal
+# Coordinates ... outside bounds' for two boats). 4000 m (+/-2000) covers every line end of the
+# shipped target from every start with 400 m to spare; 2.5 m keeps the cell count at the
+# 2.6 million that 3200 m at 2 m had (1600 x 1600).
+GLOBAL_COSTMAP_SIZE_M = 4000
+GLOBAL_COSTMAP_RESOLUTION_M = 2.5
 
 # Ben's planner is SmacPlannerHybrid, tuned for the harbour's charted shallows. On the demo's
 # empty costmap it gave up on a transit of 700 m or more (`no valid path found` after its 5 s
 # budget, seen live), and a survey section starts with exactly such a transit. A boat's first
-# line is up to a kilometre and a half away and the window follows the boat, hence 3200 m too.
+# line is up to a kilometre and a half away and the window follows the boat, hence 4000 m too.
 # NavFn plans a straight line in open water in a moment; the planner id (GridBased) is kept.
 PLANNER_PLUGIN = 'nav2_navfn_planner::NavfnPlanner'
 

@@ -303,3 +303,78 @@ def test_the_edge_margin_is_clearance_square_to_an_oblique_boundary(margin):
             nearest = min(_distance_to_segment(xy, metres[i], metres[(i + 1) % 4])
                           for i in range(4))
             assert nearest >= margin - 0.5
+
+
+# -- the lines start at the corner nearest the boat ------------------------------------------
+
+def _xy_segments(section, plane):
+    return [(plane.to_xy(*s), plane.to_xy(*e)) for s, e in section.segments()]
+
+
+def _first_point(section, plane):
+    return _xy_segments(section, plane)[0][0]
+
+
+def test_without_a_start_the_order_is_the_fixed_one():
+    assert ss.plan_section(square(), 0, 1, 100.0).segments() == \
+        ss.plan_section(square(), 0, 1, 100.0, start=None).segments()
+
+
+@pytest.mark.parametrize('side', ['west', 'east'])
+def test_the_first_line_begins_at_the_end_nearer_the_boat(side):
+    # a 500 m square: lines run east-west (its long side is either, the fixed pick is east)
+    plane = ss.LocalPlane(43.0, -70.7)
+    boat = plane.to_latlon(-400.0 if side == 'west' else 400.0, -240.0)
+    section = ss.plan_section(square(), 0, 1, 100.0, start=boat)
+    (x0, _), (x1, _) = _xy_segments(section, plane)[0]
+    assert (x0 < x1) == (side == 'west')      # from the west end going east, or the reverse
+    assert abs(_first_point(section, plane)[1] - (-200.0)) < 1.0   # and on the southernmost line
+
+
+def test_a_boat_beyond_the_far_side_gets_the_far_line_first():
+    plane = ss.LocalPlane(43.0, -70.7)
+    boat = plane.to_latlon(-400.0, 240.0)             # north of the square
+    fixed = ss.plan_section(square(), 0, 1, 100.0)
+    section = ss.plan_section(square(), 0, 1, 100.0, start=boat)
+    assert abs(_first_point(section, plane)[1] - 200.0) < 1.0     # the northernmost line first
+    assert sorted(map(tuple, section.segments())) == sorted(map(tuple, fixed.segments()))
+
+
+def test_the_reordered_lines_still_alternate_direction():
+    plane = ss.LocalPlane(43.0, -70.7)
+    boat = plane.to_latlon(400.0, 240.0)
+    section = ss.plan_section(square(), 0, 1, 100.0, start=boat)
+    headings = [math.atan2(e[1] - s[1], e[0] - s[0]) for s, e in _xy_segments(section, plane)]
+    for a, b in zip(headings, headings[1:]):
+        assert abs(abs(a - b) - math.pi) < 0.01
+
+
+def test_a_bad_start_is_refused():
+    with pytest.raises(ss.SectionError, match='start'):
+        ss.plan_section(square(), 0, 1, 100.0, start=(float('nan'), -70.7))
+    with pytest.raises(ss.SectionError, match='start'):
+        ss.plan_section(square(), 0, 1, 100.0, start=(95.0, -70.7))
+
+
+def _roster_starts():
+    import yaml
+    with open(PACKAGE / 'config' / 'demo_roster.yaml') as f:
+        return [(b['start']['lat'], b['start']['lon']) for b in yaml.safe_load(f)['boats']]
+
+
+def test_every_boat_starts_its_section_inside_the_planning_window():
+    # nav2 plans the transit in a window around the boat (demo_nav.GLOBAL_COSTMAP_SIZE_M, 4000 m)
+    # and its goal is the far END of the first line (it plans through the line), so from its
+    # start every boat's first waypoint and every end of its lines must sit well inside +/-2000 m
+    area = shipped_area()
+    starts = _roster_starts()
+    plane = ss.LocalPlane(sum(p[0] for p in area) / len(area),
+                          sum(p[1] for p in area) / len(area))
+    for index, start in enumerate(starts):
+        section = ss.plan_section(area, index, len(starts), 60.0, 40.0, 30.0, None, start)
+        here = plane.to_xy(*start)
+        first = _first_point(section, plane)
+        assert math.hypot(first[0] - here[0], first[1] - here[1]) < 1500.0
+        for s, e in _xy_segments(section, plane):
+            for x, y in (s, e):
+                assert math.hypot(x - here[0], y - here[1]) < 1700.0

@@ -163,3 +163,26 @@ def test_the_scripts_section_defaults_are_the_demo_files():
         if key == 'line_heading_deg':
             continue                                # NaN in the script, absent in the file
         assert values[key] == default, key
+
+
+def test_the_boats_position_reaches_the_section_planner(node, monkeypatch):
+    from sensor_msgs.msg import NavSatFix
+    seen = {}
+    real = node.module.survey_sections.plan_section
+
+    def spy(*args, **kwargs):
+        seen['start'] = args[7] if len(args) > 7 else kwargs.get('start')
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(node.module.survey_sections, 'plan_section', spy)
+    node.on_area(area('a', BIGGER, 1))
+    node.make_mission(1)
+    assert seen['start'] is None                    # no fix yet: the fixed order
+    fix = NavSatFix()
+    fix.latitude, fix.longitude = 43.05, -70.65
+    node.on_position(fix)
+    node.make_mission(2)
+    assert seen['start'] == (43.05, -70.65)
+    fix.latitude = float('nan')
+    node.on_position(fix)                           # a NaN fix does not replace a good one
+    assert node.position == (43.05, -70.65)

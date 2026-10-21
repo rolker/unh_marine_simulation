@@ -184,8 +184,11 @@ def test_the_planner_keeps_its_id_and_tolerance_but_is_navfn():
 
 
 def test_the_window_covers_the_whole_demo_target_from_any_start():
-    # the target is about 1.8 km across and a boat can start at one corner of it
-    assert demo_nav.GLOBAL_COSTMAP_SIZE_M / 2.0 >= 1500.0
+    # the target is about 1.8 km across and a boat can start at one corner of it; the planner's
+    # goal is the far end of a line (through poses), up to 1.6 km from the starting line
+    assert demo_nav.GLOBAL_COSTMAP_SIZE_M / 2.0 >= 2000.0
+    cells = (demo_nav.GLOBAL_COSTMAP_SIZE_M / demo_nav.GLOBAL_COSTMAP_RESOLUTION_M) ** 2
+    assert cells <= 2.6e6                       # what four planners kept up with
 
 
 def test_the_source_is_not_changed():

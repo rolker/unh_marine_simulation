@@ -232,6 +232,50 @@ def band_lines(points: Sequence[Point], v_low: float, v_high: float, spacing: fl
     return lines
 
 
+def _flip(line: List[Tuple[float, float, float]]) -> List[Tuple[float, float, float]]:
+    """Return the line run the other way: segments in reverse order, each end for end."""
+    return [(v, u1, u0) for v, u0, u1 in reversed(line)]
+
+
+def _runs_up(line: List[Tuple[float, float, float]]) -> bool:
+    """Whether the line is run toward increasing ``u``."""
+    return line[0][2] > line[0][1]
+
+
+def nearest_first(lines: List[List[Tuple[float, float, float]]],
+                  boat: Tuple[float, float]) -> List[List[Tuple[float, float, float]]]:
+    """
+    Reorder a band's lines so the boat starts at the corner nearest to it.
+
+    ``lines`` is ``band_lines``' answer (one entry per line position, in increasing ``v``,
+    directions alternating) and ``boat`` the boat's ``(u, v)`` in the same rotated frame. The
+    lines are run from whichever end of the band is nearer the boat (the first line is the
+    nearest of the two outermost lines), and the first line begins at its end nearer the boat;
+    the direction alternates from there. The set of lines is unchanged, only the order and the
+    ends. A boat in the middle of a band still starts at an outer line, so the lines stay a
+    single sweep with no jump back.
+
+    Found live (2026-10-21): the bands' fixed first corner put two boats' first goal 1.65 km
+    away, outside nav2's planning window, and those sections failed before they began.
+    """
+    if not lines:
+        return lines
+    u_boat, v_boat = boat
+    ordered = list(lines)
+    if abs(ordered[-1][0][0] - v_boat) < abs(ordered[0][0][0] - v_boat):
+        ordered.reverse()
+    first = ordered[0]
+    near_u, far_u = first[0][1], first[-1][2]
+    if abs(far_u - u_boat) < abs(near_u - u_boat):
+        ordered[0] = _flip(first)
+    out = [ordered[0]]
+    for line in ordered[1:]:
+        if _runs_up(line) == _runs_up(out[-1]):
+            line = _flip(line)
+        out.append(line)
+    return out
+
+
 class Section:
     """One boat's part of the area: its lines in order, as latitude/longitude end points."""
 
@@ -251,13 +295,17 @@ class Section:
 
 def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
                  edge_margin: float = 15.0, min_length: float = 30.0,
-                 heading_deg: Optional[float] = None) -> Section:
+                 heading_deg: Optional[float] = None,
+                 start: Optional[Point] = None) -> Section:
     """
     Return section ``index`` (0-based) of ``count`` of the ``area`` (a ring of (lat, lon)).
 
     ``heading_deg`` is the compass heading of the survey lines; ``None`` picks the long side of
-    the area's smallest bounding box. Raises ``SectionError`` for a bad request or an area that
-    leaves this section no line.
+    the area's smallest bounding box. ``start`` is where the boat is (lat, lon): the lines are
+    then run from the end of the band nearer the boat, the first line beginning at the end
+    nearer the boat, alternating from there (``nearest_first``); ``None`` keeps the fixed
+    order. Raises ``SectionError`` for a bad request or an area that leaves this section no
+    line.
     """
     if count > MAX_BOATS:
         raise SectionError('%d sections; the limit is %d' % (count, MAX_BOATS))
@@ -267,6 +315,10 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
         raise SectionError('spacing, margin and minimum length must be finite numbers')
     if heading_deg is not None and not math.isfinite(heading_deg):
         raise SectionError('the heading must be a finite number')
+    if start is not None:
+        if not (len(start) == 2 and all(math.isfinite(v) for v in start)
+                and -90 <= start[0] <= 90 and -180 <= start[1] <= 180):
+            raise SectionError('the start (%r) is not a latitude and longitude' % (start,))
     if not spacing > 0.0 or edge_margin < 0.0 or min_length < 0.0:
         raise SectionError('spacing must be positive, the margin and the minimum length not '
                            'negative')
@@ -290,6 +342,8 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
     edges = band_edges(rotated, count, spacing / _SAMPLES_PER_SPACING)
     v_low, v_high = edges[index], edges[index + 1]
     raw = band_lines(rotated, v_low, v_high, spacing, edge_margin, min_length)
+    if raw and start is not None:
+        raw = nearest_first(raw, rotate(plane.to_xy(start[0], start[1]), -angle))
     if not raw:
         raise SectionError('section %d of %d has no line: the area is too small for a spacing '
                            'of %g m and a minimum line length of %g m'

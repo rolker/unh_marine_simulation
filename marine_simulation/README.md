@@ -891,7 +891,10 @@ apart (60 m: the 150 degree swath is about 96 m wide in 13 m of water and 45 m i
 lines overlap in the channel and leave gaps on the shallow edges), along the long side of the
 area unless `line_heading_deg` says otherwise, pulled in from the boundary by `edge_margin`
 (40 m, the run-out for the turn-around at speed, see the nav section; measured square to the
-edge, so the clearance is the margin at an oblique boundary too), alternating direction, and
+edge, so the clearance is the margin at an oblique boundary too), alternating direction, run
+from the end of the band nearer the boat and beginning at the line end nearer the boat (the
+watchdog reads the boat's nav fix; a fixed first corner put two boats' first goal 1.65 km away
+on 2026-10-21, outside nav2's planning window), and
 sends them as a CAMP `SurveyPattern` (one `TrackLine` per segment; a concave outline gives
 several segments on one line) at `survey_speed_knots` (38.8, that is 19.96 m/s; 38.9 came to 20.012 m/s, which the follower's hard 20.0 m/s bound rejected on the first live run, leaving its own default): the plan
 `mission_manager` reads from `marine/mission_manager/command`, so a real boat would run the same
