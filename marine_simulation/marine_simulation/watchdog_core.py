@@ -37,9 +37,18 @@ simplification: nothing is paused or resumed).
 
 This module is a state machine with no ROS in it. Time is passed in (seconds, any epoch), inputs
 arrive through the ``on_*`` methods, and every method returns the actions the caller must
-perform, as a list of ``(kind, text)``: ``('mode', 'manual' | 'autonomous')`` is a String for
-``<boat>/piloting_mode`` and ``('command', text)`` one for ``<boat>/marine/mission_manager/
-command``. Nothing here reads a clock or a topic, so the tests drive it with fake Joy messages.
+perform, as a list of ``(kind, text)``: ``('mode', 'manual' | 'autonomous' | 'standby')`` is a
+String for ``<boat>/piloting_mode``, ``('command', text)`` one for
+``<boat>/marine/mission_manager/command``, and ``('helm', '<throttle> <rudder>')`` a Helm the
+boat is to be given directly (the aground recovery, below). Nothing here reads a clock or a
+topic, so the tests drive it with fake Joy messages.
+
+A boat that runs aground while surveying (``on_aground``: a terrain or charted-object contact
+from the simulator, or a line the navigator recorded failed) is recovered: the helm is put in
+``standby`` (so neither the pad nor nav2 drives), the mission is cleared, the boat is given
+reverse helm for ``recover_reverse_s``, then it is ``autonomous`` again and the section is sent
+again. At most ``recover_max`` recoveries per hand-over; after that the boat is left to the
+navigator's own failure handling (and the boat keeper, which resets a boat that strays).
 """
 
 import dataclasses
@@ -59,6 +68,9 @@ LOADING = 'LOADING'            # sent, waiting for mission_manager to report the
 RUNNING = 'RUNNING'
 COMPLETE = 'COMPLETE'
 NO_AREA = 'NO_AREA'            # nothing to survey: no area has arrived (or it cannot be split)
+RECOVERING = 'RECOVERING'      # aground: backing off before the section is sent again
+
+RECOVER_HELM = '-0.5 0.0'      # the Helm of a recovery: half reverse, rudder amidships
 
 BASELINE_KEEP_SECONDS = 60.0   # a pad back within this keeps the rest state it had
 STARTUP_CLEAR_DELAY = 1.0      # s after start before the clear_tasks that empties a predecessor's
@@ -86,6 +98,8 @@ class Params:
     on_complete: str = 'repeat'         # 'repeat' sends the section again, 'hold' stays
     repeat_delay: float = 10.0          # s between the end of a section and its repeat
     failed_repeat_delay: float = 120.0  # s before repeating a section whose every line failed
+    recover_reverse_s: float = 4.0      # s of reverse helm after running aground (0: no recovery)
+    recover_max: int = 3                # recoveries per hand-over before the boat is left alone
 
     def validate(self) -> None:
         """Raise ``ValueError`` for a value the machine cannot work with."""
@@ -95,7 +109,8 @@ class Params:
         for name in positive:
             if not getattr(self, name) > 0.0:
                 raise ValueError('%s must be greater than zero' % name)
-        for name in ('activity_threshold', 'tf_settle', 'repeat_delay', 'failed_repeat_delay'):
+        for name in ('activity_threshold', 'tf_settle', 'repeat_delay', 'failed_repeat_delay',
+                     'recover_reverse_s', 'recover_max'):
             if not getattr(self, name) >= 0.0:
                 raise ValueError('%s must not be negative' % name)
         if self.on_complete not in ('repeat', 'hold'):
@@ -181,6 +196,10 @@ class WatchdogCore:
         self._clears_left = 0             # repeats of a clear_tasks still to send
         self._next_clear = 0.0
         self._unavailable_logged = False
+        # the aground recovery: attempts this hand-over, and when the current one ends
+        self._recoveries = 0
+        self._recover_until: Optional[float] = None
+        self._recovery_exhausted_logged = False
         self.changes = 0            # bumped on every change a state message should carry
 
     # -- inputs ------------------------------------------------------------------------------
@@ -243,12 +262,14 @@ class WatchdogCore:
         if not all(i in by_id for i in wanted):
             return []
         self._seen_at = now
+        newly_failed = False
         for line in self._line_ids:
             _, done, status = by_id[line]
             if done:
                 self._done.add(line)               # monotonic: a stale list never undoes it
-                if 'fail' in (status or '').lower():
+                if 'fail' in (status or '').lower() and line not in self._failed:
                     self._failed.add(line)
+                    newly_failed = True
         if self.mission_state == LOADING:
             self._first_sent_at = None      # taken: the next wait for the navigator starts anew
             self._mission_state(RUNNING)
@@ -256,9 +277,42 @@ class WatchdogCore:
         if self.mission_state == RUNNING and len(self._done) == len(self._line_ids):
             self._mission_state(COMPLETE)
             self._completed_at = now
+            self._recoveries = 0
             self.log('section %s complete (%d lines, %d failed)'
                      % (self._set_id, len(self._line_ids), len(self._failed)))
+            return []
+        if newly_failed and self.mission_state == RUNNING:
+            # the navigator gave a line up (no progress: the boat is held by something)
+            return self.on_aground(now, 'a line failed')
         return []
+
+    def on_aground(self, now: float, what: str = 'aground') -> List[Action]:
+        """
+        Take a contact that stopped the boat (terrain, a charted object) or a failed line.
+
+        While the boat surveys, start a recovery: ``standby`` (nothing drives), the mission
+        cleared, reverse helm until ``recover_reverse_s`` has passed, then the section again.
+        A recovery already running, a boat not surveying, or the attempts spent: nothing.
+        """
+        if self.state != AUTONOMOUS or self.mission_state not in (LOADING, RUNNING):
+            return []
+        if self.p.recover_reverse_s <= 0.0:
+            return []
+        if self._recoveries >= self.p.recover_max:
+            if not self._recovery_exhausted_logged:
+                self._recovery_exhausted_logged = True
+                self.log('%s: no recovery left (%d of %d used); leaving the boat to the '
+                         'navigator' % (what, self._recoveries, self.p.recover_max))
+            return []
+        self._recoveries += 1
+        self._recover_until = now + self.p.recover_reverse_s
+        self._mission_state(RECOVERING)
+        self._reset_mission()
+        self._mismatch_since = None
+        self._last_publish = now
+        self.log('%s: backing off for %g s, then the section again (recovery %d of %d)'
+                 % (what, self.p.recover_reverse_s, self._recoveries, self.p.recover_max))
+        return [('mode', 'standby')] + self._clear(now) + [('helm', RECOVER_HELM)]
 
     def on_area(self, now: float) -> List[Action]:
         """Note that the area to survey changed: a section already sent is replaced."""
@@ -333,6 +387,8 @@ class WatchdogCore:
         """
         if self.state == AUTONOMOUS and self.mission_state == NO_AREA:
             return 'manual'
+        if self.state == AUTONOMOUS and self.mission_state == RECOVERING:
+            return 'standby'
         return {MANUAL: 'manual', AUTONOMOUS: 'autonomous'}.get(self.state)
 
     def snapshot(self, now: float) -> dict:
@@ -348,6 +404,7 @@ class WatchdogCore:
             'helm_mode': self._heartbeat_mode,
             'navigator_unavailable': self.navigator_unavailable(now),
             'has_area': self.has_area, 'area_error': self.area_error,
+            'recoveries': self._recoveries,
         }
 
     def navigator_unavailable(self, now: float) -> bool:
@@ -373,10 +430,14 @@ class WatchdogCore:
             self._mismatch_since = None
             self._announce = not self._yielded
             self._clears_left = 0       # no repeat may clear a section the boat is about to send
+            self._recoveries = 0
+            self._recover_until = None
+            self._recovery_exhausted_logged = False
 
     def _mission_state(self, state: str) -> None:
         if state != self.mission_state:
-            if self.state == AUTONOMOUS and (state == NO_AREA) != (self.mission_state == NO_AREA):
+            special = (NO_AREA, RECOVERING)
+            if self.state == AUTONOMOUS and (state in special or self.mission_state in special):
                 self._announce = True       # the mode the helm should have just changed
             self.mission_state = state
             self.changes += 1
@@ -429,6 +490,12 @@ class WatchdogCore:
             return actions      # waits for on_area: an area that cannot be split is not retried
         if self._yielded:
             return actions      # the helm is in standby: nothing to send until the pad is touched
+        if self.mission_state == RECOVERING:
+            if self._recover_until is not None and now < self._recover_until:
+                return [('helm', RECOVER_HELM)]      # every tick: the simulator forgets a helm
+            self._recover_until = None
+            self.log('recovery done: the section again')
+            self._mission_state(NOT_LOADED)
         if self.mission_state == COMPLETE:
             delay = self.p.failed_repeat_delay if self._failed and \
                 len(self._failed) >= len(self._line_ids) else self.p.repeat_delay

@@ -550,3 +550,113 @@ def test_a_zero_activity_time_is_a_time_not_unset():
     assert b.core.state == wc.MANUAL
     b.core.tick(5.5)
     assert b.core.state == wc.AUTONOMOUS and b.core.reason == wc.REASON_IDLE
+
+
+# -- a boat that runs aground backs off and surveys again -------------------------------------
+
+def _surveying(**params):
+    """Return a boat handed over and running generation 1 of its section."""
+    b = Boat(idle_timeout=5.0, **params)
+    b.run(8.0)
+    b.tasks(1)
+    b.take()
+    assert b.core.state == wc.AUTONOMOUS and b.core.mission_state == wc.RUNNING
+    return b
+
+
+def test_aground_puts_the_helm_in_standby_clears_and_reverses():
+    b = _surveying(recover_reverse_s=4.0)
+    actions = b.core.on_aground(b.now)
+    assert actions == [('mode', 'standby'), ('command', 'clear_tasks'),
+                       ('helm', wc.RECOVER_HELM)]
+    assert b.core.mission_state == wc.RECOVERING and b.core.desired_mode() == 'standby'
+    assert b.core.snapshot(b.now)['recoveries'] == 1
+    b.run(2.0)
+    out = b.take()
+    assert ('helm', wc.RECOVER_HELM) in out and all(k != 'command' for k, _ in out)
+    assert b.core.mission_state == wc.RECOVERING
+
+
+def test_after_the_reverse_the_boat_is_autonomous_again_and_the_section_is_sent_again():
+    b = _surveying(recover_reverse_s=4.0)
+    b.do(b.core.on_aground(b.now))
+    b.run(5.0)
+    out = b.take()
+    assert ('mode', 'autonomous') in out
+    assert b.sent == ['replace_task mission_plan b_s1', 'replace_task mission_plan b_s2']
+    assert b.core.mission_state == wc.LOADING and b.core.desired_mode() == 'autonomous'
+    assert all(k != 'helm' for k, _ in out[out.index(('mode', 'autonomous')):])
+    b.tasks(2)
+    assert b.core.mission_state == wc.RUNNING
+
+
+def test_the_recoveries_are_limited_per_hand_over_and_reset_by_the_next_one():
+    b = _surveying(recover_reverse_s=1.0, recover_max=2)
+    for n in (1, 2):
+        assert b.core.on_aground(b.now)[0] == ('mode', 'standby')
+        b.run(2.0)
+        b.tasks(n + 1)
+        b.take()
+    assert b.core.on_aground(b.now) == []
+    assert any('no recovery left' in line for line in b.log)
+    assert b.core.snapshot(b.now)['recoveries'] == 2
+    b.now += 0.1
+    b.do(b.core.on_joy(b.now, *touched()))                     # the pad takes the boat
+    b.run(6.0)                                                   # and leaves it idle again
+    assert b.core.state == wc.AUTONOMOUS
+    assert b.core.snapshot(b.now)['recoveries'] == 0
+    b.tasks(4)
+    assert b.core.on_aground(b.now)[0] == ('mode', 'standby')
+
+
+def test_a_touch_of_the_pad_during_a_recovery_hands_the_boat_back():
+    b = _surveying(recover_reverse_s=4.0)
+    b.do(b.core.on_aground(b.now))
+    b.take()
+    b.now += 0.5
+    actions = b.core.on_joy(b.now, *touched())
+    assert actions[0] == ('mode', 'manual')
+    assert b.core.state == wc.MANUAL and b.core.mission_state == wc.NOT_LOADED
+    b.run(1.0)
+    assert all(k != 'helm' for k, _ in b.take())
+
+
+def test_a_line_the_navigator_records_failed_starts_a_recovery_once():
+    b = _surveying(recover_reverse_s=4.0)
+    b.tasks(1, failed=(0,))
+    out = b.take()
+    assert out[0] == ('mode', 'standby') and b.core.mission_state == wc.RECOVERING
+    assert b.core.snapshot(b.now)['recoveries'] == 1
+
+
+def test_a_finished_section_resets_the_recoveries():
+    b = _surveying(recover_reverse_s=1.0, recover_max=1)
+    b.do(b.core.on_aground(b.now))
+    b.run(2.0)
+    b.tasks(2)
+    b.tasks(2, done=(0, 1, 2))
+    assert b.core.mission_state == wc.COMPLETE
+    assert b.core.snapshot(b.now)['recoveries'] == 0
+
+
+def test_no_recovery_when_it_is_off_or_the_boat_is_not_surveying():
+    b = _surveying(recover_reverse_s=0.0)
+    assert b.core.on_aground(b.now) == [] and b.core.mission_state == wc.RUNNING
+    c = Boat(idle_timeout=5.0, recover_reverse_s=4.0)
+    c.run(2.0)
+    assert c.core.state == wc.MANUAL and c.core.on_aground(c.now) == []
+
+
+def test_the_helms_standby_during_a_recovery_is_not_a_yield():
+    b = _surveying(recover_reverse_s=2.0)
+    b.do(b.core.on_aground(b.now))
+    b.core.on_heartbeat(b.now, 'standby')
+    assert b.core._yielded is False
+    b.run(3.0)
+    assert len(b.sent) == 2                                      # the section went out again
+
+
+@pytest.mark.parametrize('bad', [{'recover_reverse_s': -1.0}, {'recover_max': -1}])
+def test_bad_recovery_parameters_are_refused(bad):
+    with pytest.raises(ValueError):
+        wc.Params(**bad).validate()

@@ -48,6 +48,8 @@ pytestmark = pytest.mark.skipif(not HAVE_ROS, reason='ROS 2 is not sourced')
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / 'scripts' / 'demo_watchdog.py'
 CONFIG = pathlib.Path(__file__).resolve().parents[1] / 'config' / 'demo_params.yaml'
+POLYGON = pathlib.Path(__file__).resolve().parents[1] / 'config' / 'demo_target_polygon_camp.json'
+TRUTH_GRID = pathlib.Path(os.path.expanduser('~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif'))
 RING = [(43.0, -70.7), (43.0, -70.6), (43.1, -70.6)]
 BIGGER = [(43.0, -70.7), (43.0, -70.5), (43.2, -70.5)]
 
@@ -186,3 +188,81 @@ def test_the_boats_position_reaches_the_section_planner(node, monkeypatch):
     fix.latitude = float('nan')
     node.on_position(fix)                           # a NaN fix does not replace a good one
     assert node.position == (43.05, -70.65)
+
+
+# -- the lines are clipped to the water of grid_file ------------------------------------------
+
+def test_without_a_grid_file_the_planner_gets_no_depths(node, monkeypatch):
+    assert node.grid_file == '' and node.load_depth() is None
+    seen = {}
+    real = node.module.survey_sections.plan_section
+
+    def spy(*args, **kwargs):
+        seen['depth_at'] = args[8] if len(args) > 8 else kwargs.get('depth_at')
+        return real(*args, **kwargs)
+    monkeypatch.setattr(node.module.survey_sections, 'plan_section', spy)
+    node.on_area(area('a', BIGGER, 1))
+    node.make_mission(1)
+    assert seen['depth_at'] is None
+
+
+def test_an_unreadable_grid_file_means_no_section_not_a_crash(node):
+    node.grid_file = '/nonexistent/grid.tif'
+    node.on_area(area('a', BIGGER, 1))
+    with pytest.raises(ValueError, match='grid_file'):
+        node.make_mission(1)
+    assert node.depth_at is None
+
+
+def _shipped_area():
+    import json
+    data = json.loads(POLYGON.read_text())
+
+    def walk(n):
+        if n.get('type') == 'SurveyArea':
+            yield [(c['latitude'], c['longitude']) for c in n['children']
+                   if c.get('type') == 'Waypoint']
+        for c in n.get('children', []):
+            yield from walk(c)
+    return next(walk(data))
+
+
+@pytest.mark.skipif(not TRUTH_GRID.is_file(), reason='the demo truth grid is not provisioned')
+def test_the_grid_file_clips_the_shipped_section_to_water(node):
+    pytest.importorskip('osgeo')
+    node.grid_file = str(TRUTH_GRID)
+    node.section_index, node.section_count = 3, 4
+    node.on_area(area('a', _shipped_area(), 1))
+    command, set_id, lines = node.make_mission(1)
+    assert lines and node.depth_at is not None
+    import json
+    plan = json.loads(command[len('replace_task mission_plan '):])
+    for track in plan[0]['children']:
+        for wp in track['children']:
+            depth = node.depth_at(wp['latitude'], wp['longitude'])
+            assert depth is not None and depth >= 2.0
+
+
+# -- a contact of this boat reaches the recovery ----------------------------------------------
+
+def test_only_this_boats_terrain_and_object_contacts_reach_the_core(node, monkeypatch):
+    Collision = pytest.importorskip('asv_sim_msgs.msg').Collision
+    calls = []
+    monkeypatch.setattr(node.core, 'on_aground',
+                        lambda now, what='aground': calls.append(what) or [])
+    msg = Collision()
+    msg.platform, msg.kind = 'testboat', Collision.KIND_TERRAIN
+    node.on_collision(msg)
+    msg.platform = 'otherboat'
+    node.on_collision(msg)
+    msg.platform, msg.kind, msg.other = 'testboat', Collision.KIND_BOAT, 'otherboat'
+    node.on_collision(msg)
+    msg.kind, msg.other = Collision.KIND_OBJECT, 'SLCONS'
+    node.on_collision(msg)
+    assert calls == ['aground', 'held by SLCONS']
+
+
+def test_a_helm_action_is_published_to_the_helm_topic(node):
+    assert node.helm_pub.topic_name.endswith('/marine/control/helm')
+    node.perform([('helm', '-0.5 0.0')])                         # no exception: published
+    assert node.helm_pub.get_subscription_count() == 0

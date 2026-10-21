@@ -891,8 +891,13 @@ apart (60 m: the 150 degree swath is about 96 m wide in 13 m of water and 45 m i
 lines overlap in the channel and leave gaps on the shallow edges), along the long side of the
 area unless `line_heading_deg` says otherwise, pulled in from the boundary by `edge_margin`
 (40 m, the run-out for the turn-around at speed, see the nav section; measured square to the
-edge, so the clearance is the margin at an oblique boundary too), alternating direction, run
-from the end of the band nearer the boat and beginning at the line end nearer the boat (the
+edge, so the clearance is the margin at an oblique boundary too), then clipped to the water
+of the sonars' bathymetry grid (`grid_file`, the resolved `mbes_grid_file`): each line keeps
+its longest run of water at least `min_depth_m` deep (2 m) with `shore_margin_m` (50 m) of such
+water to spare along the line at both ends, sampled every 2 m, because the polygon's edges lie
+on the shore and on 2026-10-21 all four boats drove their line ends onto the beach at 13 to
+22 m/s and stuck there; without a grid the polygon is trusted. The lines are run alternating
+direction, from the end of the band nearer the boat and beginning at the line end nearer the boat (the
 watchdog reads the boat's nav fix; a fixed first corner put two boats' first goal 1.65 km away
 on 2026-10-21, outside nav2's planning window), and
 sends them as a CAMP `SurveyPattern` (one `TrackLine` per segment; a concave outline gives
@@ -942,14 +947,24 @@ What the watchdog does about the things that go wrong:
   checker (0.5 m in 10 s) aborts the follower, retries three times and the navigator records the
   line failed and goes on to the next one, so a blocked boat loses about a minute per line
   (`lines_failed` in the state) and then surveys what it can.
+- A boat that runs aground while surveying is backed off: on a terrain or charted-object
+  contact of this boat on `/asv_sim/collisions`, or a line the navigator records failed, the
+  watchdog puts the helm in `standby` (neither the pad nor nav2 drives), clears the mission,
+  gives `asv_helm` half reverse on `marine/control/helm` for `recover_reverse_s` (4 s, a
+  message every tick since the simulator forgets a helm after 0.5 s), then announces
+  `autonomous` and sends the section again from the corner nearest the boat. At most
+  `recover_max` (3) recoveries per hand-over (`recoveries` in the state); after that the boat is
+  left to the navigator's own failure handling above. The boat keeper, which resets a boat
+  400 m outside the area, is the backstop.
 
 The state is published as JSON on `<boat>/demo_watchdog/state` (latched): `state` (`BOOT`,
 `MANUAL`, `AUTONOMOUS`), `reason` (`idle`, `pad_missing`), `mission` (`NOT_LOADED`, `LOADING`,
 `RUNNING`, `COMPLETE`, `NO_AREA`), the lines done, failed and in total, the pad and the helm
-mode. The decisions are in `marine_simulation/watchdog_core.py` (no ROS in it, tested with fake
-Joy), the section in `survey_sections.py`. The watchdog's launch arguments are `enable_watchdog`,
-`idle_timeout`, `missing_pad_grace` and `line_spacing` (empty: the values of
-`config/demo_params.yaml`, `/**/demo_watchdog`).
+mode, `recoveries`. The decisions are in `marine_simulation/watchdog_core.py` (no ROS in it,
+tested with fake Joy), the section in `survey_sections.py`. The watchdog's launch arguments are
+`enable_watchdog`, `idle_timeout`, `missing_pad_grace` and `line_spacing` (empty: the values of
+`config/demo_params.yaml`, `/**/demo_watchdog`); the launch also hands it the resolved
+`mbes_grid_file` as `grid_file`.
 
 nav2's behaviour tree navigator opens a Groot publisher with fixed ZeroMQ ports on every goal
 (`BT::Groot2Publisher` in `marine_nav_bt_task_navigator`), so on one computer only the first

@@ -132,8 +132,17 @@
 # the nav rehearsal (it was 30 s, which is what a real pad-less boat would want). A finished
 # section repeats after
 # repeat_delay seconds (on_complete: hold stays), or failed_repeat_delay seconds when every
-# line of it failed. section_index/section_count, boat and
-# map_frame come from the launch (the boats that run, in roster order).
+# line of it failed. The lines are clipped to the water of the sonars' bathymetry grid
+# (grid_file, from the launch): min_depth_m (2 m: the hull draws 0.4 m, low water is -0.35 m
+# and the soundings carry noise) with shore_margin_m (50 m: half the 35 m hull plus turn
+# room) of such water to spare along the line at both ends, because the target polygon's
+# edges lie on the shore and on 2026-10-21 all four boats drove their line ends onto the
+# beach at 13 to 22 m/s and stuck. A boat that still runs aground (a terrain or charted-
+# object contact from asv_sim, or a line the navigator gives up) is recovered: helm in
+# standby, mission cleared, recover_reverse_s of half reverse, then the section again, at most
+# recover_max times per hand-over; the boat keeper (400 m outside the area) is the backstop.
+# section_index/section_count, boat, map_frame and grid_file come from the launch (the boats
+# that run, in roster order; the resolved mbes_grid_file).
 /**/demo_watchdog:
   ros__parameters:
     idle_timeout: 5.0
@@ -144,6 +153,10 @@
     edge_margin: 40.0
     min_line_length: 30.0
     survey_speed_knots: 38.8
+    min_depth_m: 2.0
+    shore_margin_m: 50.0
+    recover_reverse_s: 4.0
+    recover_max: 3
     on_complete: repeat
     repeat_delay: 10.0
     failed_repeat_delay: 120.0

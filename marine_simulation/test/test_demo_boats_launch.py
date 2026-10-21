@@ -988,9 +988,9 @@ def watchdogs(monkeypatch):
     calls = []
     real = demo.watchdog_parameters
 
-    def record(boat, index, count, overrides):
-        calls.append((boat.name, index, count, dict(overrides)))
-        return real(boat, index, count, overrides)
+    def record(boat, index, count, overrides, grid_file=''):
+        calls.append((boat.name, index, count, dict(overrides), grid_file))
+        return real(boat, index, count, overrides, grid_file)
 
     monkeypatch.setattr(demo, 'watchdog_parameters', record)
     return calls
@@ -1000,7 +1000,7 @@ def test_with_nav_each_boat_gets_a_watchdog_that_knows_its_section(
         tmp_path, no_host_checks, nav_state, included, watchdogs, roster):
     names = [b.name for b in roster][:3]
     demo.launch_setup(_setup_context(tmp_path, enable_nav='true', boats=','.join(names)))
-    assert [(n, i, c) for n, i, c, _ in watchdogs] == [(n, i, 3) for i, n in enumerate(names)]
+    assert [(n, i, c) for n, i, c, _, _ in watchdogs] == [(n, i, 3) for i, n in enumerate(names)]
 
 
 def test_a_subset_of_boats_is_split_among_the_boats_that_run(
@@ -1008,7 +1008,7 @@ def test_a_subset_of_boats_is_split_among_the_boats_that_run(
     # the second and fourth boats: sections 0 and 1 of 2, not their roster positions
     names = [roster[1].name, roster[3].name]
     demo.launch_setup(_setup_context(tmp_path, enable_nav='true', boats=','.join(names)))
-    assert [(n, i, c) for n, i, c, _ in watchdogs] == [(names[0], 0, 2), (names[1], 1, 2)]
+    assert [(n, i, c) for n, i, c, _, _ in watchdogs] == [(names[0], 0, 2), (names[1], 1, 2)]
 
 
 def test_no_watchdog_without_nav_or_when_turned_off(
@@ -1041,6 +1041,15 @@ def test_the_watchdog_parameters_name_the_boat_its_frame_and_its_place(roster):
     params = demo.watchdog_parameters(boat, 1, 3, {'idle_timeout': 5.0, 'line_spacing': None})
     assert params == {'boat': boat.name, 'map_frame': boat.name + '/map', 'section_index': 1,
                       'section_count': 3, 'idle_timeout': 5.0}
+    with_grid = demo.watchdog_parameters(boat, 1, 3, {}, '/data/truth.tif')
+    assert with_grid['grid_file'] == '/data/truth.tif'
+
+
+def test_the_watchdog_clips_its_lines_to_the_sonars_grid(
+        tmp_path, no_host_checks, nav_state, included, watchdogs):
+    # the polygon's edges lie on the shore: the watchdog gets the resolved mbes_grid_file
+    demo.launch_setup(_setup_context(tmp_path, enable_nav='true'))
+    assert {g for _, _, _, _, g in watchdogs} == {str(tmp_path / 'grid.tiff')}
 
 
 def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
@@ -1052,7 +1061,9 @@ def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
     assert watchdog_core.Params().idle_timeout == 30.0
     known = set(watchdog_core.Params.__dataclass_fields__) | {
         'line_spacing', 'edge_margin', 'min_line_length', 'survey_speed_knots',
-        'line_heading_deg'}
+        'line_heading_deg', 'min_depth_m', 'shore_margin_m'}
+    assert params['min_depth_m'] == 2.0 and params['shore_margin_m'] == 50.0
+    assert params['recover_reverse_s'] == 4.0 and params['recover_max'] == 3
     assert set(params) <= known, set(params) - known
     watchdog_core.Params(**{k: v for k, v in params.items()
                             if k in watchdog_core.Params.__dataclass_fields__}).validate()

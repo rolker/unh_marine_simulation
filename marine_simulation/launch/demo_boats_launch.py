@@ -448,18 +448,22 @@ def _frame_parameters(boat: Boat, **names: str) -> List[ScopedSetParameter]:
 
 
 def watchdog_parameters(boat: Boat, section_index: int, section_count: int,
-                        overrides: dict) -> dict:
+                        overrides: dict, grid_file: str = '') -> dict:
     """
     Return the parameters of one boat's watchdog that the launch decides.
 
     The boat's name and map frame, and its place among the boats that run (section ``index`` of
     ``count`` in roster order). ``overrides`` are the timing arguments the launch was given;
     an argument left empty is not passed, so ``config/demo_params.yaml`` stays the one place
-    the demo values live.
+    the demo values live. ``grid_file`` is the bathymetry the sonars sample: the watchdog clips
+    its survey lines to the water in it (the polygon's edges lie on the shore, and on
+    2026-10-21 every boat drove its line ends onto the beach); empty, the polygon is trusted.
     """
     params = {'boat': boat.name, 'map_frame': boat.frame('map'),
               'section_index': section_index, 'section_count': section_count}
     params.update({k: v for k, v in overrides.items() if v is not None})
+    if grid_file:
+        params['grid_file'] = grid_file
     return params
 
 
@@ -598,7 +602,8 @@ def boat_actions(
             package='marine_simulation', executable='demo_watchdog.py', name='demo_watchdog',
             emulate_tty=True, respawn=True, respawn_delay=2.0,
             parameters=[watchdog_parameters(boat, section[0], section[1],
-                                            settings['watchdog_overrides'])]))
+                                            settings['watchdog_overrides'],
+                                            settings['mbes_grid_file'])]))
 
     if joystick is not None:
         actions.append(Node(

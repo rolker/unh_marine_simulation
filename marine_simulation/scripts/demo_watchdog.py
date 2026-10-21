@@ -42,19 +42,26 @@ topics.
 Topics (relative to the boat's namespace unless they start with a slash):
 
 - in:  ``joy`` (``sensor_msgs/Joy``), ``sensors/nav/position`` (``sensor_msgs/NavSatFix``,
-  where the boat is: its section starts at the corner nearest it), ``marine/heartbeat``
+  where the boat is: its section starts at the corner nearest it), ``/asv_sim/collisions``
+  (``asv_sim_msgs/Collision``, this boat's terrain and charted-object contacts: it is aground,
+  see the recovery in ``watchdog_core``), ``marine/heartbeat``
   (``marine_interfaces/Heartbeat``, key
   ``piloting_mode``), ``marine/status/mission_tasks`` (``marine_nav_interfaces/TaskFeedback``),
   ``/survey_area`` (``marine_interfaces/SurveyArea``, reliable and transient local, the first
   area by id), and TF ``earth`` to the boat's map frame.
-- out: ``piloting_mode`` and ``marine/mission_manager/command`` (``std_msgs/String``), and
-  ``demo_watchdog/state`` (``std_msgs/String``, latched JSON: state, reason, mission state, lines
-  done and failed, pad and helm mode).
+- out: ``piloting_mode`` and ``marine/mission_manager/command`` (``std_msgs/String``),
+  ``marine/control/helm`` (``marine_interfaces/Helm``, the reverse of a recovery, given to
+  ``asv_helm`` directly while the helm manager is in ``standby``), and ``demo_watchdog/state``
+  (``std_msgs/String``, latched JSON: state, reason, mission state, lines done and failed, pad
+  and helm mode, recoveries).
 
 Parameters: ``boat`` (the name used in task labels), ``section_index`` and ``section_count``
 (this boat's place among the boats that run), ``map_frame``, the timing ones of
 ``watchdog_core.Params`` and ``line_spacing``, ``edge_margin``, ``min_line_length``,
-``survey_speed_knots`` and ``line_heading_deg`` (NaN: the long side of the area).
+``survey_speed_knots``, ``line_heading_deg`` (NaN: the long side of the area), and
+``grid_file`` (a bathymetry GeoTIFF, the one the sonars sample: the lines are clipped to water
+at least ``min_depth_m`` deep with ``shore_margin_m`` of it to spare; empty: the polygon is
+trusted).
 """
 
 import dataclasses
@@ -84,6 +91,11 @@ SECTION_DEFAULTS = {
     'min_line_length': 30.0,
     'survey_speed_knots': 38.8,
     'line_heading_deg': float('nan'),
+    # the lines are cut back to water this deep (MLLW; the hull draws 0.4 m, low water is
+    # -0.35 m and the soundings carry noise) with this much such water to spare along the
+    # line at both ends (half the 35 m hull plus turn room); needs grid_file
+    'min_depth_m': 2.0,
+    'shore_margin_m': 50.0,
 }
 
 
@@ -107,6 +119,7 @@ class DemoWatchdog(Node):
             self.declare_parameter(field.name, getattr(defaults, field.name))
         for name, value in SECTION_DEFAULTS.items():
             self.declare_parameter(name, value)
+        self.declare_parameter('grid_file', '')
 
         self.boat = self.get_parameter('boat').value
         self.map_frame = self.get_parameter('map_frame').value
@@ -119,6 +132,8 @@ class DemoWatchdog(Node):
             for f in dataclasses.fields(defaults)})
         self.section_settings = {name: float(self.get_parameter(name).value)
                                  for name in SECTION_DEFAULTS}
+        self.grid_file = str(self.get_parameter('grid_file').value)
+        self.depth_at = None            # loaded at the first plan (GDAL, a few seconds)
         self.areas = survey_sections.AreaBook()
         self._area_type = SurveyArea
         self._area_asked = time.monotonic()
@@ -132,6 +147,9 @@ class DemoWatchdog(Node):
         latched = QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.mode_pub = self.create_publisher(String, 'piloting_mode', 10)
+        from marine_interfaces.msg import Helm
+        self._helm_type = Helm
+        self.helm_pub = self.create_publisher(Helm, 'marine/control/helm', 10)
         self.command_pub = self.create_publisher(String, 'marine/mission_manager/command', 10)
         self.state_pub = self.create_publisher(
             String, 'demo_watchdog/state',
@@ -143,6 +161,14 @@ class DemoWatchdog(Node):
         self.position = None
         self.create_subscription(NavSatFix, 'sensors/nav/position', self.on_position, 10)
         self.create_subscription(Heartbeat, 'marine/heartbeat', self.on_heartbeat, 10)
+        self._collision_kinds = ()
+        try:
+            from asv_sim_msgs.msg import Collision
+        except ImportError:                 # a real boat has no simulator; no recovery either
+            self.get_logger().warning('asv_sim_msgs is not installed: no aground recovery')
+        else:
+            self._collision_kinds = (Collision.KIND_TERRAIN, Collision.KIND_OBJECT)
+            self.create_subscription(Collision, '/asv_sim/collisions', self.on_collision, 10)
         self.create_subscription(TaskFeedback, 'marine/status/mission_tasks', self.on_tasks, 10)
         self._area_qos = latched
         self.area_sub = self.create_subscription(SurveyArea, '/survey_area', self.on_area, latched)
@@ -152,9 +178,12 @@ class DemoWatchdog(Node):
         self.create_timer(STATE_SECONDS, self.publish_state)
         self._published_changes = -1
         self.get_logger().info(
-            'watchdog for %s: section %d of %d, idle %g s, missing-pad grace %g s'
+            'watchdog for %s: section %d of %d, idle %g s, missing-pad grace %g s, lines %s'
             % (self.boat, self.section_index + 1, self.section_count, params.idle_timeout,
-               params.missing_pad_grace))
+               params.missing_pad_grace,
+               'clipped to %g m of water by %s' % (self.section_settings['min_depth_m'],
+                                                   self.grid_file)
+               if self.grid_file else 'not clipped to water (no grid_file)'))
 
     # -- the mission ---------------------------------------------------------------------------
 
@@ -174,16 +203,37 @@ class DemoWatchdog(Node):
             raise ValueError('the area cannot be planned: %s: %s'
                              % (type(error).__name__, error)) from None
 
+    def load_depth(self):
+        """
+        Return the depth lookup of ``grid_file`` (``None`` with no file), loading it once.
+
+        A file that cannot be read is a ``ValueError``: a section planned without the depths
+        it was told to respect would send the boat onto the shore, so no section at all.
+        """
+        if not self.grid_file:
+            return None
+        if self.depth_at is None:
+            try:
+                from mbes_sim.bathy_grid import BathyGrid
+                grid = BathyGrid(self.grid_file)
+            except Exception as error:
+                raise ValueError('cannot read grid_file %s: %s: %s'
+                                 % (self.grid_file, type(error).__name__, error)) from None
+            self.depth_at = grid.getDepthAtLatLon
+        return self.depth_at
+
     def _make_mission(self, generation, nonce):
         first = self.areas.first()
         if first is None:
             raise ValueError('no target area has arrived')
         s = self.section_settings
         heading = None if math.isnan(s['line_heading_deg']) else s['line_heading_deg']
+        depth_at = self.load_depth()
         try:
             section = survey_sections.plan_section(
                 first[1], self.section_index, self.section_count, s['line_spacing'],
-                s['edge_margin'], s['min_line_length'], heading, self.position)
+                s['edge_margin'], s['min_line_length'], heading, self.position,
+                depth_at, s['min_depth_m'], s['shore_margin_m'])
         except survey_sections.SectionError as error:
             raise ValueError(str(error)) from None
         prefix = '%s_%s_s%d' % (self.boat, nonce, generation) if nonce \
@@ -200,6 +250,13 @@ class DemoWatchdog(Node):
 
     def on_joy(self, msg):
         self.perform(self.core.on_joy(time.monotonic(), msg.axes, msg.buttons))
+
+    def on_collision(self, msg):
+        """Take a contact of this boat with the bottom or a charted object: it is aground."""
+        if msg.platform != self.boat or msg.kind not in self._collision_kinds:
+            return
+        what = 'aground' if msg.other == '' else 'held by %s' % msg.other
+        self.perform(self.core.on_aground(time.monotonic(), what))
 
     def on_heartbeat(self, msg):
         for item in msg.values:
@@ -266,6 +323,12 @@ class DemoWatchdog(Node):
             elif kind == 'command':
                 self.command_pub.publish(String(data=text))
                 self.get_logger().info('mission_manager command: %s' % text[:60])
+            elif kind == 'helm':
+                throttle, rudder = (float(v) for v in text.split())
+                helm = self._helm_type()
+                helm.header.stamp = self.get_clock().now().to_msg()
+                helm.throttle, helm.rudder = throttle, rudder
+                self.helm_pub.publish(helm)
 
 
 def main(args=None):
