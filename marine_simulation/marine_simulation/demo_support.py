@@ -80,6 +80,10 @@ LIVE_SOURCE_NAMESPACE = '/%s/sensors/mbes/cube_bathymetry'
 # The target-area publisher (issue #93) is a script of this package.
 TARGET_AREA_EXECUTABLE = 'publish_survey_area.py'
 TARGET_AREA_NODE_NAME = 'survey_area_publisher'
+BOAT_KEEPER_EXECUTABLE = 'demo_boat_keeper.py'
+BOAT_KEEPER_NODE_NAME = 'demo_boat_keeper'
+# The default of the keeper's margin_m, repeated here for the launch argument's help text.
+BOAT_KEEPER_MARGIN_M = 400.0
 
 _EARTH_RADIUS = 6378137.0  # camp_map/map_view/web_mercator.cpp: earth_radius_at_equator
 
@@ -862,6 +866,34 @@ def target_area_node(target_file: str = '') -> Node:
     return Node(package='marine_simulation', executable=TARGET_AREA_EXECUTABLE,
                 name=TARGET_AREA_NODE_NAME, emulate_tty=True, output='screen',
                 parameters=parameters)
+
+
+def boat_keeper_node(boats: str = '', roster_file: str = '', target_file: str = '',
+                     **numbers: float) -> Node:
+    """
+    Return the node that resets a boat straying off the audience's map to its start.
+
+    ``boats`` is the comma separated list the manager passes (empty: the roster's boats),
+    ``roster_file`` and ``target_file`` empty leave the keeper on its installed defaults.
+    ``numbers`` are the keeper's ``margin_m``, ``grace_s``, ``cooldown_s`` and ``stale_s``
+    (only the ones given are set).
+    """
+    unknown = set(numbers) - {'margin_m', 'grace_s', 'cooldown_s', 'stale_s'}
+    if unknown:
+        raise ValueError('boat_keeper_node: unknown keeper parameter(s) %s'
+                         % ', '.join(sorted(unknown)))
+    parameters = {}
+    names = [b.strip() for b in boats.split(',') if b.strip()]
+    if names:
+        parameters['boats'] = names
+    if roster_file:
+        parameters['roster_file'] = roster_file
+    if target_file:
+        parameters['target_file'] = target_file
+    parameters.update({name: float(value) for name, value in numbers.items()})
+    return Node(package='marine_simulation', executable=BOAT_KEEPER_EXECUTABLE,
+                name=BOAT_KEEPER_NODE_NAME, emulate_tty=True, output='screen',
+                parameters=[parameters] if parameters else [])
 
 
 def placement_process(layout_config: str) -> ExecuteProcess:

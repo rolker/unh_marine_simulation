@@ -51,9 +51,9 @@ unh_marine_simulation/
 │   └── test/                          #   fakes + fake lifecycle node, core/config/process tests
 └── marine_simulation/                 # Scenario launch files
     ├── marine_simulation/             #   installed Python package: roster.py (boats), demo_nav.py (the nav2 parameter delta and the nav2 node names), demo_perspective.py (the rqt perspective and how rqt starts on it), demo_support.py (CAMP settings, demo lock, scorer parameters, CAMP/placement/publisher actions)
-    ├── launch/                        #   sim_test, sim_demo, sim_drix, demo_boats_launch.py, and the manager's groups: demo_camp_launch.py, demo_target_area_launch.py, demo_layout_launch.py, ...
+    ├── launch/                        #   sim_test, sim_demo, sim_drix, demo_boats_launch.py, and the manager's groups: demo_camp_launch.py, demo_target_area_launch.py, demo_boat_keeper_launch.py, demo_layout_launch.py, ...
     ├── config/                        #   bob_platform.yaml, udp_bridge.yaml, demo_roster/params/joysticks/layout/manager.yaml, demo.perspective (rqt, generated from the roster), demo_camp_profile.conf, demo_camp_view.yaml (optional view override; default = fit to the target), demo_target_polygon_camp.json
-    ├── scripts/                       #   demo_boats_selftest.py, check_multi_boat_graph.py, demo_manager.py, place_windows.py, run_demo.sh, install_demo_shortcut.sh, publish_survey_area.py
+    ├── scripts/                       #   demo_boats_selftest.py, check_multi_boat_graph.py, demo_manager.py, place_windows.py, run_demo.sh, install_demo_shortcut.sh, publish_survey_area.py, demo_boat_keeper.py (resets a boat that strays off the target area + margin to its roster start via /asv_sim/<boat>/sim_reset; the manager's keeper group)
     ├── test/                          #   pytest: boats launch fail-fast checks, demo_support helpers, graph check, demo manager and its groups, run_demo.sh, install_demo_shortcut.sh (fake desktop), survey-area publisher
     └── README.md                      #   demo boats: arguments, pad checklist, reset notes
 ```

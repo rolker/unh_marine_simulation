@@ -12,6 +12,7 @@ install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 install(PROGRAMS
   scripts/check_multi_boat_graph.py
+  scripts/demo_boat_keeper.py
   scripts/demo_boats_selftest.py
   scripts/demo_manager.py
   scripts/install_demo_shortcut.sh
@@ -37,6 +38,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_demo_perspective test/test_demo_perspective.py)
   ament_add_pytest_test(test_run_demo test/test_run_demo.py)
   ament_add_pytest_test(test_publish_survey_area test/test_publish_survey_area.py)
+  ament_add_pytest_test(test_demo_boat_keeper test/test_demo_boat_keeper.py)
 endif()
 
 ament_package()

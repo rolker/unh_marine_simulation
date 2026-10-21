@@ -85,6 +85,22 @@ groups:
       target: active
     restart: on-failure
 
+  keeper:
+    description: resets a boat that strays off the audience's map to its start (demo_boat_keeper.py)
+    launch: {package: marine_simulation, file: demo_boat_keeper_launch.py}
+    arguments:
+      boats: {type: string, default: '${boats}'}
+      roster_file: {type: string, default: '${roster_file}'}
+      # The same file CAMP opens and the scorer scores against: the keeper allows the
+      # survey area grown by its margin (400 m unless margin_m:= is given).
+      target_area_file: {type: string, default: '${target_file}'}
+    # It resets through asv_sim's per-boat sim_reset topic, so the boats come first; like
+    # the scorer it stops with CAMP. --no-keeper takes it out of every profile.
+    requires: [boats]
+    follows: [camp]
+    ready: {nodes: [/demo_boat_keeper], timeout: 60}
+    restart: on-failure
+
   layout:
     description: moves the windows to the places layout_config names (run once)
     launch: {package: marine_simulation, file: demo_layout_launch.py}
@@ -114,8 +130,8 @@ groups:
 
 profiles:
   # everything the event needs
-  demo: [boats, camp, scorer, target_area, layout, rqt]
+  demo: [boats, camp, scorer, target_area, keeper, layout, rqt]
   # the boats and the scorer without a display (live checks, a head-less laptop)
-  headless: [boats, scorer, target_area]
+  headless: [boats, scorer, target_area, keeper]
   # only the boats (what demo_boats_selftest.py drives)
   boats: [boats]

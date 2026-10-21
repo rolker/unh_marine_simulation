@@ -235,6 +235,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="this computer's window layout (default: the installed example)")
     layout.add_argument('--no-layout', action='store_true',
                         help='do not move the windows')
+    parser.add_argument('--no-keeper', action='store_true',
+                        help='do not reset a boat that strays off the map to its start '
+                             '(demo_boat_keeper.py; the keeper allows the target area plus '
+                             'margin_m:= metres, 400 by default)')
     parser.add_argument('--target', type=non_empty, metavar='FILE',
                         help='saved CAMP file holding the target survey area (default: the '
                              'installed demo polygon); CAMP opens it and the scorer uses it')
@@ -313,6 +317,9 @@ def main(argv: List[str] = None) -> int:
         if args.no_layout:
             for name, members in spec.profiles.items():
                 spec.profiles[name] = [g for g in members if g != 'layout']
+        if args.no_keeper:
+            for name, members in spec.profiles.items():
+                spec.profiles[name] = [g for g in members if g != 'keeper']
         try:
             preflight(spec.profiles[spec.default_profile], not args.no_joysticks, joysticks,
                       layout, target)

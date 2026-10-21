@@ -104,9 +104,9 @@ ros2 run marine_simulation demo_manager.py \
     --layout $HOME/.config/marine_simulation_demo/layout.yaml
 ```
 
-`demo_manager.py` starts five groups under the launch manager: the boats, CAMP (private
+`demo_manager.py` starts the groups under the launch manager: the boats, CAMP (private
 settings, emptied tile cache), the target-area publisher, the scorer (its target exists
-before it starts) and, once CAMP is up, the window placement. The groups, their rules and the
+before it starts), the boat keeper, rqt and, once CAMP is up, the window placement. The groups, their rules and the
 profiles are in "Demo launch manager" below.
 
 | Option | Default | Meaning |
@@ -118,6 +118,7 @@ profiles are in "Demo launch manager" below.
 | `--nav` / `--no-nav` | off | Run the navigation stack on every boat (see "The navigation stack"); nothing else changes, and the boats stay in `manual`. |
 | `--layout FILE` | `config/demo_layout.yaml` (`run_demo.sh`: `layout.yaml` in the config directory) | Window layout of this computer. |
 | `--no-layout` | off | Do not move the windows. |
+| `--no-keeper` | off | Do not reset a boat that strays off the map (see "Boat keeper"). |
 | `--camp-fresh` | off | Discard the window and map view CAMP saved when it last closed, for this start (see "First start on a computer"). |
 | `--rqt-fresh` | off | Import the shipped rqt perspective again (Survey Coverage and one Ping Profile per boat), replacing the one rqt stored, for this start (see "rqt and the coverage plugin"). |
 | `--target FILE` | `config/demo_target_polygon_camp.json` (`run_demo.sh`: `target.json` when present) | Saved CAMP `.json` with the target survey area: CAMP opens it and the publisher sends it to the scorer. |
@@ -402,6 +403,22 @@ again, after `clear-failure layout` when it failed.
 `place_windows.py --check --layout FILE` only checks the session, tools, layout
 and monitors. A window that is closed and reopened by hand is not placed again
 (close the map window to stop and start the demo again instead).
+
+### Boat keeper
+
+A boat sent out of the harbour at full throttle leaves the map and is lost to its driver.
+`demo_boat_keeper.py` (the manager's `keeper` group, `requires: [boats]`, stops with CAMP)
+watches every boat's navigation fix and, when a boat has been outside the allowed region
+for `grace_s` (3 s), publishes `true` on `/asv_sim/<boat>/sim_reset`, which puts the boat
+back at its roster start, at rest, with any pending stick command dropped. The region is
+the target survey area of the CAMP file (every area in it) grown by `margin_m` (400 m), in
+a local metric frame about the area's centroid. After a reset the boat is left alone for
+`cooldown_s` (5 s); a fix older than `stale_s` (5 s) counts for nothing and the keeper
+warns once that the fixes stopped. One INFO line names each reset and how far out the boat
+was. `--no-keeper` takes the group out of every profile; the numbers go on the command
+line as launch arguments of the keeper group's launch, e.g. `margin_m:=600`, or with
+`ros2 run marine_simulation demo_boat_keeper.py --ros-args -p margin_m:=600.0` by hand.
+The node refuses to start on a target file it cannot read or whose area is degenerate.
 
 ### Target area
 
@@ -891,7 +908,7 @@ ros2 run marine_simulation demo_manager.py --boats bluefin,clownfish --no-joysti
 ros2 run launch_manager_proto launch_manager_proto status       # what is it doing?
 ```
 
-`config/demo_manager.yaml` has five groups and three profiles:
+`config/demo_manager.yaml` has these groups and three profiles:
 
 | Group | Launch file | Rule |
 |---|---|---|
@@ -901,9 +918,10 @@ ros2 run launch_manager_proto launch_manager_proto status       # what is it doi
 | `scorer` | `coverage_assessment_launch.py`, parameters generated from the roster by `demo_support.scorer_parameters` (map frame = the first boat's) | `requires: [boats, target_area]`, `follows: [camp]`, lifecycle node `/coverage_assessment` to `active` |
 | `rqt` | `demo_rqt_launch.py` (`rqt --perspective-file` on the perspective generated for the boats, on a first start or `--rqt-fresh`, `--perspective @demo-<hash>.perspective` after; see "rqt and the coverage plugin") | no `requires`, `follows: [camp]`, `restart: never`; a missing `rqt` is a log message, never a failed demo |
 | `layout` | `demo_layout_launch.py` (`place_windows.py`, once) | `requires: [camp]`, `follows: [camp]`, `restart: never` (run once, see "Window layout") |
+| `keeper` | `demo_boat_keeper_launch.py` (`demo_boat_keeper.py` on the target file and the roster) | `requires: [boats]`, `follows: [camp]`, READY when `/demo_boat_keeper` is in the graph; `--no-keeper` takes it out (see "Boat keeper") |
 
-Profiles: `demo` (all five), `headless` (boats, target area and scorer), `boats` (boats
-only); `--no-layout` takes `layout` out of every profile. The groups that **follow** CAMP stop
+Profiles: `demo` (all of them), `headless` (boats, target area, scorer and keeper), `boats`
+(boats only); `--no-layout` takes `layout` out of every profile, `--no-keeper` `keeper`. The groups that **follow** CAMP stop
 when its window closes and the manager exits, so the terminal returns. Boat names come from
 `config/demo_roster.yaml` only; the configuration has placeholders that the script fills in.
 The helpers the script and the launch files share (`marine_simulation.roster`,

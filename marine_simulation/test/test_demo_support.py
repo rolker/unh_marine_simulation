@@ -603,6 +603,16 @@ def test_the_target_area_node_is_the_publisher_script():
     assert not demo.target_area_node('')._Node__parameters
 
 
+def test_the_boat_keeper_node_is_the_keeper_script():
+    node = demo.boat_keeper_node('a, b', '/r.yaml', '/t.json', margin_m=250)
+    assert node.node_package == 'marine_simulation'
+    assert node.node_executable == demo.BOAT_KEEPER_EXECUTABLE == 'demo_boat_keeper.py'
+    assert _perform(node._Node__node_name) == demo.BOAT_KEEPER_NODE_NAME
+    assert not demo.boat_keeper_node()._Node__parameters
+    with pytest.raises(ValueError, match='unknown keeper parameter'):
+        demo.boat_keeper_node(speed_s=1.0)
+
+
 def test_the_target_area_script_is_installed_with_the_package():
     from ament_index_python.packages import get_package_prefix
     assert os.path.isfile(os.path.join(get_package_prefix('marine_simulation'), 'lib',

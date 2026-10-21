@@ -79,9 +79,11 @@ def spec():
 def test_the_shipped_configuration_loads_with_the_roster(spec):
     assert spec.name == 'demo_manager' and spec.default_profile == 'demo'
     assert spec.exit_when_all_stopped
-    assert set(spec.groups) == {'boats', 'camp', 'scorer', 'target_area', 'layout', 'rqt'}
-    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'layout', 'rqt']
-    assert spec.profiles['headless'] == ['boats', 'scorer', 'target_area']
+    assert set(spec.groups) == {'boats', 'camp', 'scorer', 'target_area', 'keeper', 'layout',
+                                'rqt'}
+    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'keeper',
+                                     'layout', 'rqt']
+    assert spec.profiles['headless'] == ['boats', 'scorer', 'target_area', 'keeper']
     assert spec.profiles['boats'] == ['boats']
 
 
@@ -415,6 +417,18 @@ def test_the_target_area_publisher_is_a_group_that_stops_with_camp(spec):
     assert group.arguments['target_area_file'].default == '/t.json'
 
 
+def test_the_boat_keeper_runs_after_the_boats_and_stops_with_camp(spec):
+    group = spec.groups['keeper']
+    assert (group.package, group.file) == ('marine_simulation', 'demo_boat_keeper_launch.py')
+    assert group.requires == ['boats'] and group.follows == ['camp']
+    assert group.restart == 'on-failure'
+    assert group.ready_nodes == ['/demo_boat_keeper']
+    assert group.arguments['target_area_file'].default == '/t.json'
+    assert group.arguments['roster_file'].default == str(ROSTER)
+    assert not any('keeper' in other.follows or 'keeper' in other.requires
+                   for other in spec.groups.values())
+
+
 def test_the_window_placement_is_a_run_once_group_after_camp(spec):
     group = spec.groups['layout']
     assert (group.package, group.file) == ('marine_simulation', 'demo_layout_launch.py')
@@ -465,6 +479,39 @@ def test_the_target_area_launch_runs_the_publisher_on_the_given_file(tmp_path):
     assert node.node_package == 'marine_simulation'
     assert node.node_executable == 'publish_survey_area.py'
     assert _node_parameters(node) == {'file': str(target)}
+
+
+def test_the_boat_keeper_launch_runs_the_keeper_on_the_given_files(tmp_path):
+    target = tmp_path / 'target.json'
+    target.write_text('{}')
+    (node,) = _perform_launch_setup(_launch_module('demo_boat_keeper_launch.py'),
+                                    boats='bluefin,clownfish', roster_file=str(ROSTER),
+                                    target_area_file=str(target), margin_m='600',
+                                    grace_s='', cooldown_s='', stale_s='')
+    assert node.node_package == 'marine_simulation'
+    assert node.node_executable == 'demo_boat_keeper.py'
+
+    def value(v):      # a list parameter is a tuple of substitution lists
+        if isinstance(v, (list, tuple)) and v and isinstance(v[0], list):
+            return [yaml.safe_load(''.join(s.text for s in item)) for item in v]
+        return v if isinstance(v, float) else yaml.safe_load(v[0].text)
+
+    parameters = {key[0].text: value(v)
+                  for group in node._Node__parameters for key, v in group.items()}
+    assert parameters == {'boats': ['bluefin', 'clownfish'], 'roster_file': str(ROSTER),
+                          'target_file': str(target), 'margin_m': 600.0}
+
+
+def test_the_boat_keeper_launch_refuses_a_missing_file_or_a_bad_number(tmp_path):
+    module = _launch_module('demo_boat_keeper_launch.py')
+    blank = {'boats': '', 'roster_file': '', 'target_area_file': '', 'margin_m': '',
+             'grace_s': '', 'cooldown_s': '', 'stale_s': ''}
+    (node,) = _perform_launch_setup(module, **blank)
+    assert not node._Node__parameters              # the keeper's own defaults
+    with pytest.raises(ValueError, match='target_area_file'):
+        _perform_launch_setup(module, **dict(blank, target_area_file=str(tmp_path / 'no')))
+    with pytest.raises(ValueError, match='margin_m'):
+        _perform_launch_setup(module, **dict(blank, margin_m='wide'))
 
 
 def test_the_target_area_launch_without_a_file_leaves_the_publishers_default():
@@ -594,7 +641,8 @@ def test_the_default_demo_starts_every_part_with_the_installed_files(run_manager
     assert demo_manager.main(['--no-joysticks']) == 0
     (spec,) = run_manager_spy
     assert spec.default_profile == 'demo'
-    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'layout', 'rqt']
+    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'keeper',
+                                     'layout', 'rqt']
     share = pathlib.Path(get_package_share_directory('marine_simulation'), 'config')
     polygon = str(share / 'demo_target_polygon_camp.json')
     assert spec.groups['camp'].arguments['target_area_file'].default == polygon
@@ -619,7 +667,14 @@ def test_no_layout_takes_the_placement_out_of_every_profile(run_manager_spy):
     assert demo_manager.main(['--no-joysticks', '--no-layout']) == 0
     (spec,) = run_manager_spy
     assert all('layout' not in members for members in spec.profiles.values())
-    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'rqt']
+    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'keeper', 'rqt']
+
+
+def test_no_keeper_takes_the_boat_keeper_out_of_every_profile(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--no-keeper']) == 0
+    (spec,) = run_manager_spy
+    assert all('keeper' not in members for members in spec.profiles.values())
+    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'layout', 'rqt']
 
 
 def test_the_layout_and_no_layout_switches_exclude_each_other(run_manager_spy, capsys):
