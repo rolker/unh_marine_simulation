@@ -105,6 +105,15 @@ class Model:
             ParameterDescriptor(
                 description='Expresses rudder efficiency'))
         node.declare_parameter(
+            self.ns('yaw_time_constant'), 0.0,
+            ParameterDescriptor(
+                description='Prop model only: seconds the yaw rate takes '
+                'to follow the rudder (first-order lag; 0 = instantly, '
+                'the historical behaviour). The prop yaw rate is also '
+                'capped at max_turn_rate.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=60.0, step=0.0)]))
+        node.declare_parameter(
             self.ns('yaw_inertia_coefficient'), 1.0,
             ParameterDescriptor(
                 description='Multiplier on the rotational moment of '
@@ -183,6 +192,14 @@ class Model:
         if not self.parameters_ready:
             return SetParametersResult(successful=True)
         values = {p.name: p.value for p in parameters}
+        tau = values.get(self.ns('yaw_time_constant'), 0.0)
+        if not (isinstance(tau, (int, float)) and math.isfinite(tau)
+                and tau >= 0.0):
+            return SetParametersResult(
+                successful=False,
+                reason='models.{}: yaw_time_constant must be a finite '
+                'number of seconds, 0 or more, got {!r}'.format(
+                    self.name, tau))
         length = values.get(self.ns('length'), self.length)
         beam = values.get(self.ns('beam'), self.beam)
         if length < beam:
@@ -247,6 +264,8 @@ class Model:
                 need_update = True
             if param.name == self.ns('yaw_inertia_coefficient'):
                 self.yaw_inertia_coefficient = param.value
+            if param.name == self.ns('yaw_time_constant'):
+                self.yaw_time_constant = param.value
             if param.name == self.ns('thrust_noise'):
                 self.thrust_noise = param.value
                 need_update = True

@@ -51,6 +51,7 @@ Model parameters (`models.<name>.<key>`, set in the model YAML):
 | Key | Default | Range | Meaning |
 |-----|---------|-------|---------|
 | `max_step` | `0.1` s | 0.001 to 10 | Longest time step integrated in one go |
+| `yaw_time_constant` | `0.0` s | 0 to 60 | Prop drive only: the yaw rate follows what the rudder asks for with this first-order lag (integrated implicitly, so a long step lands between the old rate and the target, never past it); `0` applies it at once, the historical behaviour. The prop yaw rate is `rudder_coefficient * water speed over the rudder * sin(rudder) / rudder_distance`, which grows with the speed (a fixed turning radius), and is capped at `max_turn_rate` (which before only shaped the jet drive's yaw damping) |
 | `max_substeps` | `100` | 1 to 10000 | Most sub-steps per update; the default covers a 10 s gap, a longer one is dropped with a warning |
 
 ## Contact: boats block each other and the bottom
@@ -90,7 +91,12 @@ step and a boat cannot tunnel through a shore or another hull.
   that is along the hull axis and across the contact: `speed * (1 - cos^2)`
   of the angle between its heading and the contact normal. With several contacts at once the most restrictive one decides (a corner stops the boat as the wall it faces does). Head on it stops,
   at a glancing angle it keeps sliding, reversing is free. Heading, rpm and
-  rudder are not changed.
+  rudder are not changed. With `collision.stop_on_terrain` a terrain contact
+  takes all of the speed whatever the angle (the shore is a wall, not a
+  rail; the arcade demo sets it because a fast boat sliding along the shore
+  at full speed looks like no collision at all); boats and charted objects
+  keep the sliding rule. Thrust still acts next step, so backing off or
+  turning away is free either way.
 - **Event.** `~/collisions` (`asv_sim_msgs/msg/Collision`, reliable) gets one
   message per contact onset, not one per step; a contact is over after one
   second without overlap (a boat that touches, backs off and touches again
@@ -109,6 +115,7 @@ step and a boat cannot tunnel through a shore or another hull.
 | Parameter | Default | Meaning |
 |-----------|---------|---------|
 | `collision.boats` | `true` | Boats block each other; `false` lets them pass through |
+| `collision.stop_on_terrain` | `false` | A boat that touches the bottom or the shore stops dead whatever the angle; `false` keeps the part of its speed along the shore and slides. Boats and charted objects always slide. Read once at start |
 | `collision.grid_file` | `''` | Bathymetry GeoTIFF (as `mbes_sim.bathy_grid` reads it); empty: no terrain collision. Read once at start; an unreadable file stops the node |
 | `collision.enc_dir` | `''` | One S-57 `.000` cell or a directory of cells (flat, or one directory per cell as in an ENC_ROOT); empty: no charted objects. Read once at start with GDAL's OGR S-57 driver; an unreadable path, a class override that is not known, or cells more than half a degree apart stop the node. Point it at the cells of the area only (overlapping cells of different scales would all be read) |
 | `collision.enc_footprints` | `[]` | Overrides `CLASS=metres` of the footprints below (radius of a point, half width of a line); `0` leaves the class out, e.g. `BOYLAT=1.5`, `SLCONS=0` |

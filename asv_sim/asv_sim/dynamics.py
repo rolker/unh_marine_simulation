@@ -449,10 +449,25 @@ class Dynamics(object):
         if self.model.propulsion_type == 'prop':
             rudder_speed_yaw = rudder_speed * math.sin(rudder_rads)
             # The distance between the center of mass and the rudder
-            # affect how quickly the boat can turn.
-            self.yaw_rate = (self.model.rudder_coefficient
-                             * rudder_speed_yaw
-                             / self.model.rudder_distance)
+            # affect how quickly the boat can turn. This is the yaw rate
+            # the rudder asks for; it grows with the water speed over the
+            # rudder (a fixed turning radius), so max_turn_rate caps it,
+            # and the boat follows it with a first-order lag of
+            # yaw_time_constant seconds (0: at once, the historical
+            # behaviour). The lag is integrated implicitly, so a step of
+            # any length lands between the old rate and the target,
+            # never past it.
+            target = (self.model.rudder_coefficient
+                      * rudder_speed_yaw
+                      / self.model.rudder_distance)
+            cap = math.radians(self.model.max_turn_rate)
+            target = max(-cap, min(cap, target))
+            tau = self.model.yaw_time_constant
+            if delta_t is None or tau <= 0.0:
+                self.yaw_rate = target
+            else:
+                self.yaw_rate += ((target - self.yaw_rate)
+                                  * delta_t / (tau + delta_t))
 
         if self.model.propulsion_type == 'jet':
             yaw_thrust = thrust * math.sin(rudder_rads)
