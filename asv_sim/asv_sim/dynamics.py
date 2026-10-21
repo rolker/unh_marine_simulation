@@ -5,12 +5,14 @@
 # University of New Hampshire
 # Copyright 2017, All rights reserved.
 
+import inspect
 import logging
 import math
 import random
 import time
 
 import rclpy.constants
+import rclpy.duration
 
 from . import environment, geodesic, model
 
@@ -69,6 +71,18 @@ class Dynamics(object):
 
         self.model = mdl
         self.environment = env
+        # The tidal current needs the time; a stand-in environment (the
+        # tests') may still take the old (lat, lon, apply_noise) only.
+        self._current_takes_time = False
+        if env is not None:
+            try:
+                params = inspect.signature(env.getCurrent).parameters
+            except (TypeError, ValueError):
+                params = {}
+            self._current_takes_time = (
+                'timestamp' in params or any(
+                    p.kind is inspect.Parameter.VAR_POSITIONAL
+                    for p in params.values()))
 
         self.reset()
         self.last_update = None
@@ -155,6 +169,7 @@ class Dynamics(object):
                 / float(rclpy.constants.S_TO_NS))
             if delta_t <= 0:
                 delta_t = None
+        previous_update = self.last_update
         self.last_update = timestamp
         if self._discard_gap:
             delta_t = None
@@ -164,7 +179,13 @@ class Dynamics(object):
             # State written from outside (set_pose, a test, a bad restore)
             # must not reach the integrator unchecked.
             self._require_finite()
+            # The time at the end of each sub-step, for the tidal current.
+            self._step_time = (previous_update if previous_update is not None
+                               else timestamp)
             for step_dt in self._substeps(delta_t):
+                if step_dt is not None:
+                    self._step_time = self._step_time + rclpy.duration.Duration(
+                        seconds=float(step_dt))
                 self._step(throttle, reverse, rudder, step_dt,
                            apply_noise, diagnostics)
             self._last_good = (self.latitude, self.longitude, self.heading)
@@ -597,11 +618,18 @@ class Dynamics(object):
                 self.longitude, self.latitude, self.heading, delta)
             # apply currents if applicable
             if self.environment is not None:
-                c = self.environment.getCurrent(
-                    self.latitude, self.longitude, apply_noise)
+                if self._current_takes_time:
+                    c = self.environment.getCurrent(
+                        self.latitude, self.longitude, apply_noise,
+                        timestamp=self._step_time)
+                else:
+                    c = self.environment.getCurrent(
+                        self.latitude, self.longitude, apply_noise)
                 if c is not None:
                     diagnostics['current_speed'] = c['speed']
                     diagnostics['current_direction'] = c['direction']
+                    if 'tide_signal' in c:
+                        diagnostics['tide_signal'] = c['tide_signal']
                     current_speed = c['speed']
                     current_direction = math.radians(c['direction'])
                     # geodesic.direct() never returns for a NaN input.

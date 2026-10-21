@@ -26,6 +26,66 @@ The demo (`config/demo.yaml`) sets the divisor to 1, 20 Hz navigation: odom
 follows each navigation message and the simulated multibeam places each ping
 at the last odom, so the navigation rate is what spaces pings along the track.
 
+## Environment: the current, and the tidal current
+
+The steady current (`environment.current.speed`, m/s, default 1.0, and
+`environment.current.direction`, degrees the water flows toward, default 90) is
+uniform and applied to every boat every step, with the jitter of
+`environment.current.noise.speed` / `.direction` added. A launch wanting still water
+sets the speed to 0 (`demo_boats_launch.py` does, through `current_speed`).
+
+A **tidal current** (git-bug 4f8744a, in its spatial form) can be added to it. It is
+driven by the tide's rate of change, lives at a few *stations* on the channel axis,
+and is weaker in shallow water. Off by default; every parameter is live.
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `environment.current.tidal.enabled` | bool | `false` | Add the tidal current to the steady one. |
+| `environment.current.tidal.stations.latitudes`, `.longitudes` | double[] | `[]` | Station positions, degrees (parallel arrays). |
+| `environment.current.tidal.stations.flood_directions` | double[] | `[]` | Direction the water flows on the flood at each station, degrees; the ebb is the reverse. |
+| `environment.current.tidal.stations.peak_speeds` | double[] | `[]` | Speed at each station at peak flood, m/s. |
+| `environment.current.tidal.influence_m` | double | `1500.0` | Beyond this distance from the nearest station the tidal part is zero; it fades linearly over the last 20 % (full strength within 80 % of it). |
+| `environment.current.tidal.ebb_factor` | double | `1.0` | Peak ebb speed as a fraction of the peak flood speed. |
+| `environment.current.tidal.channel_depth` | double | `0.0` | Depth at which the current has its full speed; shallower water scales it by depth / channel_depth, never below `shallow_floor`. 0: no attenuation. |
+| `environment.current.tidal.shallow_floor` | double | `0.2` | Least attenuation factor. |
+
+**Time.** The signal `s(t)` is the derivative of the harmonic tide (`getTide`: the
+same constituents, phases and `environment.tide.speed_factor`, so a compressed tide
+cycle gives a correspondingly faster current cycle), divided by the sum over the
+constituents of amplitude x angular speed, the exact bound of that derivative. So
+`s` runs between about -1 and 1: 0 at high and low water, strongest at mid-tide,
+positive while the tide rises (the flood). A tide held still (`speed_factor` 0) gives
+no tidal current.
+
+**Space.** Speed and direction are interpolated *separately* over the stations
+with inverse-distance-squared weights (`1 / max(d, 10 m)^2`): the speed is the
+weighted mean of the peak speeds and the direction the weighted circular mean of
+the flood directions. A boat midway between two stations whose directions differ
+by 90 degrees therefore gets the mean speed at the mean bearing, where a blend of
+vectors would have given it 71 % of it; a bend in the channel keeps its speed.
+Distances are equirectangular about each station (under 0.1 % off over a few
+kilometres). Beyond `influence_m` of every station the tidal part is zero, with
+the linear taper above, so the field is continuous at the edge.
+
+**Depth.** With `channel_depth` set, the speed is multiplied by
+`clamp(depth / channel_depth, shallow_floor, 1)`, the depth read from the same
+bathymetry grid the terrain collision uses (`collision.grid_file`); the node wires
+`Environment.depth_at` to it. Without a grid, or off it, the current is not
+attenuated there, and the node says so once.
+
+**Result.** The tidal vector (peak speed x |s| x the ebb factor on the ebb x the taper
+x the depth factor, along the flood direction or its reverse) is added to the steady
+current as vectors; the noise applies to the sum. The stations are checked as a set
+(parallel arrays of one length, at least one) when the node starts and whenever
+`enabled` is set true; a live change to the arrays passes one array at a time
+(`ros2 param set` sets one parameter per call), and until the set agrees again the
+stations are read up to the shortest array.
+
+**Watching it.** Each boat's diagnostics carry the current actually applied,
+`<asv_sim>/<boat>/diagnostics/current_speed` and `.../current_direction`, and, with
+the tidal current on, `.../tide_signal` (`s`), all `std_msgs/Float64`; plot them with
+`rqt_plot` or `ros2 topic echo` next to `<asv_sim>/environment/tide_level`.
+
 ## Stepping and numerical robustness
 
 `Dynamics.update()` accepts any gap since the previous update.

@@ -59,6 +59,9 @@ def _write_platform_file(path, extra=None):
     for m in ('demo', 'demo_fast'):
         params['models.%s.length' % m] = 4.0
         params['models.%s.beam' % m] = 1.7
+    # The demo's tidal current (environment.current.tidal.*) would drift these
+    # boats a metre or two per second; the isolation checks want still water.
+    params['environment.current.tidal.enabled'] = False
     # ``extra`` overrides everything, the demo file's node-level keys included.
     params.update(extra or {})
     params['models.demo_fast.max_speed'] = FAST_MAX_SPEED

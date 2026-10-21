@@ -162,6 +162,8 @@ class AsvSim(rclpy.node.Node):
             grid = BathyGrid(grid_file)
             self.get_logger().info(
                 'terrain collision on: {}'.format(grid_file))
+            # The tidal current's depth attenuation reads the same grid.
+            self.environment.depth_at = grid.getDepthAtLatLon
         else:
             self.get_logger().info(
                 'terrain collision off: collision.grid_file is not set')
