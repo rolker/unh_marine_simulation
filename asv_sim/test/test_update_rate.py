@@ -161,8 +161,8 @@ def test_rate_problem_names_every_refusal():
     assert 'between' in asv_sim_node.AsvSim._rateProblem('nav_update_divisor', 0)
 
 
-def test_the_demo_publishes_nav_on_every_update_at_20_hz():
-    """The demo config pins 20 Hz nav: ping placement at speed depends on it."""
+def test_the_demo_steps_at_30_hz_with_fixes_every_third_update():
+    """The demo config: 30 Hz dynamics (and truth poses), 10 Hz navigation fixes."""
     params = yaml.safe_load(DEMO_CONFIG.read_text())['asv_sim']['ros__parameters']
-    assert params['update_rate'] == 20.0
-    assert params['nav_update_divisor'] == 1
+    assert params['update_rate'] == 30.0
+    assert params['nav_update_divisor'] == 3
