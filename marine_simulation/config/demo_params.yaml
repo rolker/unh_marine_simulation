@@ -183,7 +183,7 @@
     survey_speed_knots: 38.8
     min_depth_m: 2.0
     shore_margin_m: 50.0
-    map_clearance_m: 60.0
+    map_clearance_m: 120.0
     recover_reverse_s: 6.0
     recover_max: 6
     teleport_when_stuck: true

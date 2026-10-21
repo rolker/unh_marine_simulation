@@ -103,7 +103,7 @@ SECTION_DEFAULTS = {
     # line and let a line end sit on an occupied cell, run 5 of 2026-10-21); 60 m: two boat
     # lengths past the map's 30 m caution band, since the follower runs a line to its end
     # at 20 m/s and the next transit is planned from wherever the boat coasts to (run 6)
-    'map_clearance_m': 60.0,
+    'map_clearance_m': 120.0,
 }
 
 

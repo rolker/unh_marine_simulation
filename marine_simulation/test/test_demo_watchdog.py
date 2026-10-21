@@ -331,7 +331,7 @@ def test_the_costmap_map_clips_the_lines_through_the_planner(node, monkeypatch, 
 def test_the_map_clearance_is_a_demo_value_the_script_knows():
     values = _demo_watchdog_values()
     # two boat lengths of free water past the map's 30 m caution band (run 6, 2026-10-21)
-    assert values['map_clearance_m'] == 60.0
+    assert values['map_clearance_m'] == 120.0
     # the recovery budget of the demo: six tries of six seconds of half reverse, then the
     # boat goes back to its start rather than sit on the beach
     assert values['recover_reverse_s'] == 6.0 and values['recover_max'] == 6

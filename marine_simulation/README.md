@@ -950,7 +950,7 @@ on the shore and on 2026-10-21 all four boats drove their line ends onto the bea
 22 m/s and stuck there; without a grid the polygon is trusted. With nav the lines are clipped
 once more, to the costmap map nav2 plans on (`costmap_yaml`, the file the boats launch built,
 with `costmap_origin_latitude`/`longitude`): every 2 m sample must lie in a free cell at
-least `map_clearance_m` (60 m, a disc) from any occupied or caution cell, the longest such run
+least `map_clearance_m` (120 m, a disc: a 20 m/s boat with a 5 m/s current under it coasts about 100 m past a line end before the next path arrives, seen on the east shore in nav run 7) from any occupied or caution cell, the longest such run
 of each line kept (`demo_costmap.MapClearance`). The depth clip is one-dimensional along the
 line while the map's obstacles are grown in two dimensions, so on run 5 a line end 27 m from
 the nearest shallow cell passed the depth clip and sat on an occupied cell, where NavFn
