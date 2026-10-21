@@ -91,19 +91,33 @@ NAV_MANAGED_NODES_PER_BOAT = 2
 # The static costmap layer that tells both costmaps where the land is (demo_costmap builds
 # the map from the truth grid; without it both costmaps were empty and nav2 planned every
 # transit straight through the beach, seen live 2026-10-21). ``STATIC_MAP_TOPIC`` is
-# relative: the map server in ``/<boat>`` publishes ``/<boat>/nav/static_map`` and the
-# static layer joins the same name with its parent costmap's namespace. Not ``map``: that
+# relative for the map server, which runs in ``/<boat>`` and so publishes
+# ``/<boat>/nav/static_map``. The static layer lives in the costmap NODE's namespace
+# (``/<boat>/global_costmap``), where the same relative name would resolve to
+# ``/<boat>/global_costmap/nav/static_map``: nothing published there, the layer never
+# became current, and every plan failed with 'Costmap timed out waiting for update'
+# (seen live 2026-10-21, run 4). So the layer's ``map_topic`` is the absolute
+# ``<robot_namespace>/nav/static_map``, with the placeholder the bring-up replaces by
+# ``/<boat>`` (``STATIC_LAYER_MAP_TOPIC``). Not ``map``: that
 # word is the boat's map FRAME (``<boat>/map``), and a topic of the same name would read as
 # the frame in every log line. The map's ``frame_id`` carries the ``<tf_prefix>`` placeholder
 # the bring-up replaces, like the rest of the file.
 STATIC_LAYER = 'static_layer'
 STATIC_MAP_TOPIC = 'nav/static_map'
 STATIC_MAP_FRAME = '<tf_prefix>/map'
+STATIC_LAYER_MAP_TOPIC = '<robot_namespace>/' + STATIC_MAP_TOPIC
+# Ben's inflation radius is 150 m, sized for charted shoals around a 2.75 m/s boat on an
+# otherwise empty costmap. The demo's map is three quarters occupied (land, shallows and
+# a 30 m hull margin already dilated into it), so a 150 m inflation of that at 1 Hz over
+# 2.6 million cells is most of a core per boat and drowns the channel in cost; 40 m keeps
+# a gradient off the margin without closing the river.
+INFLATION_LAYER = 'inflation_layer'
+INFLATION_RADIUS_M = 40.0
 MAP_SERVER_NODE = ('nav2_map_server', 'nav2_map_server::MapServer', 'map_server')
 STATIC_LAYER_PARAMETERS = {
     'plugin': 'nav2_costmap_2d::StaticLayer',
     'enabled': True,
-    'map_topic': STATIC_MAP_TOPIC,
+    'map_topic': STATIC_LAYER_MAP_TOPIC,
     'map_subscribe_transient_local': True,
     'subscribe_to_updates': False,
     'transform_tolerance': 1.0,
@@ -249,6 +263,11 @@ def nav2_params(source: dict, map_yaml: str = '') -> dict:
         if map_yaml:
             node['plugins'] = [STATIC_LAYER if p == CHART_LAYER else p for p in plugins]
             node[STATIC_LAYER] = dict(STATIC_LAYER_PARAMETERS)
+            try:
+                node[INFLATION_LAYER]['inflation_radius'] = INFLATION_RADIUS_M
+            except (KeyError, TypeError):
+                raise ValueError('the %s of the nav2 parameters has no %s.inflation_radius '
+                                 'for the demo to shrink' % (costmap, INFLATION_LAYER)) from None
         else:
             node['plugins'] = [p for p in plugins if p != CHART_LAYER]
         del node[CHART_LAYER]

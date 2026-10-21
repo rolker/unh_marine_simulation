@@ -133,8 +133,12 @@ def test_with_a_map_the_static_layer_takes_the_chart_layers_place_in_both_costma
         assert 'chart_layer' not in node
         assert node['static_layer'] == demo_nav.STATIC_LAYER_PARAMETERS
         assert node['static_layer']['plugin'] == 'nav2_costmap_2d::StaticLayer'
-        assert node['static_layer']['map_topic'] == demo_nav.STATIC_MAP_TOPIC
+        # absolute, with the bring-up's namespace placeholder: a relative name would resolve
+        # under the costmap node's own namespace, where nothing publishes (run 4, 2026-10-21)
+        assert node['static_layer']['map_topic'] == \
+            '<robot_namespace>/' + demo_nav.STATIC_MAP_TOPIC
         assert node['static_layer']['map_subscribe_transient_local'] is True
+        assert node['inflation_layer']['inflation_radius'] == demo_nav.INFLATION_RADIUS_M == 40.0
     assert out['map_server'] == {'ros__parameters': {
         'yaml_filename': '/state/nav/costmap-abc.yaml',
         'topic_name': demo_nav.STATIC_MAP_TOPIC,
