@@ -218,7 +218,7 @@ def test_the_demos_lines_are_unclipped_and_its_cuts_weighted_by_water():
     assert values['weight_cells_by_water'] is True
     # only their ends are trimmed off the map's obstacles, 40 m clear (a 35 m hull's turn)
     assert values['trim_line_ends_to_map'] is True
-    assert values['line_end_clearance_m'] == 40.0
+    assert values['line_end_clearance_m'] == 10.0
 
 
 def test_a_switch_that_is_not_a_bool_is_refused_at_start(monkeypatch):
@@ -539,7 +539,7 @@ def test_with_the_demo_switches_the_grid_gets_the_files_for_its_cuts_only(node, 
     assert seen['trim_ends_at'] is sentinel_trim     # ... and the map trims the line ends
     assert 'edge to edge' in node.describe_lines()
     assert 'share out water 1 m deep and map cells 120 m clear' in node.describe_lines()
-    assert 'ends trimmed to the free cells of /some/map.yaml with 40 m to spare' \
+    assert 'ends trimmed to the free cells of /some/map.yaml with 10 m to spare' \
         in node.describe_lines()
 
 
@@ -611,8 +611,9 @@ def test_the_line_ends_are_trimmed_off_the_map_and_a_mid_line_obstacle_kept(node
     for start, end in _plan_points(command):
         xs = sorted((plane.to_xy(*start)[0], plane.to_xy(*end)[0]))
         assert xs[0] == pytest.approx(-300.0, abs=0.5)      # the free west end stays
-        # the east end comes back 40 m off the obstacle (a cell and the planes' scale)
-        assert 200.0 - 40.0 - 4.0 <= xs[1] <= 200.0 - 40.0 + 1.0
+        # the east end comes back the clearance off the obstacle (a cell and the planes' scale)
+        clearance = node.section_settings['line_end_clearance_m']
+        assert 200.0 - clearance - 4.0 <= xs[1] <= 200.0 - clearance + 1.0
         assert node.trim_navigable_at(*start) and node.trim_navigable_at(*end)
     # one line per position: the obstacle from 0 to 30 m is crossed, not cut out
     assert all(len(line) == 1 for line in node.section.lines)

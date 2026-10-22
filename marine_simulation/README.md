@@ -873,8 +873,9 @@ real boats run, from the real launch files:
   and the line be counted done there. Until then the watchdog trims the line ENDS off the
   map's obstacles (`trim_line_ends_to_map`, 2026-10-22, with the depth threshold lowered to
   1 m the same day, which freed the 0 to 2 m water the lines spend 17 % of their length in):
-  each end comes back to the first free cell `line_end_clearance_m` (40 m) clear of any
-  occupied or caution cell, so at least 70 m from the nearest occupied one, and the rest of
+  each end comes back to the first free cell `line_end_clearance_m` (10 m) clear of any
+  occupied or caution cell, so about 40 m from the nearest occupied one (the 30 m band plus 10;
+  it was 40 m, about 70 m from occupied, which cost about 1.4 km of line), and the rest of
   the line stays whole. Measured on the shipped target with the demo map at 1 m (truth grid,
   charted objects, the demo origin, the roster's `grid_cells`): 43 lines, 29.6 km before the
   trim, 41 lines and 19.6 km after (bluefin 9 lines, 4.9 to 4.6 km, 4 starts and 4 ends cut
@@ -1093,9 +1094,9 @@ area unless `line_heading_deg` says otherwise, pulled in from the boundary by `e
 demo's lines are the polygon's full chords** (`edge_margin` 0, `clip_lines_to_water` and
 `clip_lines_to_map` false, since 2026-10-22): they cross whatever land and shallows the
 polygon takes in, and keeping the boat off them is the navigator's job, not the line
-planner's, except at their ENDS: `trim_line_ends_to_map` (on, `line_end_clearance_m` 40 m, the
+planner's, except at their ENDS: `trim_line_ends_to_map` (on, `line_end_clearance_m` 10 m, the
 same day) cuts each segment's leading and trailing stretches on the costmap map's obstacles
-back to its first and last free cell 40 m clear of any occupied or caution cell (a disc, by
+back to its first and last free cell 10 m clear of any occupied or caution cell (a disc, by
 `demo_costmap.MapClearance`, so the boat turns on free water a hull length plus from the
 caution band), and keeps everything between whole, an obstacle mid-line included
 (`survey_sections.trim_ends_to_map`; every segment of a concave line at its own ends, a

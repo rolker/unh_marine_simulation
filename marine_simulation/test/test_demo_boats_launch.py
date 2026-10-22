@@ -1247,7 +1247,7 @@ def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
     assert params['weight_cells_by_water'] is True
     # ... but their ends come off the map's obstacles, one hull length plus clear: the
     # avoidance controller cannot move a line's ends (2026-10-22)
-    assert params['trim_line_ends_to_map'] is True and params['line_end_clearance_m'] == 40.0
+    assert params['trim_line_ends_to_map'] is True and params['line_end_clearance_m'] == 10.0
     # six tries of six seconds: a 35 m hull at ~2.7 m/s2 astern backs off some 50 m each
     assert params['recover_reverse_s'] == 6.0 and params['recover_max'] == 6
     assert params['contact_window_s'] == 10.0        # a failed line reverses only after a hit

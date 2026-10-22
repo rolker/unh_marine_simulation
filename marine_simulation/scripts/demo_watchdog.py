@@ -126,9 +126,10 @@ SECTION_DEFAULTS = {
     'map_clearance_m': 120.0,
     # with costmap_yaml and trim_line_ends_to_map, a line's ends are cut back to the first and
     # last free cells of the map this far from any occupied or caution cell (a disc, beyond
-    # the map's 30 m caution band): room to turn at the end of a 35 m hull, one hull length
-    # plus. Only the ends: an obstacle mid-line stays for the avoidance controller.
-    'line_end_clearance_m': 40.0,
+    # the map's 30 m caution band, so about 40 m from an occupied cell): with the band, room
+    # to turn at the end of a 35 m hull. It was 40 m (about 70 m from occupied), which cost
+    # about 1.4 km of line. Only the ends: an obstacle mid-line stays for the avoider.
+    'line_end_clearance_m': 10.0,
 }
 # What the files above are used for. The demo's lines are the polygon's chords (no clip),
 # and the grid's cuts still share out surveyable water, so each boat gets a fair share of

@@ -171,14 +171,15 @@
 # edge_margin 0, since 2026-10-22): they are the polygon's full chords, and keeping the boat
 # off the land and shallows they cross is the navigator's job (the avoidance controller on
 # the line, NavFn on the transits, both on the static map; demo_nav), not the line
-# planner's, except at their ends: trim_line_ends_to_map (since 2026-10-22) cuts a line's
-# leading and trailing stretches on the costmap map's obstacles back to its first and last
-# free cell line_end_clearance_m (40 m: a 35 m hull's turn, one hull length plus) clear of any
-# occupied or caution cell, and keeps the rest whole, a mid-line obstacle included (the
-# avoider goes around that; its corridor is pinned to the line's ends, so it can do nothing
-# about an end on an obstacle, and NavFn refuses a transit to a start on one). On the shipped
-# target it takes the 43 lines from 29.6 to 19.6 km (41 lines; most of it the third boat's
-# 360 to 870 m of flats per end) and leaves no obstacle between any line's ends.
+# planner's, except at their ends: trim_line_ends_to_map (since 2026-10-22) cuts a line's leading
+# and trailing stretches on the costmap map's obstacles back to its first and last free cell
+# line_end_clearance_m (10 m) clear of any occupied or caution cell, so about 40 m from the nearest
+# occupied one (the 30 m caution band plus 10: a 35 m hull's turn), and keeps the rest whole, a
+# mid-line obstacle included (the avoider goes around that; its corridor is pinned to the line's
+# ends, so it can do nothing about an end on an obstacle, and NavFn refuses a transit to a start on
+# one). On the shipped target it takes the 43 lines from 29.6 to about 21.0 km at 10 m (19.6 km at
+# the first 40 m; 41 lines; most of it the third boat's 360 to 870 m of flats per end) and leaves
+# no obstacle between any line's ends.
 # The clips are kept for a demo that wants them back. Their history: the polygon's
 # edges lie on the shore, and on 2026-10-21, with no clip and no land in the costmaps, all
 # four boats drove their line ends onto the beach at 13 to 22 m/s and stuck; the water clip
@@ -236,7 +237,7 @@
     min_depth_m: 1.0
     shore_margin_m: 50.0
     map_clearance_m: 120.0
-    line_end_clearance_m: 40.0
+    line_end_clearance_m: 10.0
     recover_reverse_s: 6.0
     recover_max: 6
     contact_window_s: 10.0
