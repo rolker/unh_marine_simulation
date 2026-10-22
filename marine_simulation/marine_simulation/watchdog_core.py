@@ -106,6 +106,9 @@ class Params:
     missing_pad_grace: float = 10.0     # s after start without any Joy message
     pad_lost_timeout: float = 3.0       # s of Joy silence that mean the pad is gone
     activity_threshold: float = 0.05    # axis distance from the pad's rest that counts
+    activity_axes: Tuple[int, ...] = ()  # the axes that count as activity (empty: every axis)
+    rest_relearn_s: float = 3.0         # s the counted axes must be still to become the rest
+    rest_relearn_bound: float = 0.2     # ... and only an axis this close to 0 is relearned
     tf_settle: float = 3.0              # s the boat's map frame must have been there
     command_gap: float = 2.0            # s between commands (mission_manager reads depth 1)
     resend_period: float = 15.0         # s without an acknowledgement before sending again
@@ -129,33 +132,46 @@ class Params:
         for name in positive:
             if not getattr(self, name) > 0.0:
                 raise ValueError('%s must be greater than zero' % name)
-        for name in ('activity_threshold', 'tf_settle', 'repeat_delay', 'failed_repeat_delay',
+        for name in ('activity_threshold', 'rest_relearn_s', 'rest_relearn_bound', 'tf_settle',
+                     'repeat_delay', 'failed_repeat_delay',
                      'recover_reverse_s', 'recover_max', 'contact_window_s'):
             if not getattr(self, name) >= 0.0:
                 raise ValueError('%s must not be negative' % name)
+        if any(int(axis) != axis or axis < 0 for axis in self.activity_axes):
+            raise ValueError('activity_axes must be axis numbers (0 or more), got %r'
+                             % (self.activity_axes,))
         if self.on_complete not in ('repeat', 'hold'):
             raise ValueError("on_complete must be 'repeat' or 'hold'")
 
 
 def is_active(axes: Sequence[float], buttons: Sequence[int], baseline_axes: Sequence[float],
               previous_axes: Sequence[float], previous_buttons: Sequence[int],
-              threshold: float) -> bool:
+              threshold: float, counted: Sequence[int] = ()) -> bool:
     """
     Return whether a Joy message shows somebody touching the pad.
 
     Any button that is pressed or that differs from the previous message (a button counts
-    whatever the learned rest state is: one held when the pad appeared is still input), any axis
-    farther than ``threshold`` from its rest value, or any axis that moved more than
-    ``threshold`` since the previous message. Rest is the first message after the pad appeared,
-    so trigger rest values need no knowledge; a held stick is far from rest, and the autorepeat
-    copies of an untouched pad never differ from either.
+    whatever the learned rest state is: one held when the pad appeared is still input), any
+    counted axis farther than ``threshold`` from its rest value, or any counted axis that moved
+    more than ``threshold`` since the previous message. ``counted`` are the axis numbers that
+    count (empty: every axis; a number the pad does not have is ignored): the demo counts only
+    the sticks joy_to_helm drives with, since an xpad trigger reads 0.0 until it is first
+    pressed and rests at +1.0 after, so a rest learned before that press is wrong for good.
+    Rest is the first message after the pad appeared (and is relearned by ``WatchdogCore``
+    when the pad is still); a held stick is far from rest, and the autorepeat copies of an
+    untouched pad never differ from either.
     """
     if any(buttons) or list(buttons) != list(previous_buttons):
         return True
-    for axis, rest, before in zip(axes, baseline_axes, previous_axes):
-        if abs(axis - rest) > threshold or abs(axis - before) > threshold:
+    if len(axes) != len(baseline_axes) or len(axes) != len(previous_axes):
+        return True
+    for i in (counted or range(len(axes))):
+        if i >= len(axes):
+            continue
+        if abs(axes[i] - baseline_axes[i]) > threshold or \
+                abs(axes[i] - previous_axes[i]) > threshold:
             return True
-    return len(axes) != len(baseline_axes) or len(axes) != len(previous_axes)
+    return False
 
 
 class WatchdogCore:
@@ -214,6 +230,8 @@ class WatchdogCore:
         self._last_joy: Optional[float] = None
         self._baseline: Optional[tuple] = None
         self._previous: Optional[tuple] = None
+        self._still_ref: Optional[tuple] = None     # the axes the pad has been still at ...
+        self._still_since: Optional[float] = None   # ... since this time
         self._last_activity: Optional[float] = None
         # the helm and the frame
         self._heartbeat_mode: Optional[str] = None
@@ -255,13 +273,17 @@ class WatchdogCore:
         if fresh:
             self._baseline = (axes, buttons)
             self._previous = (axes, buttons)
+            self._still_ref, self._still_since = axes, now
+        else:
+            self._relearn_rest(now, axes, buttons)
         if appeared:
             self._last_activity = now           # the pad was seen just now, touched or not
         if fresh:
             active = any(buttons)               # axes have no rest value to compare with yet
         else:
             active = is_active(axes, buttons, self._baseline[0], self._previous[0],
-                               self._previous[1], self.p.activity_threshold)
+                               self._previous[1], self.p.activity_threshold,
+                               self.p.activity_axes)
         self._previous = (axes, buttons)
         if not active:
             if self.state == BOOT:
@@ -277,6 +299,40 @@ class WatchdogCore:
             if self._startup_clear:
                 actions = self._clear(now)
         return actions
+
+    def _relearn_rest(self, now: float, axes: tuple, buttons: tuple) -> None:
+        """
+        Adopt the pad's current axes as its rest once it has been still for long enough.
+
+        Still means no button pressed and no counted axis more than ``activity_threshold`` from
+        where it was when the stillness began, for ``rest_relearn_s``. Only an axis within
+        ``rest_relearn_bound`` of 0 (a stick's centre) is relearned: a worn stick that rests at
+        0.08, or a rest learned while a stick was held, heals in seconds, while a stick held
+        still at a deflection stays far from its rest, so it stays activity and the boat stays
+        the pad's for as long as it is held.
+        """
+        threshold = self.p.activity_threshold
+        counted = [i for i in (self.p.activity_axes or range(len(axes))) if i < len(axes)]
+        ref = self._still_ref
+        if any(buttons) or ref is None or len(ref) != len(axes) or \
+                any(abs(axes[i] - ref[i]) > threshold for i in counted):
+            self._still_ref, self._still_since = axes, now
+            return
+        if self.p.rest_relearn_s <= 0.0 or now - self._still_since < self.p.rest_relearn_s:
+            return
+        rest = list(self._baseline[0])
+        if len(rest) != len(axes):
+            return
+        healed = []
+        for i in counted:
+            if abs(axes[i]) < self.p.rest_relearn_bound:
+                if abs(axes[i] - rest[i]) > threshold:
+                    healed.append('%d: %.2f -> %.2f' % (i, rest[i], axes[i]))
+                rest[i] = axes[i]
+        self._baseline = (tuple(rest), self._baseline[1])
+        if healed:
+            self.log('pad still for %.0f s: new rest for axis %s'
+                     % (now - self._still_since, ', '.join(healed)))
 
     def on_heartbeat(self, now: float, mode: str) -> List[Action]:
         """Take the helm's reported piloting mode."""

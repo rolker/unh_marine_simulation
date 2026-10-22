@@ -434,6 +434,167 @@ def test_a_pad_gone_for_long_gets_a_new_rest_state():
     assert b.core.state == wc.AUTONOMOUS
 
 
+# -- which inputs count, and a rest that heals (2026-10-22: a pad's triggers kept beluga manual) --
+
+DEMO_AXES = (0, 1, 3, 4)           # the sticks joy_to_helm drives with (config/demo_params.yaml)
+UNPRESSED = ([0.0] * 8, [0] * 11)  # an xpad under joy_linux before its triggers were ever pressed
+
+
+def _xpad(left_trigger, right_trigger, throttle=0.0):
+    axes = [0.0] * 8
+    axes[1], axes[2], axes[5] = throttle, left_trigger, right_trigger
+    return axes, [0] * 11
+
+
+def _squeeze_the_triggers(b):
+    """Press both triggers fully (-1.0) for a second, then let them go to their +1.0 rest."""
+    for value in (0.5, 0.0, -0.5, -1.0):
+        b.run(0.1, joy=_xpad(value, value))
+    b.run(1.0, joy=_xpad(-1.0, -1.0))
+    for value in (-0.5, 0.0, 0.5, 1.0):
+        b.run(0.1, joy=_xpad(value, value))
+
+
+@pytest.mark.parametrize('relearn', [3.0, 0.0])
+def test_triggers_resting_at_one_after_a_press_do_not_hold_the_boat_in_manual(relearn):
+    # the live pattern: the rest is learned with the triggers at 0.0, a visitor squeezes and
+    # releases them, and they sit at +1.0 from then on, 1.0 from that rest; with only the
+    # driving axes counted the pad is idle again (and that needs no relearn of the rest)
+    b = Boat(idle_timeout=10.0, activity_axes=DEMO_AXES, rest_relearn_s=relearn)
+    b.run(1.0, joy=UNPRESSED)
+    b.run(1.0, joy=_xpad(0.0, 0.0, throttle=0.8))           # driven, then let go ...
+    b.run(0.1, joy=UNPRESSED)
+    let_go = b.now
+    _squeeze_the_triggers(b)                                # ... and the triggers squeezed
+    b.run(let_go + 9.5 - b.now, joy=_xpad(1.0, 1.0))
+    assert b.core.state == wc.MANUAL
+    b.run(1.0, joy=_xpad(1.0, 1.0))                         # 10 s after the stick let go
+    assert b.core.state == wc.AUTONOMOUS and b.core.reason == wc.REASON_IDLE
+
+
+def test_with_every_axis_counted_the_same_triggers_keep_the_boat_manual():
+    # empty activity_axes is the behaviour before: every axis counts, and a +1.0 trigger is
+    # beyond the relearn bound (it could be a held stick), so it stays activity
+    b = Boat(idle_timeout=10.0)
+    b.run(1.0, joy=UNPRESSED)
+    _squeeze_the_triggers(b)
+    b.run(30.0, joy=_xpad(1.0, 1.0))
+    assert b.core.state == wc.MANUAL and b.core.snapshot(b.now)['idle_s'] < 0.2
+
+
+def test_a_trigger_press_alone_does_not_take_a_surveying_boat_back():
+    # the triggers drive nothing in the demo: taking the boat for them would only stop it,
+    # with a pad that cannot move it (the sticks can, and do take it back, below)
+    b = Boat(idle_timeout=5.0, activity_axes=DEMO_AXES)
+    b.run(8.0, joy=UNPRESSED)
+    b.tasks(1)
+    assert b.core.state == wc.AUTONOMOUS
+    b.take()
+    _squeeze_the_triggers(b)
+    assert b.core.state == wc.AUTONOMOUS and ('mode', 'manual') not in b.take()
+
+
+@pytest.mark.parametrize('axis', DEMO_AXES)
+def test_a_stick_moved_takes_a_surveying_boat_back(axis):
+    b = Boat(idle_timeout=5.0, activity_axes=DEMO_AXES)
+    b.run(1.0, joy=UNPRESSED)
+    _squeeze_the_triggers(b)
+    b.run(8.0, joy=_xpad(1.0, 1.0))
+    assert b.core.state == wc.AUTONOMOUS
+    b.take()
+    axes = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    axes[axis] = -0.6
+    b.now += 0.1
+    assert ('mode', 'manual') in b.core.on_joy(b.now, axes, [0] * 11)
+
+
+def test_buttons_still_count_with_only_some_axes_counted():
+    b = Boat(idle_timeout=5.0, activity_axes=DEMO_AXES)
+    b.run(8.0, joy=UNPRESSED)
+    b.take()
+    b.now += 0.1
+    assert ('mode', 'manual') in b.core.on_joy(b.now, [0.0] * 8, [1] + [0] * 10)
+
+
+@pytest.mark.parametrize('value', [1.0, -1.0, 0.7, 0.3])
+def test_a_stick_held_still_off_centre_past_the_relearn_time_stays_manual(value):
+    # a held stick is not a new rest: only an axis within rest_relearn_bound of 0 is relearned
+    b = Boat(idle_timeout=10.0, activity_axes=DEMO_AXES, rest_relearn_s=3.0)
+    b.run(1.0, joy=UNPRESSED)
+    b.run(60.0, joy=_xpad(0.0, 0.0, throttle=value))
+    assert b.core.state == wc.MANUAL and b.core.snapshot(b.now)['idle_s'] < 0.2
+
+
+def test_a_stick_held_full_while_the_other_axes_rest_stays_manual():
+    b = Boat(idle_timeout=10.0, activity_axes=DEMO_AXES)
+    b.run(1.0, joy=UNPRESSED)
+    held = [0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0]            # full rudder, right stick
+    b.run(60.0, joy=(held, [0] * 11))
+    assert b.core.state == wc.MANUAL
+
+
+def test_a_drifted_rest_heals_and_the_boat_hands_over():
+    # a worn stick that comes back to 0.08, not 0.0: once still for rest_relearn_s that is
+    # its rest, and the idle time runs from there
+    b = Boat(idle_timeout=10.0, activity_axes=DEMO_AXES, rest_relearn_s=3.0)
+    b.run(1.0, joy=UNPRESSED)
+    b.run(1.0, joy=_xpad(0.0, 0.0, throttle=0.8))                # driven ...
+    b.run(2.5, joy=_xpad(0.0, 0.0, throttle=0.08))               # ... and let go, off by 0.08
+    assert b.core.snapshot(b.now)['idle_s'] < 0.2
+    b.run(1.0, joy=_xpad(0.0, 0.0, throttle=0.08))
+    assert any('new rest for axis 1: 0.00 -> 0.08' in line for line in b.log)
+    b.run(9.0, joy=_xpad(0.0, 0.0, throttle=0.08))      # idle from the relearn on
+    assert b.core.state == wc.MANUAL
+    b.run(1.0, joy=_xpad(0.0, 0.0, throttle=0.08))
+    assert b.core.state == wc.AUTONOMOUS and b.core.reason == wc.REASON_IDLE
+    b.take()
+    b.now += 0.1                                                 # and the stick still works
+    assert ('mode', 'manual') in b.core.on_joy(b.now, *_xpad(0.0, 0.0, throttle=0.6))
+
+
+def test_without_relearning_a_drifted_rest_stays_activity():
+    b = Boat(idle_timeout=10.0, activity_axes=DEMO_AXES, rest_relearn_s=0.0)
+    b.run(1.0, joy=UNPRESSED)
+    b.run(30.0, joy=_xpad(0.0, 0.0, throttle=0.08))
+    assert b.core.state == wc.MANUAL
+
+
+def test_a_rest_learned_with_a_stick_held_heals_when_it_is_let_go():
+    # a pad that reappears after a long gap with a stick held learns that as its rest; let
+    # go, the centred stick is 0.7 from it, and only the relearn ends the activity
+    b = Boat(idle_timeout=10.0, pad_lost_timeout=3.0, missing_pad_grace=100.0,
+             activity_axes=DEMO_AXES)
+    b.run(1.0, joy=UNPRESSED)
+    b.run(wc.BASELINE_KEEP_SECONDS + 5.0, joy=None)
+    b.run(1.0, joy=_xpad(0.0, 0.0, throttle=0.7))               # the new rest: held
+    b.run(25.0, joy=UNPRESSED)
+    assert b.core.state == wc.AUTONOMOUS and b.core.reason == wc.REASON_IDLE
+
+
+def test_a_stick_held_through_a_short_gap_still_counts_with_relearning_on():
+    # BASELINE_KEEP_SECONDS: the rest survives a dropout, so the held stick is still input
+    b = Boat(idle_timeout=100.0, pad_lost_timeout=3.0, missing_pad_grace=100.0,
+             activity_axes=DEMO_AXES)
+    b.run(5.0, joy=UNPRESSED)
+    b.run(6.0, joy=None)
+    assert b.core.state == wc.AUTONOMOUS
+    b.take()
+    b.now += 0.1
+    assert ('mode', 'manual') in b.core.on_joy(b.now, *_xpad(0.0, 0.0, throttle=0.7))
+
+
+def test_an_activity_axis_the_pad_does_not_have_is_ignored():
+    b = Boat(idle_timeout=5.0, activity_axes=(1, 20))
+    b.run(8.0, joy=UNPRESSED)
+    assert b.core.state == wc.AUTONOMOUS
+
+
+@pytest.mark.parametrize('bad', [(-1,), (1.5,)])
+def test_a_negative_or_fractional_activity_axis_is_refused(bad):
+    with pytest.raises(ValueError, match='activity_axes'):
+        wc.Params(activity_axes=bad).validate()
+
+
 def test_the_navigator_flipping_unavailable_and_back_is_logged():
     b = Boat(missing_pad_grace=1.0, resend_period=30.0, unavailable_after=70.0)
     b.run(80.0, joy=None)
