@@ -104,15 +104,6 @@ class Model:
             self.ns('rudder_coefficient'), 0.25,
             ParameterDescriptor(
                 description='Expresses rudder efficiency'))
-        node.declare_parameter(
-            self.ns('yaw_time_constant'), 0.0,
-            ParameterDescriptor(
-                description='Prop model only: seconds the yaw rate takes '
-                'to follow the rudder (first-order lag; 0 = instantly, '
-                'the historical behaviour). The prop yaw rate is also '
-                'capped at max_turn_rate.',
-                floating_point_range=[FloatingPointRange(
-                    from_value=0.0, to_value=60.0, step=0.0)]))
         # Attitude from the boat's own driving (issue #87 arcade feel, but
         # physics-shaped): heel in a turn from the apparent-gravity angle of
         # the lateral acceleration, trim from the surge acceleration and the
@@ -272,14 +263,6 @@ class Model:
         if not self.parameters_ready:
             return SetParametersResult(successful=True)
         values = {p.name: p.value for p in parameters}
-        tau = values.get(self.ns('yaw_time_constant'), 0.0)
-        if not (isinstance(tau, (int, float)) and math.isfinite(tau)
-                and tau >= 0.0):
-            return SetParametersResult(
-                successful=False,
-                reason='models.{}: yaw_time_constant must be a finite '
-                'number of seconds, 0 or more, got {!r}'.format(
-                    self.name, tau))
         sign = values.get(self.ns('heel_sign'), 1.0)
         if not (isinstance(sign, (int, float)) and not isinstance(sign, bool)
                 and sign in (1.0, -1.0)):
@@ -369,8 +352,6 @@ class Model:
                 need_update = True
             if param.name == self.ns('yaw_inertia_coefficient'):
                 self.yaw_inertia_coefficient = param.value
-            if param.name == self.ns('yaw_time_constant'):
-                self.yaw_time_constant = param.value
             for key in ('heel_factor', 'heel_sign', 'heel_time_constant',
                         'max_heel', 'trim_factor', 'running_trim_deg',
                         'trim_time_constant', 'max_trim'):

@@ -167,7 +167,6 @@ Model parameters (`models.<name>.<key>`, set in the model YAML):
 | Key | Default | Range | Meaning |
 |-----|---------|-------|---------|
 | `drag_exponent` | `3.0` | 1 to 4 | Hull drag is `drag_coefficient * |v|^n`, the coefficient derived so thrust and drag balance at `max_speed` for any `n`. `3` is the historical cubic law. `1` (linear) gives the launch and the coast-down one shared time constant, `max_speed * mass / max_force` (= `max_speed^2 * mass / max_power`): the speed reaches 63 % of `max_speed` after it from rest, and falls to 37 % after it with the stick released. `n = 1` is solved in closed form, the rest by Newton on the same monotone equation; below 1 that equation has no unique root, above 4 the coast is longer than cubic and `v^n` overflows sooner |
-| `yaw_time_constant` | `0.0` s | 0 to 60 | Prop drive only: the yaw rate follows what the rudder asks for with this first-order lag (integrated implicitly, so a long step lands between the old rate and the target, never past it); `0` applies it at once, the historical behaviour. The prop yaw rate is `rudder_coefficient * water speed over the rudder * sin(rudder) / rudder_distance`, which grows with the speed (a fixed turning radius), and is capped at `max_turn_rate` (which before only shaped the jet drive's yaw damping) |
 | `max_substeps` | `100` | 1 to 10000 | Most sub-steps per update; the default covers a 10 s gap, a longer one is dropped with a warning |
 
 ## Contact: boats block each other and the bottom

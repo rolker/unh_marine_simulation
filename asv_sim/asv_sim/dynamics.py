@@ -556,34 +556,10 @@ class Dynamics(object):
         if self.model.propulsion_type == 'prop':
             rudder_speed_yaw = rudder_speed * math.sin(rudder_rads)
             # The distance between the center of mass and the rudder
-            # affect how quickly the boat can turn. This is the yaw rate
-            # the rudder asks for; it grows with the water speed over the
-            # rudder (a fixed turning radius), so max_turn_rate caps it,
-            # and the boat follows it with a first-order lag of
-            # yaw_time_constant seconds (0: at once, the historical
-            # behaviour). The lag is integrated implicitly, so a step of
-            # any length lands between the old rate and the target,
-            # never past it.
-            target = (self.model.rudder_coefficient
-                      * rudder_speed_yaw
-                      / self.model.rudder_distance)
-            cap = math.radians(self.model.max_turn_rate)
-            target = max(-cap, min(cap, target))
-            # The yaw noise goes on the rate asked for, so the lag filters
-            # it. Added to the lagged rate itself it was never taken back:
-            # each step's draw decays only by dt / (tau + dt), the yaw rate
-            # became a random walk of about 16 deg/s spread, and a boat with
-            # the rudder centred wandered up to 190 deg in 30 s, one way for
-            # seconds at a time (read as a turning bias in the demo,
-            # 2026-10-22). With no lag this is the historical noise.
-            if apply_noise:
-                target += random.gauss(0.0, self.model.yaw_rate_noise)
-            tau = self.model.yaw_time_constant
-            if delta_t is None or tau <= 0.0:
-                self.yaw_rate = target
-            else:
-                self.yaw_rate += ((target - self.yaw_rate)
-                                  * delta_t / (tau + delta_t))
+            # affect how quickly the boat can turn.
+            self.yaw_rate = (self.model.rudder_coefficient
+                             * rudder_speed_yaw
+                             / self.model.rudder_distance)
 
         if self.model.propulsion_type == 'jet':
             yaw_thrust = thrust * math.sin(rudder_rads)
@@ -627,7 +603,7 @@ class Dynamics(object):
                      + delta_t * thrust_torque / moment_of_inertia)
                     / (1.0 + delta_t * damping / moment_of_inertia))
 
-        if apply_noise and self.model.propulsion_type != 'prop':
+        if apply_noise:
             self.yaw_rate += random.gauss(
                 0.0, self.model.yaw_rate_noise)
 
