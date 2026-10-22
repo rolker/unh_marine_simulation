@@ -34,7 +34,8 @@ Simulated AIS of the demo: one plain node that lets every boat see the others as
 For each boat in ``boats`` it keeps the latest message of the boat's own navigation (in:
 ``/<boat>/sensors/nav/position``, ``sensor_msgs/NavSatFix``; ``/<boat>/sensors/nav/orientation``,
 ``sensor_msgs/Imu``; ``/<boat>/sensors/nav/velocity``,
-``geometry_msgs/TwistWithCovarianceStamped``) and every ``report_period`` seconds publishes
+``geometry_msgs/TwistWithCovarianceStamped``, in body axes, which this node turns to east and
+north with the latest orientation) and every ``report_period`` seconds publishes
 each boat's report, a ``marine_ais_msgs/AISContact``, on ``/<other>/ais/contacts`` of every
 other boat (out), never on its own. What a contact holds
 and why is ``marine_simulation.ais_core``; this file only connects it to topics. The callbacks
@@ -126,14 +127,18 @@ class DemoAis(Node):
         if 'position' in latest:
             m = latest['position']
             fix = (_ns(m.header.stamp), m.latitude, m.longitude)
-        if 'velocity' in latest:
-            m = latest['velocity']
-            velocity = (_ns(m.header.stamp), m.twist.twist.linear.x, m.twist.twist.linear.y)
         if 'orientation' in latest:
             m = latest['orientation']
             q = m.orientation
             heading = (_ns(m.header.stamp), ais_core.yaw_from_quaternion(q.x, q.y, q.z, q.w),
                        m.angular_velocity.z)
+            if 'velocity' in latest:
+                # body axes (x forward, y left) to east and north by the boat's attitude;
+                # with no orientation yet the velocity stays unknown
+                v = latest['velocity']
+                east, north = ais_core.body_to_enu(
+                    q.x, q.y, q.z, q.w, v.twist.twist.linear.x, v.twist.twist.linear.y)
+                velocity = (_ns(v.header.stamp), east, north)
         return fix, velocity, heading
 
     def report(self, boat, mmsi, now_ns):

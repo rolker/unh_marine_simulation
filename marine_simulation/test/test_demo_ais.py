@@ -287,7 +287,9 @@ def _navigation(node, boat, now_ns, east=4.0, north=3.0, yaw=0.6):
     fix.latitude, fix.longitude = 43.07, -70.71
     q = ais_core.quaternion_from_yaw(yaw)
     imu.orientation.x, imu.orientation.y, imu.orientation.z, imu.orientation.w = q
-    vel.twist.twist.linear.x, vel.twist.twist.linear.y = east, north
+    # the nav velocity is in body axes (x forward, y left), as asv_sim publishes it
+    vel.twist.twist.linear.x = east * math.cos(yaw) + north * math.sin(yaw)
+    vel.twist.twist.linear.y = -east * math.sin(yaw) + north * math.cos(yaw)
     for kind, msg in (('position', fix), ('orientation', imu), ('velocity', vel)):
         node._keeper(boat, kind)(msg)
 
@@ -343,7 +345,9 @@ def test_the_nodes_contact_is_the_boats_navigation(ros):
     (contact,) = sent['bluefin'].sent
     assert contact.id == 900000003
     assert contact.header.stamp.sec * SEC + contact.header.stamp.nanosec == now
-    assert (contact.twist.twist.linear.x, contact.twist.twist.linear.y) == (-6.0, 2.0)
+    # east and north again, from the body-axes nav velocity
+    assert (contact.twist.twist.linear.x, contact.twist.twist.linear.y) == \
+        pytest.approx((-6.0, 2.0))
     q = contact.pose.orientation
     assert ais_core.yaw_from_quaternion(q.x, q.y, q.z, q.w) == pytest.approx(-1.2)
     assert len(contact.footprint.points) == 4
@@ -374,3 +378,28 @@ def test_the_report_period_is_a_parameter(ros):
 def test_bad_parameters_are_refused_at_start(ros, params, match):
     with pytest.raises(ValueError, match=match):
         ros(*params)
+
+
+@pytest.mark.parametrize('yaw_deg, forward, left, east, north', [
+    (0.0, 5.0, 0.0, 5.0, 0.0),          # heading east, going ahead
+    (90.0, 5.0, 0.0, 0.0, 5.0),         # heading north, going ahead
+    (180.0, 5.0, 0.0, -5.0, 0.0),       # heading west: ahead is west, not -east as surge
+    (90.0, 0.0, 2.0, -2.0, 0.0),        # heading north, sliding to port: west
+])
+def test_body_velocity_turns_to_east_and_north_by_the_heading(
+        yaw_deg, forward, left, east, north):
+    q = ais_core.quaternion_from_yaw(math.radians(yaw_deg))
+    assert ais_core.body_to_enu(*q, forward, left) == pytest.approx((east, north), abs=1e-9)
+
+
+def test_a_broken_quaternion_leaves_the_velocity_unknown():
+    assert all(math.isnan(v) for v in ais_core.body_to_enu(0.0, 0.0, 0.0, 0.0, 5.0, 0.0))
+
+
+@needs_ros
+def test_the_node_reports_ground_velocity_from_the_body_velocity(ros):
+    node = ros(*BOATS)
+    now = node.get_clock().now().nanoseconds
+    _navigation(node, 'bluefin', now, east=-6.0, north=2.0, yaw=2.5)
+    _, velocity, _ = node.samples('bluefin')
+    assert velocity[1:] == pytest.approx((-6.0, 2.0))

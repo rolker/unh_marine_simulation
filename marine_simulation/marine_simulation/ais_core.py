@@ -176,6 +176,25 @@ def yaw_from_quaternion(x: float, y: float, z: float, w: float) -> float:
     return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
 
+def body_to_enu(x: float, y: float, z: float, w: float,
+                forward: float, left: float) -> Tuple[float, float]:
+    """
+    Return the east and north parts of a body-axes velocity, rotated by attitude quaternion.
+
+    The quaternion ``(x, y, z, w)`` is the boat's orientation, body to ENU. The boats' nav
+    velocity is in body axes (REP 103: x forward, y left), as asv_sim and the real boats'
+    sources report it, while an AIS contact carries SOG/COG over ground. A quaternion that
+    is not a unit one gives NaN (unknown), as ``yaw_from_quaternion`` does.
+    """
+    norm = math.sqrt(x * x + y * y + z * z + w * w)
+    if not math.isfinite(norm) or abs(norm - 1.0) > 1.0e-3:
+        return math.nan, math.nan
+    # first two rows of the rotation matrix of the quaternion, applied to (forward, left, 0)
+    east = (1.0 - 2.0 * (y * y + z * z)) * forward + 2.0 * (x * y - w * z) * left
+    north = 2.0 * (x * y + w * z) * forward + (1.0 - 2.0 * (x * x + z * z)) * left
+    return east, north
+
+
 def quaternion_from_yaw(yaw: float) -> Tuple[float, float, float, float]:
     """Return ``(x, y, z, w)`` of a rotation by ``yaw`` about z (heading only, as AIS has)."""
     return (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))
