@@ -231,6 +231,30 @@ def test_task_ids_are_what_mission_manager_derives():
     assert line_ids[0] == 'a_s2/a_s2_l000' and len(line_ids) == len(plan[0]['children'])
 
 
+def test_a_resume_keeps_the_planned_segments_asked_for_in_that_order():
+    plane = ss.LocalPlane(43.0, -70.7)
+    ring = [plane.to_latlon(*p) for p in
+            ((0, 0), (600, 0), (600, 600), (400, 600), (400, 200), (200, 200), (200, 600),
+             (0, 600))]
+    section = ss.plan_section(ring, 0, 1, 100.0, heading_deg=90.0)
+    segments = section.segments()
+    resumed = section.resume([3, 1])
+    assert resumed.segments() == [segments[3], segments[1]]
+    assert all(len(line) == 1 for line in resumed.lines)      # one line each, concave or not
+    assert (resumed.index, resumed.count, resumed.angle_deg) == \
+        (section.index, section.count, section.angle_deg)
+    plan = ss.mission_plan(resumed, 'a_s3', 4.0)
+    assert [c['label'] for c in plan[0]['children']] == ['a_s3_l000', 'a_s3_l001']
+    assert section.segments() == segments                      # the section is not changed
+
+
+@pytest.mark.parametrize('bad', [[], [0, 0], [-1], [99], [1.0], [True]])
+def test_a_resume_of_no_line_a_repeated_line_or_a_line_not_there_is_refused(bad):
+    section = ss.plan_section(square(), 0, 1, 100.0, heading_deg=90.0)
+    with pytest.raises(ss.SectionError):
+        section.resume(bad)
+
+
 def test_generations_give_distinct_task_ids():
     assert ss.task_ids('a_s1', 2)[1] != ss.task_ids('a_s2', 2)[1]
 

@@ -174,6 +174,7 @@ class DemoWatchdog(Node):
                              'costmap_origin_longitude (the origin the map was built at)')
         self.navigable_at = None        # loaded at the first plan (the map's dilation)
         self.areas = survey_sections.AreaBook()
+        self.section = None             # the section last planned whole (a resume cuts it)
         self._area_type = SurveyArea
         self._area_asked = time.monotonic()
         # a respawned node restarts its generations at 1: the nonce keeps the task ids of this
@@ -236,15 +237,21 @@ class DemoWatchdog(Node):
 
     # -- the mission ---------------------------------------------------------------------------
 
-    def make_mission(self, generation, nonce=''):
+    def make_mission(self, generation, nonce='', lines=None):
         """
         Return ``(command, set task id, [line task ids])`` for this boat's section.
 
-        Anything that goes wrong in planning (a malformed polygon included) is a ``ValueError``,
-        which the core reads as "nothing to survey"; an exception of another kind would end the
-        spin and a respawn would repeat it.
+        ``lines`` ``None`` plans the whole section afresh (from the corner nearest the boat)
+        and keeps it; a list of line numbers of that section sends only those (a resume after
+        a recovery, ``watchdog_core``), as planned then. Anything that goes wrong in planning
+        (a malformed polygon included, or a resume with no section planned) is a
+        ``ValueError``, which the core reads as "nothing to survey" (for a resume: send the
+        whole section instead); an exception of another kind would end the spin and a respawn
+        would repeat it.
         """
         try:
+            if lines is not None:
+                return self._resume_mission(generation, nonce, lines)
             return self._make_mission(generation, nonce)
         except ValueError:
             raise
@@ -308,9 +315,23 @@ class DemoWatchdog(Node):
                 self.section_layout)
         except survey_sections.SectionError as error:
             raise ValueError(str(error)) from None
+        self.section = section
+        return self._mission_of(section, generation, nonce)
+
+    def _resume_mission(self, generation, nonce, lines):
+        if self.section is None:
+            raise ValueError('no section has been planned to resume')
+        try:
+            section = self.section.resume(lines)
+        except survey_sections.SectionError as error:
+            raise ValueError(str(error)) from None
+        return self._mission_of(section, generation, nonce)
+
+    def _mission_of(self, section, generation, nonce):
         prefix = '%s_%s_s%d' % (self.boat, nonce, generation) if nonce \
             else '%s_s%d' % (self.boat, generation)
-        plan = survey_sections.mission_plan(section, prefix, s['survey_speed_knots'])
+        plan = survey_sections.mission_plan(section, prefix,
+                                            self.section_settings['survey_speed_knots'])
         set_id, line_ids = survey_sections.task_ids(prefix, len(plan[0]['children']))
         return survey_sections.mission_command(plan), set_id, line_ids
 
@@ -346,6 +367,7 @@ class DemoWatchdog(Node):
             self.get_logger().info('target area %r: %d vertices' % (msg.id, len(points)))
             first = self.areas.first()
             if first is not None and first[0] == msg.id:
+                self.section = None         # nothing of the old area is resumed
                 self.perform(self.core.on_area(time.monotonic()))
 
     def check_area_subscription(self, now):

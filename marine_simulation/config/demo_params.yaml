@@ -172,9 +172,13 @@
 # beach at 13 to 22 m/s and stuck. A boat that still runs aground (a terrain or charted-
 # object contact from asv_sim, or a line the navigator gives up within contact_window_s
 # of one) is recovered: helm in standby, mission cleared, recover_reverse_s of half reverse
-# (6 s: a 35 m hull at about 2.7 m/s2 astern backs off some 50 m), then the section again;
-# a line that fails with nothing hit is just sent again (a blind reverse backed a boat into
-# the piers by the starting line, run 10 of 2026-10-21); at most recover_max (6)
+# (6 s: a 35 m hull at about 2.7 m/s2 astern backs off some 50 m), then the remaining lines
+# of the section, less the one it hit something on (until 2026-10-22 the whole section
+# again, from the first line, after every contact); a line that fails with nothing hit is
+# only logged: the behaviour tree records it failed and goes on to the next line, and the
+# watchdog's old resend of the whole section on every such failure left clownfish at 0 of
+# 12 lines after five minutes (2026-10-22) (a blind reverse with nothing hit backed a boat
+# into the piers by the starting line, run 10 of 2026-10-21); at most recover_max (6)
 # times per hand-over; then, with teleport_when_stuck, the boat is sent back to its start
 # (the simulator's per-boat reset, the keeper's topic) and handed over again after the
 # idle time, as it is when a section ends with every line failed (run 6 of 2026-10-21:

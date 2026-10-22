@@ -116,6 +116,46 @@ def test_the_task_ids_of_a_mission_carry_the_nodes_start_nonce(node):
     assert all(line.startswith(set_id + '/') for line in lines)
 
 
+def _plan_points(command):
+    import json
+    plan = json.loads(command[len('replace_task mission_plan '):])
+    return [[(wp['latitude'], wp['longitude']) for wp in track['children']]
+            for track in plan[0]['children']]
+
+
+def test_a_resume_sends_the_planned_lines_asked_for_not_a_new_plan(node):
+    from sensor_msgs.msg import NavSatFix
+    node.on_area(area('a', BIGGER, 1))
+    command, set_id, lines = node.make_mission(1, node.nonce)
+    whole = _plan_points(command)
+    assert len(whole) >= 3
+    fix = NavSatFix()                               # the boat moved: a new plan would differ
+    fix.latitude, fix.longitude = BIGGER[2]
+    node.on_position(fix)
+    command, set_id, ids = node.make_mission(2, node.nonce, [2, 1])
+    assert len(ids) == 2 and set_id.endswith('_s2')
+    assert all(i.startswith(set_id + '/') for i in ids)
+    assert _plan_points(command) == [whole[2], whole[1]]
+
+
+@pytest.mark.parametrize('lines', [[], [0, 0], [-1], [10 ** 6], [True]])
+def test_a_resume_of_lines_the_section_does_not_have_is_a_value_error(node, lines):
+    node.on_area(area('a', BIGGER, 1))
+    node.make_mission(1, node.nonce)
+    with pytest.raises(ValueError):
+        node.make_mission(2, node.nonce, lines)
+
+
+def test_a_resume_with_no_section_planned_or_after_a_new_area_is_a_value_error(node):
+    node.on_area(area('a', BIGGER, 1))
+    with pytest.raises(ValueError, match='no section'):
+        node.make_mission(1, node.nonce, [0])
+    node.make_mission(1, node.nonce)
+    node.on_area(area('a', RING, 2))                # the area changed: nothing to resume
+    with pytest.raises(ValueError, match='no section'):
+        node.make_mission(2, node.nonce, [0])
+
+
 @pytest.mark.parametrize('ring', [
     [(float('nan'), -70.7), (43.0, -70.6), (43.1, -70.6)],
     [(43.0, -70.7), (43.0, float('inf')), (43.1, -70.6)],

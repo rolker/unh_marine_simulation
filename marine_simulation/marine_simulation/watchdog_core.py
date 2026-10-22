@@ -45,18 +45,28 @@ simulator's per-boat reset (the boat reappears at its start, at rest). Nothing h
 clock or a topic, so the tests drive it with fake Joy messages.
 
 A boat that runs aground while surveying (``on_aground``: a terrain or charted-object contact
-from the simulator) is recovered: the helm is put in ``standby`` (so neither the pad nor nav2
-drives), the mission is cleared, the boat is given reverse helm for ``recover_reverse_s``,
-then it is ``autonomous`` again and the section is sent again. A line the navigator recorded
-failed is a recovery too, but it reverses only when a contact preceded it within
-``contact_window_s``: with nothing hit there is nothing to back off from, and a blind reverse
-put a boat into the piers astern of its line (run 10 of 2026-10-21), so the section is simply
-sent again from wherever the boat is. Both count. At most ``recover_max`` recoveries per
-hand-over; after that, with
-``teleport_when_stuck``, the boat is sent back to its start (``('reset', '')``, the
-simulator's per-boat reset) and handed over again after the usual idle time, as it is when a
-section ends with every line failed; without it the boat is left to the navigator's own
-failure handling (and the boat keeper, which resets a boat that strays).
+from the simulator, or a line the navigator recorded failed within ``contact_window_s`` of
+one) is recovered: the helm is put in ``standby`` (so neither the pad nor nav2 drives), the
+mission is cleared, the boat is given reverse helm for ``recover_reverse_s``, then it is
+``autonomous`` again and the REMAINING lines of the section are sent (``resume``): the
+lines not yet done, less the one the boat hit something on, which counts as failed. Sending
+the whole section again sent the boat back to its first line after every contact, and
+re-running the line it hit sent it back onto the same shore. A line the navigator recorded
+failed with nothing hit is only logged: the behaviour tree records it failed itself
+(``SetTaskFailed``) and goes on to the next line, the follower's stall monitor ends a line
+that makes no progress, and a resend of the section on every such failure restarted the
+section over and over (clownfish ended a five-minute run at 0 of 12 lines, 2026-10-22). A
+blind reverse with nothing hit is not wanted either: it put a boat into the piers astern of
+its line (run 10 of 2026-10-21). At most ``recover_max`` recoveries per hand-over; after
+that, with ``teleport_when_stuck``, the boat is sent back to its start (``('reset', '')``,
+the simulator's per-boat reset) and handed over again after the usual idle time, as it is
+when a section ends with every line failed; without it the boat is left to the navigator's
+own failure handling (and the boat keeper, which resets a boat that strays).
+
+The lines are counted per SECTION (``lines_total``, ``lines_done``, ``lines_failed`` in the
+state): a resumed mission carries some of the section's lines under new task ids, and its
+lines are mapped back to their place in the section, so "every line of the section failed"
+and the totals mean the section, not the last send.
 """
 
 import dataclasses
@@ -152,9 +162,13 @@ class WatchdogCore:
     """
     The state machine of one boat.
 
-    ``mission`` is called as ``mission(generation, nonce)`` when a section is to be sent and
-    returns ``(command text, set task id, [line task ids])``, or raises ``ValueError`` when the
-    area cannot be surveyed (the state then says ``NO_AREA``). ``generation`` and ``nonce``
+    ``mission`` is called as ``mission(generation, nonce, lines)`` when a section is to be sent
+    and returns ``(command text, set task id, [line task ids])``, or raises ``ValueError`` when
+    the area cannot be surveyed (the state then says ``NO_AREA``). ``lines`` is ``None`` for
+    the whole section, planned afresh (its line ids, in running order, number the section's
+    lines from 0), or a list of those numbers: only those lines of the section last planned,
+    in that order, with one line id each (a resume after a recovery). A resume the caller
+    cannot make (``ValueError``) is replaced by the whole section. ``generation`` and ``nonce``
     make the task ids of every send unique, so feedback of an earlier send is never taken for
     the current one. ``nonce`` is the instance's (a process that is restarted starts again at
     generation 1, and mission_manager may still report the ids of the instance before it), so
@@ -182,6 +196,15 @@ class WatchdogCore:
         self._line_ids: List[str] = []
         self._done = set()
         self._failed = set()
+        # the section the current mission belongs to: how many lines it has, which of them
+        # are done and failed (numbers in the section, across resumes), the section number
+        # of each line of the current mission, and the lines a resume is to send (None: the
+        # whole section)
+        self._section_size = 0
+        self._section_done = set()
+        self._section_failed = set()
+        self._lines_of: List[int] = []
+        self._resume: Optional[List[int]] = None
         self._seen_at = 0.0
         self._sent_at: Optional[float] = None
         self._first_sent_at: Optional[float] = None
@@ -274,56 +297,80 @@ class WatchdogCore:
         if not all(i in by_id for i in wanted):
             return []
         self._seen_at = now
-        newly_failed = False
-        for line in self._line_ids:
+        newly_failed = []
+        for position, line in enumerate(self._line_ids):
             _, done, status = by_id[line]
             if done:
                 self._done.add(line)               # monotonic: a stale list never undoes it
+                self._section_done.add(self._lines_of[position])
                 if 'fail' in (status or '').lower() and line not in self._failed:
                     self._failed.add(line)
-                    newly_failed = True
+                    self._section_failed.add(self._lines_of[position])
+                    newly_failed.append(self._lines_of[position])
         if self.mission_state == LOADING:
             self._first_sent_at = None      # taken: the next wait for the navigator starts anew
             self._mission_state(RUNNING)
             self.log('mission %s is running (%d lines)' % (self._set_id, len(self._line_ids)))
         if self.mission_state == RUNNING and len(self._done) == len(self._line_ids):
-            self._mission_state(COMPLETE)
-            self._completed_at = now
-            self._recoveries = 0
-            self.log('section %s complete (%d lines, %d failed)'
-                     % (self._set_id, len(self._line_ids), len(self._failed)))
-            if self.p.teleport_when_stuck and self._failed \
-                    and len(self._failed) >= len(self._line_ids):
-                return self._teleport(now, 'every line of the section failed')
-            return []
+            return self._finish_section(now)
         if newly_failed and self.mission_state == RUNNING:
-            return self.on_line_failed(now)
+            return self.on_line_failed(now, newly_failed)
         return []
 
-    def on_line_failed(self, now: float) -> List[Action]:
+    def on_line_failed(self, now: float, lines: Sequence[int] = ()) -> List[Action]:
         """
-        Take a line the navigator gave up: back off after a recent contact, else just resend.
+        Take a line the navigator gave up: back off after a recent contact, else carry on.
 
-        A failed line right after a contact means the boat is held by what it hit, so the
-        aground recovery runs. With no contact in ``contact_window_s`` (a planner refusal, a
-        follower fault) nothing holds the boat, and reversing would only back it into
-        whatever is astern: the section is sent again at once from the corner nearest the
-        boat. Both spend one of the ``recover_max`` attempts.
+        ``lines`` are the section numbers of the lines that failed (for the log). A failed
+        line right after a contact means the boat is held by what it hit, so the aground
+        recovery runs and then the remaining lines are sent. With no contact in
+        ``contact_window_s`` (a planner refusal, a follower stall) nothing holds the boat:
+        the behaviour tree has recorded the line failed and goes on with the next one, so
+        the mission is left alone and the failure only logged. That spends no recovery.
         """
         if self._last_contact_at is not None \
                 and now - self._last_contact_at <= self.p.contact_window_s:
             return self.on_aground(now, 'a line failed after a contact', contact=False)
         if self.state != AUTONOMOUS or self.mission_state not in (LOADING, RUNNING):
             return []
-        spent = self._spend_recovery(now, 'a line failed, nothing hit')
-        if spent is not None:
-            return spent
-        self._mission_state(NOT_LOADED)
-        self._reset_mission()
-        self._mismatch_since = None
-        self.log('a line failed, nothing hit: the section again (recovery %d of %d)'
-                 % (self._recoveries, self.p.recover_max))
-        return self._clear(now)
+        left = len(self._line_ids) - len(self._done)
+        self.log('line %s of %s failed, nothing hit: the mission goes on (%d of its lines '
+                 'left; section: %d of %d done, %d failed)'
+                 % (', '.join(str(n + 1) for n in lines) or '?', self._set_id, left,
+                    len(self._section_done), self._section_size, len(self._section_failed)))
+        return []
+
+    def _section_all_failed(self) -> bool:
+        return self._section_size > 0 and len(self._section_failed) >= self._section_size
+
+    def _finish_section(self, now: float) -> List[Action]:
+        """Mark the section complete (every line done or failed); teleport if all failed."""
+        self._mission_state(COMPLETE)
+        self._completed_at = now
+        self._recoveries = 0
+        self.log('section %s complete (%d lines, %d failed)'
+                 % (self._set_id or 'resume', self._section_size, len(self._section_failed)))
+        if self.p.teleport_when_stuck and self._section_all_failed():
+            return self._teleport(now, 'every line of the section failed')
+        return []
+
+    def _remaining(self, skip_current: bool) -> Optional[List[int]]:
+        """
+        Return the section numbers of the current mission's lines not done yet, in order.
+
+        ``skip_current`` drops the first of them, the line under way, and counts it failed:
+        a contact ended it, and running it again would send the boat back onto what it hit.
+        Without a mission (none sent yet) there is nothing to resume from: the whole section.
+        """
+        if not self._line_ids:
+            return None
+        left = [self._lines_of[i] for i, line in enumerate(self._line_ids)
+                if line not in self._done]
+        if skip_current and left:
+            self._section_done.add(left[0])
+            self._section_failed.add(left[0])
+            left = left[1:]
+        return left
 
     def _spend_recovery(self, now: float, what: str) -> Optional[List[Action]]:
         """
@@ -362,14 +409,24 @@ class WatchdogCore:
         spent = self._spend_recovery(now, what)
         if spent is not None:
             return spent
+        # a direct contact ends the line under way; a failed line after one is already done
+        remaining = self._remaining(skip_current=contact)
+        if remaining is not None:
+            self._resume = remaining
         self._recover_until = now + self.p.recover_reverse_s
         self._mission_state(RECOVERING)
         self._reset_mission()
         self._mismatch_since = None
         self._last_publish = now
-        self.log('%s: backing off for %g s, then the section again (recovery %d of %d)'
-                 % (what, self.p.recover_reverse_s, self._recoveries, self.p.recover_max))
+        self.log('%s: backing off for %g s, then %s (recovery %d of %d)'
+                 % (what, self.p.recover_reverse_s, self._resume_text(), self._recoveries,
+                    self.p.recover_max))
         return [('mode', 'standby')] + self._clear(now) + [('helm', RECOVER_HELM)]
+
+    def _resume_text(self) -> str:
+        if self._resume is None:
+            return 'the section again'
+        return 'the remaining %d of %d lines' % (len(self._resume), self._section_size)
 
     def _teleport(self, now: float, why: str) -> List[Action]:
         """
@@ -384,6 +441,7 @@ class WatchdogCore:
         self._to(MANUAL, '', now)
         self._mission_state(NOT_LOADED)
         self._reset_mission()
+        self._reset_section()
         self._mismatch_since = None
         self._last_publish = now
         self._last_activity = now          # the idle time runs from the reset
@@ -398,6 +456,7 @@ class WatchdogCore:
             self.log('the target area changed; sending the section again')
         self.has_area = True
         self.area_error = ''
+        self._reset_section()           # a new area is a new section: no resume of the old one
         if self.mission_state in (NO_AREA, LOADING, RUNNING, COMPLETE):
             self._mission_state(NOT_LOADED)
         return []
@@ -474,8 +533,9 @@ class WatchdogCore:
         return {
             'state': self.state, 'reason': self.reason, 'mission': self.mission_state,
             'generation': self.generation, 'set': self._set_id,
-            'lines_total': len(self._line_ids), 'lines_done': len(self._done),
-            'lines_failed': len(self._failed),
+            'lines_total': self._section_size, 'lines_done': len(self._section_done),
+            'lines_failed': len(self._section_failed),
+            'lines_in_mission': len(self._line_ids),
             'pad_present': self.pad_present(now),
             'idle_s': round(now - self._last_activity, 1) if self._last_activity is not None
             and self.pad_present(now) else None,
@@ -508,6 +568,7 @@ class WatchdogCore:
             self._mismatch_since = None
             self._announce = not self._yielded
             self._clears_left = 0       # no repeat may clear a section the boat is about to send
+            self._reset_section()       # a hand-over starts the section from its first line
             self._recoveries = 0
             self._recover_until = None
             self._recovery_exhausted_logged = False
@@ -528,6 +589,7 @@ class WatchdogCore:
         self._to(MANUAL, '', now)
         self._mission_state(NOT_LOADED)
         self._reset_mission()
+        self._reset_section()
         self._mismatch_since = None
         self._last_publish = now
         self.log('the pad was touched: the boat is back in manual and the survey is cleared')
@@ -560,7 +622,14 @@ class WatchdogCore:
     def _reset_mission(self) -> None:
         self._line_ids, self._set_id = [], ''
         self._done, self._failed = set(), set()
+        self._lines_of = []
         self._sent_at = self._first_sent_at = self._completed_at = None
+
+    def _reset_section(self) -> None:
+        """Forget the section's tallies: the next send is the whole section, planned afresh."""
+        self._section_size = 0
+        self._section_done, self._section_failed = set(), set()
+        self._resume = None
 
     def _autonomous_tick(self, now: float) -> List[Action]:
         actions: List[Action] = []
@@ -572,19 +641,26 @@ class WatchdogCore:
             if self._recover_until is not None and now < self._recover_until:
                 return [('helm', RECOVER_HELM)]      # every tick: the simulator forgets a helm
             self._recover_until = None
-            self.log('recovery done: the section again')
+            self.log('recovery done: %s' % self._resume_text())
             self._mission_state(NOT_LOADED)
+            if self._resume is not None and not self._resume:
+                return actions + self._finish_section(now)     # nothing was left to run
         if self.mission_state == COMPLETE:
-            delay = self.p.failed_repeat_delay if self._failed and \
-                len(self._failed) >= len(self._line_ids) else self.p.repeat_delay
+            delay = self.p.failed_repeat_delay if self._section_all_failed() \
+                else self.p.repeat_delay
             completed = now if self._completed_at is None else self._completed_at
             if self.p.on_complete == 'repeat' and now - completed >= delay:
                 self.log('repeating the section')
+                self._reset_section()
                 self._mission_state(NOT_LOADED)
             return actions
         if self.mission_state == RUNNING and now - self._seen_at >= self.p.tasks_silence:
-            self.log('mission_manager has been silent for %g s; sending the section again'
-                     % self.p.tasks_silence)
+            # what it last reported done stays done: the lines not done yet are sent again
+            remaining = self._remaining(skip_current=False)
+            if remaining:
+                self._resume = remaining
+            self.log('mission_manager has been silent for %g s; sending %s again'
+                     % (self.p.tasks_silence, self._resume_text()))
             self._mission_state(NOT_LOADED)
         if self.mission_state == LOADING and self._sent_at is not None \
                 and now - self._sent_at >= self.p.resend_period:
@@ -598,25 +674,50 @@ class WatchdogCore:
             return []           # mission_manager dies on a plan sent before the map frame exists
         if now - self._last_command < self.p.command_gap:
             return []
+        subset = None if self._resume is None else list(self._resume)
         try:
-            command, set_id, lines = self.mission(self.generation + 1, self.nonce)
+            if subset is not None:
+                try:
+                    command, set_id, lines = self.mission(self.generation + 1, self.nonce,
+                                                          subset)
+                    if len(lines) != len(subset):
+                        raise ValueError('%d line ids for %d lines' % (len(lines), len(subset)))
+                except ValueError as error:
+                    self.log('cannot resume the section (%s): the whole section instead'
+                             % error)
+                    self._reset_section()
+                    subset = None
+            if subset is None:
+                command, set_id, lines = self.mission(self.generation + 1, self.nonce, None)
         except ValueError as error:
             self.area_error = str(error)
             self._mission_state(NO_AREA)
             self._reset_mission()
+            self._reset_section()
             self.log('cannot plan the section: %s' % error)
             # an earlier section may still be loaded: the new area replaced it
             return self._clear(now) if self._may_be_loaded else []
         self.generation += 1
         self._set_id, self._line_ids = set_id, list(lines)
         self._done, self._failed = set(), set()
+        if subset is None:
+            self._section_size = len(lines)
+            self._section_done, self._section_failed = set(), set()
+            self._lines_of = list(range(len(lines)))
+        else:
+            self._lines_of = subset
         if self._first_sent_at is None:
             self._first_sent_at = now
         self._sent_at = now
         self._last_command = now
         self._may_be_loaded = True
         self._mission_state(LOADING)
-        self.log('sending section %s (%d lines)' % (set_id, len(lines)))
+        if subset is None:
+            self.log('sending section %s (%d lines)' % (set_id, len(lines)))
+        else:
+            self.log('sending the remaining %d of %d lines of the section as %s (lines %s)'
+                     % (len(lines), self._section_size, set_id,
+                        ', '.join(str(n + 1) for n in subset)))
         return [('command', command)]
 
     def _reconcile(self, now: float) -> List[Action]:

@@ -542,6 +542,29 @@ class Section:
         """Return every segment in the order the boat runs them."""
         return [s for line in self.lines for s in line]
 
+    def resume(self, numbers: Sequence[int]) -> 'Section':
+        """
+        Return the section cut down to the segments ``numbers`` (of ``segments()``), in order.
+
+        A recovery resends the lines of a section that were not run yet (``watchdog_core``):
+        the same segments, ends and directions as planned, not a new plan from where the boat
+        is, so the numbers the mission's line tasks carry keep their meaning. Each segment is
+        a line of its own. Raises ``SectionError`` for an empty list, a repeated number or one
+        that is not a segment of this section.
+        """
+        segments = self.segments()
+        numbers = list(numbers)
+        if not numbers:
+            raise SectionError('a resume needs at least one line')
+        if len(set(numbers)) != len(numbers):
+            raise SectionError('a resume lists a line twice: %r' % (numbers,))
+        for n in numbers:
+            if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n < len(segments):
+                raise SectionError('line %r is not one of the %d lines of the section'
+                                   % (n, len(segments)))
+        return Section(self.index, self.count, [[segments[n]] for n in numbers], self.band,
+                       self.angle_deg, self.area_m2)
+
 
 def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
                  edge_margin: float = 15.0, min_length: float = 30.0,
