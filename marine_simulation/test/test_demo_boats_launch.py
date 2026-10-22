@@ -1197,13 +1197,14 @@ def test_the_watchdog_clips_its_lines_to_the_costmap_map_too(
 def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
     from marine_simulation import watchdog_core
     params = yaml.safe_load(PARAMS.read_text())['/**/demo_watchdog']['ros__parameters']
-    # 5 s is the demo's quick hand-over for the nav rehearsal (the watchdog's own default,
-    # for a real pad-less boat, stays 30 s in watchdog_core.Params)
-    assert params['idle_timeout'] == 5.0 and params['missing_pad_grace'] == 10.0
+    # 10 s: a pad left alone that long hands its boat to the survey (the watchdog's own
+    # default, for a real pad-less boat, stays 30 s in watchdog_core.Params)
+    assert params['idle_timeout'] == 10.0 and params['missing_pad_grace'] == 10.0
     assert watchdog_core.Params().idle_timeout == 30.0
     known = set(watchdog_core.Params.__dataclass_fields__) | {
         'line_spacing', 'edge_margin', 'min_line_length', 'survey_speed_knots',
-        'line_heading_deg', 'min_depth_m', 'shore_margin_m', 'map_clearance_m'}
+        'line_heading_deg', 'min_depth_m', 'shore_margin_m', 'map_clearance_m',
+        'section_layout'}
     assert params['min_depth_m'] == 2.0 and params['shore_margin_m'] == 50.0
     assert params['map_clearance_m'] == 120.0      # a 20 m/s boat plus current coasts ~100 m
     # six tries of six seconds: a 35 m hull at ~2.7 m/s2 astern backs off some 50 m each

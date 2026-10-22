@@ -919,8 +919,8 @@ With `enable_nav`, each boat also runs `demo_watchdog.py` (switch it off with
 nothing without nav). It decides who drives the boat:
 
 - While somebody touches the boat's pad, the boat stays in `manual`.
-- When nobody has for `idle_timeout` (5 s: the demo's quick hand-over for the nav rehearsal;
-  the watchdog's own default, what a real pad-less boat would want, is 30 s), or no pad has
+- When nobody has for `idle_timeout` (10 s in the demo; the watchdog's own default, what a
+  real pad-less boat would want, is 30 s), or no pad has
   sent anything `missing_pad_grace`
   (10 s) after the start, or the pad stops sending for `pad_lost_timeout` (3 s), it publishes
   `autonomous` on `<boat>/piloting_mode` and sends the boat's section of the target area to
@@ -941,9 +941,13 @@ held through a dropout is input, and `joy_linux` repeats an untouched pad at 10 
 nothing; only the content does. The pad's mode buttons stay inert (there is no `command_bridge`);
 `joy_to_helm` still turns the sticks into helm commands while the boat is `manual`.
 
-The section: the target area (the latched `/survey_area`, the first area by id) is cut across the
-survey lines into as many bands of equal area as there are boats that run, the *i*-th boat in
-roster order getting the *i*-th band. Inside its band a boat runs parallel lines `line_spacing`
+The section: the target area (the latched `/survey_area`, the first area by id) is shared out
+by `section_layout`. The demo's `grid` cuts it into a checkerboard of cells of equal area, 2 by
+2 for four boats (rows across the survey lines, each cut along them), the *i*-th boat in roster
+order getting the *i*-th cell counted along the rows, and neighbouring cells run their lines
+square to each other, so the boats do not all survey the same way; `bands` (the watchdog's
+default) cuts it across the survey lines into as many parallel bands of equal area as there
+are boats that run. Inside its section a boat runs parallel lines `line_spacing`
 apart (60 m: the 150 degree swath is about 96 m wide in 13 m of water and 45 m in 6 m, so the
 lines overlap in the channel and leave gaps on the shallow edges), along the long side of the
 area unless `line_heading_deg` says otherwise, pulled in from the boundary by `edge_margin`
