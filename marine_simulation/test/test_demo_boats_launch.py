@@ -1538,3 +1538,13 @@ def test_the_nodes_topics_and_the_layers_agree(tmp_path, no_host_checks, nav_sta
             read.add(p['global_costmap']['global_costmap']['ros__parameters'][
                 'ais_layer']['topic'])
     assert published == read
+
+
+def test_the_sonars_ping_at_20_hz_by_default():
+    # along-track spacing is speed x interval: 0.2 s left 7.8 m between pings at 39 m/s
+    # against 2 m cells (stripes, 2026-10-22); 0.05 s is a ping per cell up to 40 m/s
+    description = demo.generate_launch_description()
+    declared = {e.name: e for e in description.entities if hasattr(e, 'default_value')}
+    default = declared['ping_interval'].default_value[0].text
+    assert float(default) == 0.05
+    assert 40.0 * float(default) <= 2.0
