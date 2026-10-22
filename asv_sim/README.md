@@ -38,6 +38,20 @@ simulated multibeam places each ping from the 30 Hz truth pose, while the
 projection interpolates between fixes and a hard turn at speed costs data
 quality through navigation error between fixes.
 
+## Navigation outputs: frames
+
+Every navigation message is stamped with the platform's `mru_frame` (a
+body-aligned sensor frame, e.g. `<boat>/motion_sensor`). The velocity
+(`geometry_msgs/TwistWithCovarianceStamped`) is in **body axes**, REP 103:
+`linear.x` forward, `linear.y` left. It is the noisy SOG/COG rotated by the same
+attitude the orientation message reports. That is the contract of the real
+boats' sources (bizzyboat: mavros `local_position/velocity_body`, and the SBG
+driver's body velocity). `mru_transform` rotates the velocity from its
+`header.frame_id` into `base_link`, so the body components reach `odom` as
+surge and sway. Until 2026-10-22, asv_sim sent east/north components under the
+body frame. `odom` then carried them as surge and sway, and `asv_helm`'s speed PID
+read a boat heading west at 10 m/s as -10 m/s.
+
 ## Environment: the current, and the tidal current
 
 The steady current (`environment.current.speed`, m/s, default 1.0, and

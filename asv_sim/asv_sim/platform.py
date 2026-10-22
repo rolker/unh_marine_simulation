@@ -27,6 +27,21 @@ _METERS_PER_DEG_LAT = 111320.0
 _MAX_QUATERNION_COMPONENT = 1e6
 
 
+def enu_to_body(east, north, up, yaw, pitch, roll):
+    """
+    Return an ENU velocity ``(east, north, up)`` in body axes (REP 103: x forward, y left).
+
+    ``yaw``, ``pitch`` and ``roll`` are the Tait-Bryan angles the IMU orientation is built
+    from (``transforms3d.taitbryan.euler2quat(yaw, pitch, roll)``, body to ENU), so the
+    velocity is expressed in the same attitude the orientation reports.
+    """
+    rotation = transforms3d.taitbryan.euler2mat(yaw, pitch, roll)
+    world = (east, north, up)
+    # body = R^T * world
+    return tuple(sum(rotation[row][col] * world[row] for row in range(3))
+                 for col in range(3))
+
+
 class Platform:
 
     def __init__(self, name: str, node: 'asv_sim.asv_sim_node.AsvSim'):
@@ -367,7 +382,13 @@ class Platform:
         imu.linear_acceleration.x = self.dynamics.a
         self.orientation_publisher.publish(imu)
 
-        # Velocity with sensor noise
+        # Velocity with sensor noise, in BODY axes (x forward, y left) and stamped with
+        # mru_frame, the body-aligned sensor frame, as the real boats' sources report it
+        # (bizzyboat: mavros local_position/velocity_body and the SBG's body velocity).
+        # mru_transform rotates it from header.frame_id into base_link (REP 105), so
+        # world east/north components stamped with a body frame came through unrotated
+        # and odom read them as surge and sway: asv_helm's speed PID then saw -10 m/s
+        # for a boat heading west at 10 m/s and opened the throttle (2026-10-22).
         twcs = TwistWithCovarianceStamped()
         twcs.header.stamp = self.dynamics.last_update.to_msg()
         twcs.header.frame_id = self.mru_frame
@@ -380,6 +401,9 @@ class Platform:
                      + math.radians(
                          random.gauss(0.0, self.velocity_course_noise)))
         course_angle = math.radians(90.0) - noisy_cog
-        twcs.twist.twist.linear.x = math.cos(course_angle) * noisy_sog
-        twcs.twist.twist.linear.y = math.sin(course_angle) * noisy_sog
+        forward, left, _ = enu_to_body(
+            math.cos(course_angle) * noisy_sog, math.sin(course_angle) * noisy_sog, 0.0,
+            yaw, pitch, roll)
+        twcs.twist.twist.linear.x = forward
+        twcs.twist.twist.linear.y = left
         self.velocity_publisher.publish(twcs)
