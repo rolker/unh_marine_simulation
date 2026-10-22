@@ -526,6 +526,56 @@ def clip_to_map(lines: List[List[Tuple[float, float, float]]], to_latlon,
     return out
 
 
+def _samples(u0: float, u1: float) -> Tuple[List[float], bool]:
+    """Return the ``u`` sampled along a segment, low to high, and whether it runs up."""
+    forward = u1 >= u0
+    lo, hi = (u0, u1) if forward else (u1, u0)
+    count = max(2, int(math.ceil((hi - lo) / CLIP_STEP_M)) + 1)
+    step = (hi - lo) / (count - 1)
+    return [lo + k * step for k in range(count)], forward
+
+
+def trim_ends_to_map(lines: List[List[Tuple[float, float, float]]], to_latlon,
+                     navigable_at: Navigable, min_length: float
+                     ) -> List[List[Tuple[float, float, float]]]:
+    """
+    Cut back the stretches at both ends of every segment that ``navigable_at`` refuses.
+
+    Sampled as ``clip_to_map`` (every ``CLIP_STEP_M`` or less, both ends included) and judged
+    by the same ``navigable_at`` (``demo_costmap.MapClearance``: a free cell of the map nav2
+    plans on with its clearance to spare, so the clearance is a disc around the new end, not
+    a distance along the line). Each segment then runs from its first accepted sample to its
+    last; whatever lies between stays, refused or not: an intertidal patch or an island in
+    the middle of a line is the navigator's to go around. Only the ends must be reachable:
+    the avoidance controller's corridor is pinned to them, so it cannot move an end that lies
+    on an obstacle (it hands the nominal line through and the boat grounds), and NavFn
+    refuses a transit to a start on one. Every segment of a line (``band_lines`` gives
+    several where the outline is concave) is trimmed at its own two ends. A segment with no
+    accepted sample, or shorter than ``min_length`` once trimmed, is dropped, and so is a line
+    left with none; running directions are kept.
+
+    Unlike ``clip_to_map``, which keeps the longest navigable run and so splits or shortens a
+    line at a patch in its middle, this keeps the line whole between its new ends
+    (2026-10-22: the demo's lines run edge to edge, and their ends on the flats and the shore
+    were the ones the boats could not avoid).
+    """
+    out = []
+    for line in lines:
+        trimmed = []
+        for v, u0, u1 in line:
+            us, forward = _samples(u0, u1)
+            good = [i for i, u in enumerate(us) if navigable_at(*to_latlon(u, v))]
+            if not good:
+                continue
+            a, b = us[good[0]], us[good[-1]]
+            if b - a < min_length:
+                continue
+            trimmed.append((v, a, b) if forward else (v, b, a))
+        if trimmed:
+            out.append(trimmed)
+    return out
+
+
 class Section:
     """One boat's part of the area: its lines in order, as latitude/longitude end points."""
 
@@ -574,7 +624,8 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
                  shore_margin_m: float = 0.0,
                  navigable_at: Optional[Navigable] = None,
                  layout: str = 'bands', clip_to_depth: bool = True,
-                 clip_to_navigable: bool = True, weight_cells: bool = True) -> Section:
+                 clip_to_navigable: bool = True, weight_cells: bool = True,
+                 trim_ends_at: Optional[Navigable] = None) -> Section:
     """
     Return section ``index`` (0-based) of ``count`` of the ``area`` (a ring of (lat, lon)).
 
@@ -596,8 +647,11 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
     unless ``clip_to_navigable`` is false; ``None`` skips it. With both clips off the lines are the
     polygon's chords less ``edge_margin`` (with ``edge_margin`` 0, edge to edge), and
     ``depth_at``/``navigable_at`` only weight the grid's cuts: avoiding the land the lines
-    then cross is the navigator's business. Raises ``SectionError`` for a bad request or an
-    area that leaves this section no line.
+    then cross is the navigator's business. ``trim_ends_at`` (a ``navigable_at`` of its own,
+    usually with a smaller clearance: a turning room, not a coasting distance) cuts back the
+    ends of every segment that lie on the map's obstacles and keeps the rest whole, mid-line
+    obstacles included (``trim_ends_to_map``), after any clip; ``None`` skips it. Raises
+    ``SectionError`` for a bad request or an area that leaves this section no line.
     """
     if count > MAX_BOATS:
         raise SectionError('%d sections; the limit is %d' % (count, MAX_BOATS))
@@ -669,13 +723,17 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
     if raw and clips[1]:
         raw = clip_to_map(raw, lambda u, v: plane.to_latlon(*rotate((u, v), angle)),
                           navigable_at, min_length)
+    if raw and trim_ends_at is not None:
+        raw = trim_ends_to_map(raw, lambda u, v: plane.to_latlon(*rotate((u, v), angle)),
+                               trim_ends_at, min_length)
     if raw and start is not None:
         raw = nearest_first(raw, rotate(plane.to_xy(start[0], start[1]), -angle))
     if not raw:
         raise SectionError('section %d of %d has no line: the area is too small for a spacing '
                            'of %g m and a minimum line length of %g m%s'
                            % (index + 1, count, spacing, min_length,
-                              ', or has no navigable water' if any(clips) else ''))
+                              ', or has no navigable water'
+                              if any(clips) or trim_ends_at is not None else ''))
     lines = []
     for line in raw:
         out = []
