@@ -65,6 +65,10 @@
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>tf2_msgs</exec_depend>
+  <!-- the automatic reset (scripts/demo_auto_reset.py): its live parameters, and the CUBE's
+       and the scorer's std_srvs/Trigger ~/reset -->
+  <exec_depend>rcl_interfaces</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
   <exec_depend>rosbag2_transport</exec_depend>
   <!-- the simulated AIS between the boats (scripts/demo_ais.py) and the costmap layer that
        reads it (demo_nav.nav2_params) -->

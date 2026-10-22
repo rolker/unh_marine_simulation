@@ -501,6 +501,7 @@
 /coverage_assessment [marine_interfaces/msg/CoverageAssessment]
 /coverage_assessment/transition_event [lifecycle_msgs/msg/TransitionEvent]
 /coverage_grid [grid_map_msgs/msg/GridMap]
+/demo/demo_auto_reset/state [std_msgs/msg/String]
 /demo/mbes/cube_bathymetry/coverage_catalog [marine_interfaces/msg/TileCatalog]
 /demo/mbes/cube_bathymetry/coverage_requests [marine_interfaces/msg/TileRequest]
 /demo/mbes/cube_bathymetry/coverage_tiles [marine_interfaces/msg/SonarVisualizationTile]

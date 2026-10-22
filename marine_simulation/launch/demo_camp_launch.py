@@ -69,7 +69,8 @@ def launch_setup(context, *args, **kwargs):
         boats, arg('camp_profile'), arg('camp_view_config'), target_file,
         os.path.abspath(os.path.expanduser(arg('layout_config'))) if arg('layout_config') else '',
         fresh=roster.parse_bool(arg('camp_fresh'), 'camp_fresh'),
-        hide_left_panel=roster.parse_bool(arg('camp_hide_left_panel'), 'camp_hide_left_panel'))
+        hide_left_panel=roster.parse_bool(arg('camp_hide_left_panel'), 'camp_hide_left_panel'),
+        hide_ais=roster.parse_bool(arg('camp_hide_ais'), 'camp_hide_ais'))
 
 
 def generate_launch_description():
@@ -102,5 +103,9 @@ def generate_launch_description():
             'camp_hide_left_panel', default_value='true',
             description='true: CAMP starts with its left column snapped shut (the map has '
                         'the window). Per start, never remembered by CAMP.'),
+        DeclareLaunchArgument(
+            'camp_hide_ais', default_value='true' if demo_support.CAMP_HIDE_AIS else 'false',
+            description="true: CAMP's AIS layer starts hidden (the demo's simulated AIS would "
+                        'draw a second, jumping marker on every boat). Written on every start.'),
         OpaqueFunction(function=launch_setup),
     ])

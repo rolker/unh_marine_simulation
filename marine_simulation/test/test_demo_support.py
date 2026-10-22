@@ -192,8 +192,52 @@ def test_profile_has_the_view_and_the_one_grid_layer_and_nothing_per_boat():
     assert 'one' not in text and 'two' not in text        # nothing is seeded per boat
     # The fixed part is still there.
     assert 'openstreetmap\\visible=true' in sections['MapItem']
-    assert len(sections['MapItem']) == 4 + (1 + len(GRID_DEFAULTS)) + \
+    assert len(sections['MapItem']) == 4 + 1 + (1 + len(GRID_DEFAULTS)) + \
         len(demo.HIDDEN_GRID_TOPICS) + 2
+
+
+def test_the_ais_layer_key_is_camps_item_id_of_its_top_level_ais_layer():
+    # camp: Map's top-level item "CAMP", its LayerList "Layers", the layer "AIS"; itemID joins
+    # them with '/', which QSettings writes as backslashes in the INI file
+    assert demo.AIS_LAYER_KEY == 'CAMP\\Layers\\AIS'
+    assert demo.CAMP_HIDE_AIS is True
+
+
+def test_the_profile_writes_camps_ais_layer_hidden_by_default():
+    template = (CONFIG / 'demo_camp_profile.conf').read_text()
+    text = demo.build_profile(template, [_boat('one')], 43.0743, -70.7105, 1.25)
+    assert _layer_values(text, demo.AIS_LAYER_KEY) == {'visible': 'false'}
+    assert 'CAMP\\Layers\\AIS\\visible=false' in demo.parse_profile(text)['MapItem']
+
+
+def test_the_ais_layer_is_left_to_camp_when_not_hidden():
+    template = (CONFIG / 'demo_camp_profile.conf').read_text()
+    text = demo.build_profile(template, [_boat('one')], 43.0743, -70.7105, 1.25,
+                              hide_ais=False)
+    assert _layer_values(text, demo.AIS_LAYER_KEY) == {}      # CAMP's default: shown
+
+
+def test_the_template_may_not_set_the_ais_layer_itself():
+    template = '[MapItem]\nCAMP\\Layers\\AIS\\visible=true\n'
+    for hide in (True, False):
+        with pytest.raises(ValueError, match='camp_hide_ais'):
+            demo.build_profile(template, [_boat('one')], 43.0, -70.0, 1.0, hide_ais=hide)
+
+
+def test_the_hidden_ais_layer_and_a_saved_window_and_view_are_both_kept(roster):
+    with open(PROFILE_TEMPLATE) as f:
+        template = f.read()
+    saved = demo.carry_over(SAVED_FILE)
+    profile = demo.build_profile(template, roster, None, None, None, '/cache', saved)
+    sections = demo.parse_profile(profile)
+    assert sections['MainWindow'] == saved['MainWindow']
+    assert sections['MapView'] == saved['MapView']
+    assert _layer_values(profile, demo.AIS_LAYER_KEY) == {'visible': 'false'}
+    # what CAMP saved of the AIS layer (the operator showed it) does not survive a start
+    shown = SAVED_FILE.replace('[MapItem]', '[MapItem]\nCAMP\\Layers\\AIS\\visible=true')
+    again = demo.build_profile(template, roster, None, None, None, '/cache',
+                               demo.carry_over(shown))
+    assert _layer_values(again, demo.AIS_LAYER_KEY) == {'visible': 'false'}
 
 
 def test_the_grid_layer_is_seeded_with_the_fixed_range_and_the_colormap():

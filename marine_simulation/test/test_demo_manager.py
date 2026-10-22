@@ -251,7 +251,8 @@ def _camp_start(monkeypatch, tmp_path, **arguments):
               'camp_profile': str(PACKAGE / 'config' / 'demo_camp_profile.conf'),
               'camp_view_config': str(PACKAGE / 'config' / 'demo_camp_view.yaml'),
               'layout_config': str(PACKAGE / 'config' / 'demo_layout.yaml'), 'camp_fresh': 'false',
-              'camp_hide_left_panel': 'true', 'target_area_file': str(POLYGON)}
+              'camp_hide_left_panel': 'true', 'camp_hide_ais': 'true',
+              'target_area_file': str(POLYGON)}
     values.update(arguments)
     context.launch_configurations.update(values)
     try:
@@ -344,7 +345,8 @@ def test_manager_camp_restarts_keep_the_manager_lock(monkeypatch, tmp_path, held
             'camp_profile': str(PACKAGE / 'config' / 'demo_camp_profile.conf'),
             'camp_view_config': str(PACKAGE / 'config' / 'demo_camp_view.yaml'),
             'layout_config': str(PACKAGE / 'config' / 'demo_layout.yaml'), 'camp_fresh': 'false',
-            'camp_hide_left_panel': 'true', 'target_area_file': str(POLYGON)})
+            'camp_hide_left_panel': 'true', 'camp_hide_ais': 'true',
+            'target_area_file': str(POLYGON)})
         assert module.launch_setup(context)[-1] == 'camp-node'
     del first, second
     import gc
@@ -367,6 +369,24 @@ def test_the_camp_launch_declares_the_hidden_left_panel_on_by_default():
                 if isinstance(e, DeclareLaunchArgument)}
     default = declared['camp_hide_left_panel'].default_value
     assert ''.join(s.perform(LaunchContext()) for s in default) == 'true'
+
+
+def test_the_camp_launch_hides_the_ais_layer_by_default(monkeypatch, tmp_path):
+    from launch.actions import DeclareLaunchArgument
+    from launch import LaunchContext
+    module = _camp_launch_module()
+    declared = {e.name: e for e in module.generate_launch_description().entities
+                if isinstance(e, DeclareLaunchArgument)}
+    default = declared['camp_hide_ais'].default_value
+    assert ''.join(s.perform(LaunchContext()) for s in default) == 'true'
+    for value, written in (('true', ['CAMP\\Layers\\AIS\\visible=false']), ('false', [])):
+        demo, actions, started = _camp_start(monkeypatch, tmp_path, camp_hide_ais=value)
+        conf = pathlib.Path(demo.settings_root(str(tmp_path)), 'UNH-CCOMJHC',
+                            'CCOMAutonomousMissionPlanner.conf').read_text()
+        assert [line for line in conf.splitlines()
+                if line.startswith('CAMP\\Layers\\AIS\\')] == written
+    with pytest.raises(ValueError, match='camp_hide_ais'):
+        _camp_start(monkeypatch, tmp_path, camp_hide_ais='maybe')
 
 
 def test_the_camp_launch_does_not_take_the_lock():
@@ -1385,6 +1405,42 @@ def test_main_runs_ais_by_default(run_manager_spy):
     assert demo_manager.main(['--no-joysticks', '--nav']) == 0
     (spec,) = run_manager_spy
     assert spec.groups['boats'].arguments['enable_ais'].default == 'true'
+
+
+def test_auto_reset_is_on_by_default_and_the_option_has_a_no_form():
+    parser = demo_manager.build_parser()
+    assert parser.parse_args([]).auto_reset is True
+    assert parser.parse_args(['--no-auto-reset']).auto_reset is False
+    assert parser.parse_args(['--no-auto-reset', '--auto-reset']).auto_reset is True
+
+
+def test_enable_auto_reset_is_owned_by_the_manager_so_an_extra_one_is_refused(spec):
+    assert spec.groups['boats'].arguments['enable_auto_reset'].default == 'true'
+    with pytest.raises(ValueError, match='set by the demo'):
+        demo_manager.boats_launch_arguments(
+            spec, ['enable_auto_reset:=false'], ['boats', 'enable_auto_reset'])
+
+
+def test_the_auto_reset_thresholds_pass_to_the_boats_launch(spec):
+    extra = demo_manager.boats_launch_arguments(
+        spec, ['auto_reset_coverage_threshold:=0.6', 'auto_reset_hold_s:=45',
+               'auto_reset_min_interval_s:=300'])
+    assert extra == {'auto_reset_coverage_threshold': '0.6', 'auto_reset_hold_s': '45',
+                     'auto_reset_min_interval_s': '300'}
+
+
+def test_main_passes_no_auto_reset_to_the_boats_group(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--nav', '--no-auto-reset']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['boats'].arguments['enable_auto_reset'].default == 'false'
+    assert spec.groups['boats'].arguments['enable_watchdog'].default == 'true'
+    assert spec.groups['boats'].arguments['enable_ais'].default == 'true'
+
+
+def test_main_runs_the_auto_reset_by_default(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--nav']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['boats'].arguments['enable_auto_reset'].default == 'true'
 
 
 def test_a_missing_fastdds_tool_is_refused_with_the_reason(monkeypatch):

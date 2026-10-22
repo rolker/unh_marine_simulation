@@ -18,6 +18,7 @@ install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 install(PROGRAMS
   scripts/check_multi_boat_graph.py
   scripts/demo_ais.py
+  scripts/demo_auto_reset.py
   scripts/demo_boat_keeper.py
   scripts/demo_boats_selftest.py
   scripts/demo_manager.py
@@ -45,6 +46,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_watchdog_core test/test_watchdog_core.py)
   ament_add_pytest_test(test_demo_watchdog test/test_demo_watchdog.py)
   ament_add_pytest_test(test_demo_ais test/test_demo_ais.py)
+  ament_add_pytest_test(test_demo_auto_reset test/test_demo_auto_reset.py)
   ament_add_pytest_test(test_demo_boats_selftest test/test_demo_boats_selftest.py)
   ament_add_pytest_test(test_demo_manager test/test_demo_manager.py)
   ament_add_pytest_test(test_demo_record test/test_demo_record.py)

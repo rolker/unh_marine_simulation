@@ -279,3 +279,25 @@
     on_complete: repeat
     repeat_delay: 10.0
     failed_repeat_delay: 120.0
+
+# demo_auto_reset (scripts/demo_auto_reset.py, /demo/demo_auto_reset, with --nav and the
+# watchdogs; --no-auto-reset on demo_manager.py / run_demo.sh turns it off): when nobody is
+# playing and the survey is mostly done, it does the tide panel's one-click Reset (every boat
+# back to its start, the CUBE grid and the score cleared) so the next visitors find a fresh
+# map. The rule (marine_simulation.auto_reset_core): the covered fraction of the target area
+# (the coverage panel's covered figure: area_covered / area_total of /coverage_assessment) is
+# at least coverage_threshold, AND every boat's watchdog state has been AUTONOMOUS without a
+# break for all_auto_hold_s (a pad touch makes that boat MANUAL and restarts its clock; a boat
+# with no state, or one older than state_timeout_s, blocks), AND min_interval_s have passed
+# since the last reset (the operator's too). enabled false switches it off. All five are live:
+#   ros2 param set /demo/demo_auto_reset coverage_threshold 0.6
+# The boats come from the launch (the ones that run); the launch arguments
+# auto_reset_coverage_threshold, auto_reset_hold_s and auto_reset_min_interval_s override the
+# values here for one run.
+/**/demo_auto_reset:
+  ros__parameters:
+    enabled: true
+    coverage_threshold: 0.5
+    all_auto_hold_s: 30.0
+    min_interval_s: 120.0
+    state_timeout_s: 5.0

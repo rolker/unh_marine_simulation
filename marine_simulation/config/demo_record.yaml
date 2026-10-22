@@ -79,6 +79,9 @@ record:
     # its coverage_grid is a grid and is not recorded
     - '/survey_area'
     - '/coverage_assessment'
+    # the automatic reset's status: its decision, the coverage and boat states it decided on
+    # (latched JSON, 1 Hz, ~0.5 kB); its reset itself is the /asv_sim/sim_reset above
+    - '/demo/demo_auto_reset/state'
     # the launch manager: its status (JSON, 1 Hz, 8 kB, compresses well) and its commands
     - '/demo_manager/(status|command)'
     # node health (nav2's lifecycle manager, the joystick drivers; ~8 Hz, 2.5 kB/s)

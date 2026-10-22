@@ -222,6 +222,17 @@ _RENDER_NUMBERS = {'water_surface': (None, None), 'quality_a': (0.0, None),
                    'hillshade_exaggeration': (0.0, None), 'shade_min': (0.0, 1.0)}
 # GridMap topics CAMP would also make a layer of, hidden so one grid shows (demo_cube).
 HIDDEN_GRID_TOPICS = (demo_cube.TILES_TOPIC, demo_cube.COVERAGE_GRID_TOPIC)
+# CAMP's AIS layer (camp mainwindow.cpp: ``camp::map::Layer(topLevelLayers(), "AIS")``, not
+# removable; every marine_ais_msgs/AISContact topic CAMP sees is drawn under it). Its settings
+# group is its itemID, ``CAMP/Layers/AIS`` (map.cpp: the top-level item ``CAMP``, its
+# ``Layers`` list), so in the INI the key is the three parts joined with backslashes; checked
+# against what a private, offscreen CAMP writes when it quits (2026-10-22: ``opacity`` and
+# ``visible`` under exactly this group, read back on the next start). The demo's simulated
+# AIS (``demo_ais``) reports every boat to the others, which CAMP would draw as a second marker
+# on top of each boat, moved every report: hidden by default, ``camp_hide_ais:=false`` on
+# ``demo_camp_launch.py`` shows it again.
+AIS_LAYER_KEY = 'CAMP\\Layers\\AIS'
+CAMP_HIDE_AIS = True
 
 
 def colour_layer_defaults(lines: Sequence[str], section: str = GRID_LAYER_SECTION) -> List[str]:
@@ -364,7 +375,8 @@ def _check_render_mode(values: Dict[str, str], section: str) -> None:
 def build_profile(template: str, boats: Sequence, view_lat: Optional[float] = None,
                   view_lon: Optional[float] = None, view_scale: Optional[float] = None,
                   tile_cache_dir: Optional[str] = None,
-                  saved: Optional[Dict[str, List[str]]] = None) -> str:
+                  saved: Optional[Dict[str, List[str]]] = None,
+                  hide_ais: bool = CAMP_HIDE_AIS) -> str:
     """
     Return the settings file CAMP starts from.
 
@@ -383,6 +395,9 @@ def build_profile(template: str, boats: Sequence, view_lat: Optional[float] = No
     geometry and state, and its map view when it holds a whole one, are written back exactly as
     CAMP wrote them. Only without a saved view is the view generated from ``view_lat``,
     ``view_lon`` and ``view_scale`` (the first start on a computer).
+
+    ``hide_ais`` writes CAMP's AIS layer (``AIS_LAYER_KEY``) hidden; False leaves it to CAMP's
+    default, shown. The template must not set that layer's visibility itself (one place only).
     """
     saved = saved or {}
     keep_view = has_saved_view(saved)
@@ -412,6 +427,12 @@ def build_profile(template: str, boats: Sequence, view_lat: Optional[float] = No
         sections['LiveTileCache'] = ['cache_dir=' + qt_ini_string(tile_cache_dir)]
     colour = colour_layer_defaults(sections.pop(GRID_LAYER_SECTION, []))
     items = sections.setdefault('MapItem', [])
+    ais_visible = AIS_LAYER_KEY + '\\visible'
+    if any(_key_of(line) == ais_visible for line in items):
+        raise ValueError('the profile template must not set %s: the demo writes it '
+                         '(camp_hide_ais)' % ais_visible)
+    if hide_ais:
+        items.append(ais_visible + '=false')
     grid = grid_layer_key(demo_cube.GRID_TOPIC)
     items.append('%s\\visible=true' % grid)
     items.extend('%s\\%s' % (grid, line) for line in colour)
@@ -911,7 +932,7 @@ _FRESH_APPLIED: List[bool] = []   # set once --camp-fresh has been honoured in t
 
 def camp_actions(boats: Sequence, camp_profile: str, camp_view_config: str,
                  target_file: str = '', layout_config: str = '', fresh: bool = False,
-                 hide_left_panel: bool = False) -> list:
+                 hide_left_panel: bool = False, hide_ais: bool = CAMP_HIDE_AIS) -> list:
     """
     Return the actions that start CAMP on the demo's own settings and tile cache.
 
@@ -920,7 +941,8 @@ def camp_actions(boats: Sequence, camp_profile: str, camp_view_config: str,
     shows. What CAMP saved of its own window (geometry, state) and map view when it last closed
     is carried over, unless ``fresh``; the view is generated (fitted to the target) only when
     none is saved. ``hide_left_panel`` is passed to :func:`camp_node` (per start, never
-    remembered). Used by the launch manager's ``camp`` group (``demo_camp_launch.py``); the
+    remembered); ``hide_ais`` to :func:`build_profile` (CAMP's AIS layer starts hidden).
+    Used by the launch manager's ``camp`` group (``demo_camp_launch.py``); the
     last action is the CAMP node.
     """
     require_file(camp_profile, 'camp_profile')
@@ -939,7 +961,8 @@ def camp_actions(boats: Sequence, camp_profile: str, camp_view_config: str,
         view = load_view(camp_view_config)
         lat, lon, scale, how = camp_start_view(boats, view, target_file, layout_config)
     with open(camp_profile) as f:
-        profile = build_profile(f.read(), boats, lat, lon, scale, cache_dir(), saved)
+        profile = build_profile(f.read(), boats, lat, lon, scale, cache_dir(), saved,
+                                hide_ais=hide_ais)
     seed_camp_settings(root, profile)
     if fresh:
         _FRESH_APPLIED.append(True)       # consumed only once the start has really happened

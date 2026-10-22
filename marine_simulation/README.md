@@ -127,6 +127,7 @@ profiles are in "Demo launch manager" below.
 | `--layout FILE` | `config/demo_layout.yaml` (`run_demo.sh`: `layout.yaml` in the config directory) | Window layout of this computer. |
 | `--no-layout` | off | Do not move the windows. |
 | `--no-keeper` | off | Do not reset a boat that strays off the map (see "Boat keeper"). |
+| `--auto-reset` / `--no-auto-reset` | on | With `--nav` and the watchdogs: reset the whole demo by itself when the survey is mostly done and nobody is playing (see "Automatic reset when nobody is playing"). |
 | `--camp-fresh` | off | Discard the window and map view CAMP saved when it last closed, for this start (see "First start on a computer"). |
 | `--rqt-fresh` | off | Import the shipped rqt perspective again (Survey Coverage and one Ping Profile per boat), replacing the one rqt stored, for this start (see "rqt and the coverage plugin"). |
 | `--target FILE` | `config/demo_target_polygon_camp.json` (`run_demo.sh`: `target.json` when present) | Saved CAMP `.json` with the target survey area: CAMP opens it and the publisher sends it to the scorer. |
@@ -206,7 +207,8 @@ made rarely), the AIS contacts, `asv_sim`'s resets and diagnostics (throttle, ru
 drift angle, sway, tide, current speed and direction) and every lifecycle `transition_event`;
 for the whole demo `/rosout` (every node's log), `/tf_static`, `/asv_sim/collisions`, the tide
 (`/asv_sim/environment/tide_level`), `/survey_area`, the scorer's `/coverage_assessment`,
-`/demo_manager/status` and `command`, and `/diagnostics`. **Not recorded**: costmaps, maps,
+the automatic reset's `/demo/demo_auto_reset/state`, `/demo_manager/status` and `command`,
+and `/diagnostics`. **Not recorded**: costmaps, maps,
 grids and tiles, soundings and detections, point clouds, scans, markers and visualization,
 the controller's copy of the plan and the smoothed plan, the behaviour tree log, `/odom`, and
 `/tf`: it is 167 Hz and about 43 kB/s, mostly the URDF's jet drive and sonar ram joints, while
@@ -320,6 +322,18 @@ generated at launch:
   during a run is back to the file's state at the next. A hidden GridMap or OccupancyGrid layer
   holds no ROS subscription (it resubscribes when shown), and a live coverage layer that is not
   enabled never subscribes, so hidden layers cost nothing.
+
+- **CAMP's AIS layer, hidden.** CAMP draws every `marine_ais_msgs/AISContact` topic it sees
+  under one top-level, non-removable layer named `AIS` (its settings key
+  `CAMP\Layers\AIS`, the layer's item path; [RosLayers] `default_visible` does not apply to it,
+  it is not a discovered layer). With `--nav` the demo's simulated AIS (`demo_ais`, see
+  [The boats see each other](#the-boats-see-each-other-simulated-ais)) reports every boat, so
+  CAMP would draw a second marker on each boat, moved every report, which reads as boats
+  jumping. The profile writes `CAMP\Layers\AIS\visible=false` on every start
+  (`demo_support.CAMP_HIDE_AIS`; `camp_hide_ais:=false` on `demo_camp_launch.py` leaves the
+  layer to CAMP's default, shown). Ticking it on in CAMP's Layers tab shows the contacts for
+  that run. The key was checked against what a private, offscreen CAMP writes when it quits.
+  The template must not set this key itself (the start refuses it).
 
 - **what CAMP remembers.** When CAMP closes it saves its window (`MainWindow/geometry`,
   `MainWindow/state`, which include maximised or not) and its map view
@@ -646,6 +660,10 @@ The venue is Portsmouth Harbour. The simulated multibeams sample the demo truth 
 | `enable_nav` | `false` | Run the navigation stack on every boat: `mission_manager` and the real `ben_project11` nav2 bring-up. See [The navigation stack](#the-navigation-stack). |
 | `nav_composition` | `true` | With `enable_nav`: compose each boat's nav2 servers into one container (`demo_nav2_composed_launch.py`) instead of one process per server (`ben_project11`'s bring-up with `use_composition: False`, as on the boat). |
 | `enable_ais` | `true` | With `enable_nav`: the boats see each other as simulated AIS targets (`/demo/demo_ais`) in both costmaps of every boat (`ais_layer`); planned transits go around them, survey lines do not. See [The boats see each other: simulated AIS](#the-boats-see-each-other-simulated-ais). |
+| `enable_auto_reset` | `true` | With `enable_nav` and `enable_watchdog`: run the automatic reset (`/demo/demo_auto_reset`). See [Automatic reset when nobody is playing](#automatic-reset-when-nobody-is-playing). |
+| `auto_reset_coverage_threshold` | empty | The covered fraction of the target area (0 to 1) at or above which the automatic reset may fire. Empty: `config/demo_params.yaml` (0.5). |
+| `auto_reset_hold_s` | empty | Seconds every boat must have been autonomous without a break. Empty: `config/demo_params.yaml` (30). |
+| `auto_reset_min_interval_s` | empty | Seconds at least between two resets. Empty: `config/demo_params.yaml` (120). |
 | `charted_objects` | `true` | The piers, pontoons, piles, buoys, beacons, rocks and wrecks of the ENC cells installed with `asv_sim` (`share/asv_sim/enc`) block the boats; `false` leaves them out. |
 | `tide_speed_factor` | `248` | Multiplier on the tidal constituent speeds. 248 = one M2 cycle every 3.0 minutes (M2 is 28.984 degrees per hour, a 745.2 minute cycle; 745.2 / 248 = 3.005 min), so an audience sees a whole tide; 10 = about 75 minutes; 1 = real time; 0 = a frozen tide. A 3 minute tide floods and dries the flats of the truth grid in that rhythm (a boat grounds where depth plus tide is under its draft); the boat keeper and the joystick watchdog do not look at the tide; the rqt tide panel shows the cycle. |
 | `current_speed` | `0.0` | Water current in m/s. `asv_sim` itself defaults to 1.0 m/s toward 090, which drifts an undriven boat east at about 2 knots. |
@@ -806,6 +824,67 @@ wildcard matches the one CUBE). A
 round reset that cleans up and reconfigures the CUBE node only starts from an
 empty grid when nothing is reloaded from disk, so **do not layer `bizzyboat.yaml`
 or any other config that sets `draft_dir` or `prior_store_dir` onto the demo**.
+
+### Automatic reset when nobody is playing
+
+With `--nav` and the watchdogs, one node, `/demo/demo_auto_reset` (`scripts/demo_auto_reset.py`,
+its rule in `marine_simulation/auto_reset_core.py`), resets the demo when the survey is mostly
+done and every boat has been left to its watchdog, so the next visitors find a fresh map. It
+does exactly what the one-click **Reset** of the operator's tide panel (`rqt_sim_tide`) does,
+in the panel's order and with the panel's names (`demo_perspective.SIM_RESET_TOPIC`,
+`CUBE_RESET_SERVICE`, `SCORER_RESET_SERVICE`): `std_msgs/Bool` true on `/asv_sim/sim_reset`
+(every boat back to its start, at rest), then the CUBE's `std_srvs/Trigger`
+`/demo/mbes/cube_bathymetry/reset` (a fresh grid), then, once the CUBE has answered or failed,
+the scorer's `/coverage_assessment/reset` (the score starts over). A step that does not answer
+in 10 s counts as failed and the next one runs.
+
+It resets when **all** of these hold:
+
+- every boat that runs has a watchdog state (`/<boat>/demo_watchdog/state`, latched JSON,
+  every second) no older than `state_timeout_s` (5 s), and every one says `AUTONOMOUS`: a
+  `MANUAL` or `BOOT` boat, or one whose watchdog is silent, blocks it;
+- every boat has been `AUTONOMOUS` without a break for `all_auto_hold_s` (30 s). A pad touch
+  makes that boat `MANUAL` at once, which restarts its clock; the clock starts when the node
+  first *receives* `AUTONOMOUS` (a latched state found at start says nothing about since when),
+  and a respawn of the node starts it again;
+- the covered fraction of the target area is at least `coverage_threshold` (0.5). It is the
+  coverage panel's covered figure: the latest `marine_interfaces/CoverageAssessment` per
+  `area.id` on `/coverage_assessment`, `area_covered` over `area_total` (pooled over the
+  areas), sanitised as `rqt_coverage` does it. Only an assessment received since the last
+  reset counts (the scorer publishes its emptied result when it is reset), so an old one, or a
+  scorer that failed to reset, cannot trigger the next reset at once;
+- `min_interval_s` (120 s) have passed since the last reset, this node's or one seen on
+  `/asv_sim/sim_reset` (the operator's panel);
+- `asv_sim` subscribes to `/asv_sim/sim_reset` and both reset services are up: a due reset is
+  not started half-way (a reset that moved the boats but left the grid would come straight
+  back), and the log says what is missing.
+
+Every change of decision is logged on the node's log, and the current one again every minute,
+for example `not resetting: urchin MANUAL`, `not resetting yet: coverage 52 %, all 4 boats
+autonomous for 12 s of 30 s` and `coverage 52 % and all 4 boats autonomous for 30 s: resetting
+the demo`, then each step (`reset grid: ok`) and `automatic reset 1 done: boats reset; grid
+cleared; score cleared`. Its status is `/demo/demo_auto_reset/state` (`std_msgs/String`,
+latched JSON: the parameters, the coverage, each boat's state and seconds autonomous, the
+seconds since the last reset, the decision and its reason, every second), which every run
+records.
+
+The values are in `config/demo_params.yaml` (`/**/demo_auto_reset`), and all of them are live:
+
+```bash
+ros2 param set /demo/demo_auto_reset coverage_threshold 0.6
+ros2 param set /demo/demo_auto_reset enabled false        # off for the rest of the run
+```
+
+`auto_reset_coverage_threshold:=`, `auto_reset_hold_s:=` and `auto_reset_min_interval_s:=` on
+the manager's command line (boats launch arguments) change them for one run, and
+`--no-auto-reset` leaves the node out. A bad value is refused with the reason (at the start, or
+by `ros2 param set`, which keeps the old one).
+
+After a reset the boats are back at their starts and the coverage is about 0, so the next
+reset waits for the survey to reach the threshold again. Like the panel's Reset, the reset does
+not reach the watchdogs (they do not subscribe to `/asv_sim/sim_reset`): a boat that was
+surveying stays `AUTONOMOUS` and carries on with its section from its start pose, and a pad
+touch takes it back as usual.
 
 ### Self-test and graph check
 

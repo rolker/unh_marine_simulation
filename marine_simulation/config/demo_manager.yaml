@@ -86,6 +86,9 @@ groups:
       enable_watchdog: {type: bool, default: '${enable_watchdog}'}
       # with --nav: the simulated AIS between the boats and the costmaps' AIS layer
       enable_ais: {type: bool, default: '${enable_ais}'}
+      # with --nav and the watchdog: reset the demo when the survey is mostly done and
+      # nobody is playing (scripts/demo_auto_reset.py); --no-auto-reset turns it off
+      enable_auto_reset: {type: bool, default: '${enable_auto_reset}'}
       joystick_config: {type: string, default: '${joystick_config}'}
       # the boats' shared map origin (and, with nav, the static costmap map) come from
       # the target area's centre
