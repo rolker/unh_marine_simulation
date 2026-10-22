@@ -198,7 +198,15 @@ PLANNER_PLUGIN = 'nav2_navfn_planner::NavfnPlanner'
 # the simulation; unchanged from the Stage 2 runs). helm_manager and asv_helm, the rest of the
 # chain, are set in config/demo_params.yaml (output_type dual: the autonomous twist is
 # closed on the odometry speed by asv_helm's PID).
-SURVEY_SPEED_MPS = 20.0
+# 10 m/s, not the 20 the follower allows: in eleven nav-on runs of 2026-10-21 every
+# remaining failure scaled with speed (line-end overrun with the current under the hull,
+# transits through the piers at 27 m/s over the ground, boats crossing at the start). Ben's
+# nav2 loop (5 Hz control, 2.5 m cells, 0.2 Hz planner, 10 m goal tolerance) holds a boat
+# at 10 m/s in this harbour; a section then takes about twelve minutes.
+SURVEY_SPEED_MPS = 10.0
+# What the chain below the follower allows (velocity smoother, helm caps in demo_params):
+# the follower's own hard upper bound, kept so a faster survey is one live parameter away.
+SPEED_CHAIN_MPS = 20.0
 MAX_YAW_RATE_RADS = 0.52
 FOLLOW_PATH_DELTA = {
     'default_speed': SURVEY_SPEED_MPS,
@@ -211,7 +219,7 @@ FOLLOW_PATH_DELTA = {
 FOLLOW_PATH_PID_DELTA = {'gain_ref_speed': 2.75}
 XY_GOAL_TOLERANCE_M = 10.0
 VELOCITY_SMOOTHER_DELTA = {
-    'max_velocity': [SURVEY_SPEED_MPS, 0.0, MAX_YAW_RATE_RADS],
+    'max_velocity': [SPEED_CHAIN_MPS, 0.0, MAX_YAW_RATE_RADS],
     'min_velocity': [-2.0, 0.0, -MAX_YAW_RATE_RADS],
     'max_accel': [3.0, 0.0, 0.5],
     'max_decel': [-3.0, 0.0, -0.5],

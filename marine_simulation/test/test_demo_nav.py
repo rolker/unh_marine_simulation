@@ -241,7 +241,7 @@ def test_the_composed_stack_holds_no_map_server():
 def test_the_follower_is_set_up_for_the_survey_speed_old_to_new():
     follow = demo_nav.nav2_params(SOURCE)['controller_server']['ros__parameters']['FollowPath']
     assert SOURCE['controller_server']['ros__parameters']['FollowPath']['default_speed'] == 2.75
-    assert follow['default_speed'] == demo_nav.SURVEY_SPEED_MPS == 20.0
+    assert follow['default_speed'] == demo_nav.SURVEY_SPEED_MPS == 10.0
     # the follower refuses a default_speed above its own bound of 20 m/s
     assert demo_nav.SURVEY_SPEED_MPS <= 20.0
     assert follow['lookahead_time'] == 2.0 and follow['lookahead_min_distance'] == 10.0
@@ -261,8 +261,10 @@ def test_the_turn_round_fits_between_the_lines_only_slowed():
     assert demo_nav.MAX_YAW_RATE_RADS == pytest.approx(cap, abs=0.01)
     full = demo_nav.SURVEY_SPEED_MPS / cap
     slowed = demo_nav.SURVEY_SPEED_MPS * demo_nav.FOLLOW_PATH_DELTA['turn_speed_min_factor'] / cap
-    assert 2.0 * full > spacing            # a U-turn at full speed overshoots the next line
-    assert 2.0 * slowed < spacing          # the slowed one fits
+    assert 2.0 * full < spacing            # at 10 m/s even a full-speed U-turn (38 m) fits
+    assert 2.0 * slowed < spacing          # and the slowed one with room to spare
+    chain = demo_nav.SPEED_CHAIN_MPS / cap
+    assert 2.0 * chain > spacing           # at the chain's 20 m/s ceiling it would not: hence 10
     assert demo_nav.FOLLOW_PATH_DELTA['turn_speed_curvature_min_radius'] >= spacing
     # the section planner's run-out leaves room for the slowed turn inside the area
     assert 40.0 >= slowed * 2.0
@@ -280,7 +282,8 @@ def test_the_velocity_smoother_is_raised_to_the_survey_speed_old_to_new():
     old = SOURCE['velocity_smoother']['ros__parameters']
     new = demo_nav.nav2_params(SOURCE)['velocity_smoother']['ros__parameters']
     assert old['max_velocity'] == [2.75, 0.0, 0.45]
-    assert new['max_velocity'] == [20.0, 0.0, demo_nav.MAX_YAW_RATE_RADS]
+    assert new['max_velocity'] == [demo_nav.SPEED_CHAIN_MPS, 0.0, demo_nav.MAX_YAW_RATE_RADS]
+    assert demo_nav.SPEED_CHAIN_MPS == 20.0 and demo_nav.SURVEY_SPEED_MPS == 10.0
     assert new['min_velocity'] == [-2.0, 0.0, -demo_nav.MAX_YAW_RATE_RADS]
     assert new['max_accel'] == [3.0, 0.0, 0.5] and new['max_decel'] == [-3.0, 0.0, -0.5]
     assert new['smoothing_frequency'] == 10.0                            # untouched

@@ -829,8 +829,9 @@ real boats run, from the real launch files:
   global costmap's 2.5 m; the files are `costmap-<hash>.{pgm,yaml}` under the demo's
   `nav` state directory, cached by grid, origin and parameters, never rewritten in place.
 
-  The speed chain is sized for the survey (60 m lines, 20 m/s), derived not measured: the
-  shipped target is about 29.6 km of lines, 7.4 km per boat, about 6 minutes plus turns. Every
+  The speed chain allows 20 m/s; the survey itself runs at 10 m/s (`SURVEY_SPEED_MPS`,
+  `survey_speed_knots`), derived not measured: the shipped target is about 29.6 km of lines,
+  7.4 km per boat, about 12 minutes plus turns at 10 m/s. Every
   limit between the follower and the helm is raised from Ben's 2.75 m/s, in two places:
   `marine_simulation.demo_nav` (the nav2 delta: `FollowPath.default_speed` 20, a 2 s look-ahead,
   the anticipatory turn slow-down at a 60 m path radius to 30 %, `max_yaw_rate` 0.52 rad/s, the
@@ -964,7 +965,7 @@ direction, from the end of the band nearer the boat and beginning at the line en
 watchdog reads the boat's nav fix; a fixed first corner put two boats' first goal 1.65 km away
 on 2026-10-21, outside nav2's planning window), and
 sends them as a CAMP `SurveyPattern` (one `TrackLine` per segment; a concave outline gives
-several segments on one line) at `survey_speed_knots` (38.8, that is 19.96 m/s; 38.9 came to 20.012 m/s, which the follower's hard 20.0 m/s bound rejected on the first live run, leaving its own default): the plan
+several segments on one line) at `survey_speed_knots` (19.4, that is 9.98 m/s, set on 2026-10-22 after eleven nav-on runs at 20 m/s in which every remaining failure scaled with speed; 38.9 came to 20.012 m/s, which the follower's hard 20.0 m/s bound rejected on the first live run, leaving its own default): the plan
 `mission_manager` reads from `marine/mission_manager/command`, so a real boat would run the same
 thing. The shipped target (1.78 km2) at 60 m is about 29.6 km of lines, 7.4 km per boat over
 four boats, about 6 minutes at 20 m/s plus the turns (derived, not measured); a finished section

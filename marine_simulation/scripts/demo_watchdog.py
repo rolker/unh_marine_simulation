@@ -93,7 +93,7 @@ SECTION_DEFAULTS = {
     'line_spacing': 60.0,
     'edge_margin': 40.0,
     'min_line_length': 30.0,
-    'survey_speed_knots': 38.8,
+    'survey_speed_knots': 19.4,
     'line_heading_deg': float('nan'),
     # the lines are cut back to water this deep (MLLW; the hull draws 0.4 m, low water is
     # -0.35 m and the soundings carry noise) with this much such water to spare along the
