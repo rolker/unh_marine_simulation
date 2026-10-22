@@ -455,6 +455,34 @@ def test_the_bounce_settings_are_declared_live_and_validated(tmp_path):
         r.close()
 
 
+def test_the_grounding_settings_are_declared_live_and_validated(tmp_path):
+    r = Rig(tmp_path, {'collision.soft_grounding': True,
+                       'collision.grounding_drag': 4.0})
+    try:
+        collisions = r.sim.collisions
+        for key in ('soft_grounding', 'grounding_drag', 'grounding_backing_factor',
+                    'grounding_stop_depth', 'grounding_crawl_speed'):
+            assert r.sim.has_parameter('collision.' + key), key
+        assert collisions.soft_grounding is True
+        assert collisions.grounding_drag == 4.0
+        assert _set(r, 'collision.soft_grounding', False).successful
+        assert collisions.soft_grounding is False
+        assert _set(r, 'collision.grounding_stop_depth', 0.2).successful
+        assert collisions.grounding_stop_depth == 0.2
+        for name, value in (('collision.grounding_stop_depth', 0.0),
+                            ('collision.grounding_drag', float('inf')),
+                            ('collision.grounding_drag', -1.0),
+                            ('collision.grounding_backing_factor', 1.5),
+                            ('collision.grounding_crawl_speed', -0.5),
+                            ('collision.soft_grounding', 1.0)):
+            assert not _set(r, name, value).successful, (name, value)
+        assert collisions.grounding_stop_depth == 0.2
+        assert collisions.grounding_drag == 4.0
+        assert collisions.soft_grounding is False
+    finally:
+        r.close()
+
+
 def test_the_contact_settings_default_to_the_historical_contact():
     rclpy.init()
     try:
@@ -464,6 +492,7 @@ def test_the_contact_settings_default_to_the_historical_contact():
                 assert sim.has_parameter('collision.' + key), key
             assert sim.collisions.boat_restitution == 0.0
             assert sim.collisions.object_restitution == 0.0
+            assert sim.collisions.soft_grounding is False
         finally:
             sim.destroy_node()
     finally:

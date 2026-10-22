@@ -56,6 +56,19 @@ COLLISION_DESCRIPTIONS = {
     'bounce_min_speed': 'Closing speed in m/s under which a contact with a '
     'restitution above 0 is inelastic: a boat held against a hull or a '
     'pier by its thrust rests there instead of bouncing on every step.',
+    'soft_grounding': 'A keel in the bottom (grid depth + tide shallower '
+    'than the draft, but not dry) is let through with a drag instead of '
+    'stopping the boat. Dry ground, no data and a keel deeper than '
+    'grounding_stop_depth stay a wall. False: the historical blocking.',
+    'grounding_drag': 'Soft grounding: deceleration per metre of keel in '
+    'the bottom and per m/s of speed (1/(m s)), against the motion.',
+    'grounding_backing_factor': 'Soft grounding: the share (0 to 1) of the '
+    'grounding drag on a boat moving toward deeper water (backing out along '
+    'the furrow its keel ploughed).',
+    'grounding_stop_depth': 'Soft grounding: keel depth in the bottom (m) '
+    'at which the bottom is a wall again (at most the draft).',
+    'grounding_crawl_speed': 'Soft grounding: speed in m/s under which a '
+    'boat moving into shallower water stops (it can only creep further in).',
 }
 
 
@@ -133,8 +146,10 @@ class AsvSim(rclpy.node.Node):
                 'stops dead, whatever the angle (it can back off or turn '
                 'away next step). False: it keeps the part of its speed '
                 'along the shore and slides. Boats and charted objects '
-                'slide unless their restitution is above 0. Read once at '
-                'start.')).value
+                'slide unless their restitution is above 0. With '
+                'collision.soft_grounding it applies to the walls only '
+                '(dry ground, no data, the keel deeper than '
+                'collision.grounding_stop_depth). Read once at start.')).value
         settings = {}
         for name, (default, kind, low, high) in (
                 asv_sim.collision.SETTINGS.items()):
@@ -217,7 +232,7 @@ class AsvSim(rclpy.node.Node):
         return ''
 
     def _validateCollisionParameters(self, parameters: List[Parameter]):
-        """Refuse a restitution or spin bound out of range."""
+        """Refuse a restitution, spin bound or grounding value out of range."""
         for param in parameters:
             key = self._collisionSetting(param.name)
             if key:

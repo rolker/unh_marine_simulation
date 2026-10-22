@@ -129,6 +129,7 @@ def ram(models, speed, target_heading=90.0, heading=90.0, aim=(0.0, 0.0),
 def test_every_new_setting_defaults_to_the_historical_contact():
     c = collision.Collisions()
     assert c.boat_restitution == 0.0 and c.object_restitution == 0.0
+    assert c.soft_grounding is False
 
 
 @pytest.mark.parametrize('name, value', [
@@ -136,6 +137,8 @@ def test_every_new_setting_defaults_to_the_historical_contact():
     ('object_restitution', math.nan), ('boat_restitution', math.inf),
     ('boat_restitution', '0.5'), ('boat_restitution', True),
     ('max_spin_rate', -1.0), ('bounce_min_speed', -0.1),
+    ('grounding_drag', -1.0), ('grounding_stop_depth', 0.0),
+    ('grounding_crawl_speed', -1.0), ('soft_grounding', 1),
     ('no_such_setting', 1.0)])
 def test_a_bad_setting_is_refused_and_nothing_is_set(name, value):
     c = collision.Collisions()
