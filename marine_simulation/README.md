@@ -779,7 +779,7 @@ real boats run, from the real launch files:
   [Discovery server and nav2 composition](#discovery-server-and-nav2-composition-issue-116)),
   with `nav_composition:=false` the real `ben_project11/launch/nav2_bringup_launch.py`
   (`use_namespace`, `use_composition: False`). Either way the same ten nav2 servers `controller_server` (the
-  `CrabbingPathFollower`), `smoother_server`, `planner_server`, `behavior_server` (the hover
+  `AvoidanceController` wrapping the `CrabbingPathFollower`, below), `smoother_server`, `planner_server`, `behavior_server` (the hover
   plugin), `manda_coverage`, `velocity_smoother`, `collision_monitor`, `bt_task_navigator`,
   `waypoint_follower`, `docking_server`, the costmap nodes `local_costmap/local_costmap` and
   `global_costmap/global_costmap`, and nav2's own `lifecycle_manager_navigation`. That include sits
@@ -829,6 +829,45 @@ real boats run, from the real launch files:
   which is `mru_transform`'s tangent plane to well under a metre over the target), at the
   global costmap's 2.5 m; the files are `costmap-<hash>.{pgm,yaml}` under the demo's
   `nav` state directory, cached by grid, origin and parameters, never rewritten in place.
+
+  The survey lines are avoided on. The behaviour tree hands `FollowPath` the nominal line
+  with no planner, and Ben's `FollowPath` is the bare crabbing follower, so until 2026-10-22
+  nothing avoided anything on a line; with the lines running edge to edge of the area (the
+  watchdog section) they cross land and shallows. `FollowPath` is now
+  `marine_nav_avoidance_controller::AvoidanceController` (`demo_nav.AVOIDANCE_PARAMETERS`,
+  the BizzyBoat wiring): it reshapes the line inside a corridor against the controller's own
+  local costmap (static map, the other boats as AIS, inflation; Ben's 350 m window at
+  0.5 m) and hands the result to the crabbing follower, its `primary_controller`, which it
+  configures under the same name, so the follower's keys (`FollowPath.default_speed`,
+  `pid.*`, `stall.*`, the look-ahead) are where they were. The demo values, each reasoned in
+  the comment above the constant: `max_deviation` 60 m (the line spacing; a boat lying along
+  the line needs 7.5 + 40 + 7.5 = 55 m to be cleared outright), `along_track_spacing` 5 m,
+  `lateral_resolution` 2 m, `max_lateral_change` 4 m (a 39 degree detour, steep because the
+  far end of the window is pinned to the line), `anchor_behind_distance` 75 m (the full
+  deviation can be held at the boat), weights 1 (line) to 25 (obstacles), smoothness 10,
+  chatter damping 1, and `avoid_speed` 5 m/s while deviating. On a port of the solver a
+  35 x 15 m AIS contact on the line is passed 21 to 30 m hull to hull whichever way it
+  lies, and a line within 40 m of land and parallel to it is moved out to 40 m. The
+  follower's `marine_control` panel channel is `crabbing` (the decorator's is `FollowPath`).
+
+  **Lines that run onto land.** The corridor solver pins both ends of its range to the
+  line: the anchor behind the boat and the first station outside the window (or the line's
+  end). When a pinned end is on a wall (lethal), or a wall spans the whole corridor, there is
+  no solution and the decorator passes the NOMINAL line, unchanged and at full speed. So a
+  line whose last stretch crosses land is avoided on until the window reaches the shore
+  (about 175 m, up to 250 m on a diagonal, before it), then followed straight onto it; the
+  end gate (30 m either side of the line's end) lies on the land. The boat grounds (the
+  simulator's terrain contact, at MLLW depth plus tide under the 0.4 m draft), the watchdog
+  backs it off, counts the line failed and resumes with the next. A line can still complete
+  where the tide floods the stretch (at +3.2 m the flats float the hull), never across a
+  charted object. A line whose START is on land fails at once: the transit to it is a NavFn
+  plan to a lethal goal, refused. On the shipped target with the demo's grid cells and the
+  demo map (measured 2026-10-22 from the planner's own output), 23 of the 43 lines touch an
+  occupied or caution cell: every one of the third boat's 11 lines (cell 3) has 350 to 840 m
+  of land and shallows at one end, and three of the fourth boat's 11 lie on them entirely. The fix belongs to the navigator: the decorator should
+  end the path short of a wall it cannot pass rather than hand the nominal line through,
+  and the line be counted done there; until then `clip_lines_to_map: true` on the watchdog
+  trims the lines to the map's water again.
 
   The speed chain allows 20 m/s; the survey itself runs at 10 m/s (`SURVEY_SPEED_MPS`,
   `survey_speed_knots`), derived not measured: the shipped target is about 29.6 km of lines,

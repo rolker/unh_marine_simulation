@@ -122,6 +122,10 @@ def test_everything_outside_the_delta_is_the_source():
     controller = expected['controller_server']['ros__parameters']
     controller['FollowPath'].update(demo_nav.FOLLOW_PATH_DELTA)
     controller['FollowPath']['pid'].update(demo_nav.FOLLOW_PATH_PID_DELTA)
+    controller['FollowPath'].update(demo_nav.AVOIDANCE_PARAMETERS)
+    controller['FollowPath'].update(
+        plugin=demo_nav.AVOIDANCE_CONTROLLER, primary_controller=demo_nav.CRABBING_FOLLOWER,
+        marine_control={'namespace': 'crabbing'})
     controller['general_goal_checker']['xy_goal_tolerance'] = demo_nav.XY_GOAL_TOLERANCE_M
     controller['goal_checker_plugins'] = ['general_goal_checker', 'end_gate_goal_checker']
     controller['end_gate_goal_checker'] = demo_nav.END_GATE_PARAMETERS
@@ -259,7 +263,118 @@ def test_the_follower_is_set_up_for_the_survey_speed_old_to_new():
     assert follow['max_yaw_rate'] == demo_nav.MAX_YAW_RATE_RADS
     # Ben's cross-track gains are kept and scheduled against the speed they were tuned at
     assert follow['pid'] == {'p': -6.0, 'i': -0.5, 'gain_ref_speed': 2.75}
-    assert follow['plugin'] == 'marine_nav_crabbing_path_follower::CrabbingPathFollower'
+    # the follower is the avoidance controller's primary, configured under the same name
+    assert follow['primary_controller'] == \
+        'marine_nav_crabbing_path_follower::CrabbingPathFollower'
+
+
+# -- the avoidance controller on the survey lines ---------------------------------------------
+
+def _follow(source=SOURCE, *args):
+    return demo_nav.nav2_params(source, *args)['controller_server']['ros__parameters'][
+        'FollowPath']
+
+
+def test_follow_path_is_the_avoidance_controller_wrapping_the_crabbing_follower():
+    follow = _follow()
+    assert follow['plugin'] == 'marine_nav_avoidance_controller::AvoidanceController'
+    assert follow['primary_controller'] == \
+        'marine_nav_crabbing_path_follower::CrabbingPathFollower'
+
+
+@pytest.mark.parametrize('extra', [{}, {'/m.yaml': None}])
+def test_the_followers_own_keys_stay_where_the_primary_reads_them(extra):
+    # AvoidanceController::configure calls primary_->configure(parent, name_, ...) with its
+    # own plugin name, so the follower reads FollowPath.<key> exactly as before
+    args = ('/m.yaml',) if extra else ()
+    follow = _follow(SOURCE, *args)
+    for key, value in demo_nav.FOLLOW_PATH_DELTA.items():
+        assert follow[key] == value, key
+    assert follow['default_speed'] == demo_nav.SURVEY_SPEED_MPS  # the BT pushes it per line
+    assert follow['pid'] == {'p': -6.0, 'i': -0.5, 'gain_ref_speed': 2.75}
+    assert follow['visualization'] is True                       # Ben's, kept
+    # its panel channel has a name of its own (the decorator advertises ~/control/FollowPath)
+    assert follow['marine_control'] == {'namespace': 'crabbing'}
+
+
+def test_the_followers_stall_settings_in_the_source_are_kept_beside_the_avoider():
+    source = copy.deepcopy(SOURCE)
+    stall = {'enabled': True, 'progress_window_s': 30.0, 'max_avoid_hold_s': 120.0}
+    source['controller_server']['ros__parameters']['FollowPath']['stall'] = dict(stall)
+    source['controller_server']['ros__parameters']['FollowPath']['marine_control'] = {
+        'other': 1}
+    follow = _follow(source)
+    assert follow['stall'] == stall
+    assert follow['marine_control'] == {'other': 1, 'namespace': 'crabbing'}
+
+
+def test_the_avoidance_values_are_the_demos_and_inside_the_controllers_ranges():
+    follow = _follow()
+    expected = {
+        'max_deviation': 60.0, 'along_track_spacing': 5.0, 'lateral_resolution': 2.0,
+        'max_lateral_change': 4.0, 'anchor_behind_distance': 75.0,
+        'line_following_weight': 1.0, 'obstacle_avoidance_weight': 25.0,
+        'smoothness_weight': 10.0, 'chatter_damping_weight': 1.0, 'avoid_speed': 5.0}
+    assert {k: follow[k] for k in expected} == expected
+    # avoidance_controller.cpp kTunables' built-in ranges (no *_range is set by the demo)
+    ranges = {'max_deviation': (0.1, 100.0), 'along_track_spacing': (0.1, 50.0),
+              'lateral_resolution': (0.05, 10.0), 'max_lateral_change': (0.01, 50.0),
+              'anchor_behind_distance': (0.0, 100.0), 'line_following_weight': (0.0, 1000.0),
+              'obstacle_avoidance_weight': (0.0, 1000.0), 'smoothness_weight': (0.0, 1000.0),
+              'chatter_damping_weight': (0.0, 1000.0), 'avoid_speed': (0.0, 20.0)}
+    for key, (low, high) in ranges.items():
+        assert low <= follow[key] <= high, key
+        assert isinstance(follow[key], float), key        # a double parameter, not an int
+    assert not any(k.endswith('_range') for k in follow)
+
+
+def test_the_corridor_is_sized_for_the_hull_the_ais_envelope_and_the_window():
+    a = demo_nav.AVOIDANCE_PARAMETERS
+    ais = demo_nav.AIS_LAYER_PARAMETERS
+    half_beam = 15.0 / 2.0
+    # a boat lying along the line, cleared outright: its half beam, its envelope, ours
+    assert a['max_deviation'] >= half_beam + ais['max_envelope'] + half_beam
+    # a step is at least one lateral cell, or the corridor could never leave d = 0
+    assert a['max_lateral_change'] >= a['lateral_resolution']
+    slope = a['max_lateral_change'] / a['along_track_spacing']
+    # the full deviation can be held at the boat from the pinned anchor behind it
+    assert a['anchor_behind_distance'] * slope >= a['max_deviation'] - 1e-9
+    # and a detour of the whole corridor comes back well inside the 175 m half window
+    half_window = 350 / 2.0
+    assert a['max_deviation'] / slope <= 0.5 * half_window
+    # the AIS hull (contact_cost, not lethal) is worth leaving across the whole corridor
+    w = a['obstacle_avoidance_weight'] / a['line_following_weight']
+    assert ais['contact_cost'] < 253                    # not a wall to the corridor solver
+    assert w * ais['contact_cost'] > a['max_deviation'] ** 2
+    # slower while deviating than the survey
+    assert 0.0 < a['avoid_speed'] < demo_nav.SURVEY_SPEED_MPS
+
+
+@pytest.mark.parametrize('mutate, match', [
+    (lambda f: f.update(plugin='some::Other'), 'not the'),
+    (lambda f: f.update(plugin=demo_nav.AVOIDANCE_CONTROLLER), 'not the'),
+    (lambda f: f.update(primary_controller='x'), 'already have'),
+    (lambda f: f.update(max_deviation=6.0), 'already have'),
+    (lambda f: f.update(marine_control='x'), 'marine_control'),
+])
+def test_a_follow_path_the_avoider_cannot_wrap_is_refused(mutate, match):
+    broken = copy.deepcopy(SOURCE)
+    mutate(broken['controller_server']['ros__parameters']['FollowPath'])
+    with pytest.raises(ValueError, match=match):
+        demo_nav.nav2_params(broken)
+
+
+def test_the_shipped_ben_file_gets_the_avoider_around_its_follower():
+    with open(demo_nav.source_path()) as f:
+        source = yaml.safe_load(f)
+    ben = source['controller_server']['ros__parameters']['FollowPath']
+    follow = _follow(source)
+    assert follow['plugin'] == demo_nav.AVOIDANCE_CONTROLLER
+    assert follow['primary_controller'] == ben['plugin'] == demo_nav.CRABBING_FOLLOWER
+    for key in set(ben) - {'plugin', 'default_speed', 'pid'}:
+        assert follow[key] == ben[key], key
+    for key in ben['pid']:
+        assert follow['pid'][key] == ben['pid'][key], key
 
 
 def test_the_turn_round_fits_between_the_lines_only_slowed():
@@ -651,3 +766,14 @@ def test_a_source_the_goal_checker_delta_cannot_apply_to_is_refused(mutate, matc
     mutate(source)
     with pytest.raises(ValueError, match=match):
         demo_nav.nav2_params(source)
+
+
+@pytest.mark.skipif(not BIZZYBOAT.is_file(), reason='bizzyboat_project11 is not checked out')
+def test_the_wiring_is_bizzyboats():
+    field = yaml.safe_load(BIZZYBOAT.read_text())['controller_server']['ros__parameters'][
+        'FollowPath']
+    follow = _follow()
+    for key in ('plugin', 'primary_controller'):
+        assert follow[key] == field[key], key
+    assert follow['marine_control'] == field['marine_control']
+    assert set(demo_nav.AVOIDANCE_PARAMETERS) <= set(field)    # the same tunables, demo values

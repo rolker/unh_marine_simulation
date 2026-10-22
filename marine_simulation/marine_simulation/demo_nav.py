@@ -266,6 +266,92 @@ END_GATE_PARAMETERS = {
     'xy_goal_tolerance': XY_GOAL_TOLERANCE_M,
 }
 NAVIGATOR = 'run_tasks'
+
+# Survey lines are avoided on (2026-10-22). The SurveyLine subtree hands FollowPath the nominal
+# line with no planner, and Ben's FollowPath is the bare crabbing follower, so nothing avoided
+# anything on a line; with the lines running edge to edge of the area (demo_watchdog
+# edge_margin 0, no clip) they cross land and shallows at the polygon's edges. FollowPath
+# becomes the avoidance decorator (marine_nav_avoidance_controller::AvoidanceController, the
+# BizzyBoat field wiring, bizzyboat_project11/config/nav2_overlay.yaml): it reshapes the line
+# against the controller_server's own LOCAL costmap (static_layer, ais_layer, inflation; 350 m
+# rolling window at 0.5 m) and hands the reshaped path to the crabbing follower, its primary.
+# The decorator configures the primary under the SAME plugin name, so every follower key of
+# FOLLOW_PATH_DELTA, its pid.* and stall.* stay where they are (FollowPath.*) and the per-line
+# speed the BT pushes to FollowPath.default_speed still reaches the follower.
+# ``marine_control.namespace`` gives the follower's panel channel a name of its own: both
+# plugins would otherwise advertise ~/control/FollowPath/* (the BizzyBoat finding).
+#
+# The corridor solver (marine_nav_utilities planCorridorOffsets): stations every
+# along_track_spacing along the line, each offset d in [-max_deviation, +max_deviation] at
+# lateral_resolution; per station w_xte * d^2 + w_obs * cost(costmap) (a cost >= 253 is a
+# wall), plus w_smooth * (d_i - d_i-1)^2 and w_temporal * (d - last tick's d)^2, with
+# |d_i - d_i-1| <= max_lateral_change. The optimised stations run from anchor_behind_distance
+# behind the boat to the first station outside the local window (or the line's end), and BOTH
+# ends of that range are pinned to d = 0. No solution (a wall across the whole corridor, or
+# a pinned end on a wall) passes the NOMINAL line through: see the README on lines that end
+# on land.
+#   max_deviation 60 m (Bizzy 6 m for a 1.7 m hull): the line spacing, so a detour stays on
+#     the survey's own tracks, and enough for the other boats as the AIS layer paints them:
+#     a hull (35 x 15 m) at contact_cost 252, then max_envelope 40 m tapering to 1 (with
+#     the default 25 m position sigma the envelope is always the full 40 m). A boat lying
+#     along the line needs 7.5 m (its half beam) + 40 m (envelope) + 7.5 m (our half beam)
+#     = 55 m to be cleared outright. Land wider than that across the line cannot be avoided
+#     by a corridor at all; NavFn would have to plan round it.
+#   along_track_spacing 5 m, lateral_resolution 2 m: a 15 m beam does not need the 0.5 m
+#     cells; 61 offsets by about 60 stations in the window is about 0.2 million steps of the
+#     dynamic program per control cycle (core_ws builds without optimisation flags, four
+#     boats share one computer whose controllers already run below their 5 Hz).
+#   max_lateral_change 4 m per 5 m station: a 39 degree detour, which a 35 m hull at
+#     10 m/s (turn radius 19 m at the 0.52 rad/s cap) follows. It must be steep: the far end
+#     of the window (175 m ahead, 250 m on a diagonal) is pinned to d = 0, so a 55 m detour
+#     needs 69 m to come back before it; at Bizzy's 1 m per 2 m it would need 110 m each way,
+#     and nothing more than about 40 m from the boat could be avoided at all.
+#   anchor_behind_distance 75 m: the pinned start must be far enough back for the full
+#     60 m to be held at the boat under the 0.8 slope (60 / 0.8); closer, a boat alongside
+#     an obstacle at 40 m off would find no solution and be handed the nominal line, into it.
+#   line_following_weight 1, obstacle_avoidance_weight 25 (Bizzy 1 and 1): the costs that
+#     matter here are not walls. The other boats' AIS hulls are 252 (not lethal, so that a
+#     boat inside another's envelope can still plan out), their 40 m envelopes taper from
+#     252 to 1: a boat is avoided only where the solver finds the cost of driving through it
+#     (weight x cost, per station) dearer than the detour (d^2 per station). Checked on a
+#     port of the solver with these values (35 x 15 m contact on the line, 100 m and 60 m
+#     ahead): at 15 a contact lying ALONG the line is passed 21 m hull to hull but one lying
+#     ACROSS it is driven straight through (three stations of hull against a 57 m detour);
+#     at 25 both are passed, 21 to 30 m hull to hull. The static map's caution band is ~149
+#     (the 30 m hull margin around land and shallows, scale mode) and the inflation layer
+#     grows land 40 m (252 down to ~36, 0.05/m), then nothing: a line that runs within 40 m
+#     of land and parallel to it is moved out to that edge, 40 m off (32 m of water beside
+#     the hull), the same at 15, 25 or 30, since inside the band the cost is flat and only
+#     leaving the inflation altogether pays.
+#   smoothness_weight 10 (Bizzy 2), chatter_damping_weight 1.0 (Bizzy 0.5): field issue
+#     nav#63 was the avoider weaving a line along a long, gentle inflation gradient (Ben's
+#     150 m). Here the gradient is short (40 m) and mostly a plateau, so the solution is
+#     all-or-nothing per stretch of line, and the smoothness term (10 * 4^2 = 160 per
+#     full-slope step) makes the detour one smooth offset rather than a step per station;
+#     along a wavy shore the path follows the 40 m contour (on the port: 12 to 30 m off for
+#     a shore 10 to 30 m off, smoothly over 250 m). The temporal term keeps tick-to-tick
+#     changes small. Neither stops the one step back to the nominal line when the solve
+#     fails ahead of a shore the line runs into (10 to 20 m on the port; README).
+#   avoid_speed 5 m/s (Bizzy off): half the survey speed while the path deviates, so a
+#     detour that appears late (it can be solved only once it can also come back inside the
+#     window) is flown at a 9.6 m turn radius, and a closing AIS contact gives twice the
+#     time. The follower's stall monitor holds its no-progress rules while the decorator
+#     deviates (stall.max_avoid_hold_s, its default 120 s).
+AVOIDANCE_CONTROLLER = 'marine_nav_avoidance_controller::AvoidanceController'
+CRABBING_FOLLOWER = 'marine_nav_crabbing_path_follower::CrabbingPathFollower'
+FOLLOWER_PANEL_NAMESPACE = 'crabbing'
+AVOIDANCE_PARAMETERS = {
+    'max_deviation': 60.0,
+    'along_track_spacing': 5.0,
+    'lateral_resolution': 2.0,
+    'max_lateral_change': 4.0,
+    'anchor_behind_distance': 75.0,
+    'line_following_weight': 1.0,
+    'obstacle_avoidance_weight': 25.0,
+    'smoothness_weight': 10.0,
+    'chatter_damping_weight': 1.0,
+    'avoid_speed': 5.0,
+}
 VELOCITY_SMOOTHER_DELTA = {
     'max_velocity': [SPEED_CHAIN_MPS, 0.0, MAX_YAW_RATE_RADS],
     'min_velocity': [-2.0, 0.0, -MAX_YAW_RATE_RADS],
@@ -320,10 +406,12 @@ def nav2_params(source: dict, map_yaml: str = '', ais: tuple = None) -> dict:
     ``GLOBAL_COSTMAP_SIZE_M`` square at ``GLOBAL_COSTMAP_RESOLUTION_M`` instead of 5000 m at
     1 m, the ``GridBased`` planner is ``PLANNER_PLUGIN``, and the speed chain is the demo's
     (``FOLLOW_PATH_DELTA``, ``FOLLOW_PATH_PID_DELTA``, ``XY_GOAL_TOLERANCE_M``,
-    ``VELOCITY_SMOOTHER_DELTA``; the reasoning is in the comment above them), and survey lines
+    ``VELOCITY_SMOOTHER_DELTA``; the reasoning is in the comment above them), survey lines
     end at the end gate (``END_GATE_PARAMETERS``) while transits keep the general goal
     checker: both ids are set on the navigator, since with two goal checkers loaded an empty
-    id aborts the FollowPath goal. Raises
+    id aborts the FollowPath goal, and ``FollowPath`` is the avoidance controller with the
+    crabbing follower as its primary (``AVOIDANCE_PARAMETERS``, the reasoning in the comment
+    above them; the follower's own keys stay under ``FollowPath``). Raises
     ``ValueError`` when the source does not have the shape the delta needs, so a platform
     change cannot make it a silent no-op.
     """
@@ -399,11 +487,29 @@ def nav2_params(source: dict, map_yaml: str = '', ais: tuple = None) -> dict:
         raise ValueError('the nav2 parameters have no controller_server FollowPath and '
                          'general_goal_checker with the keys the delta sets (%s)'
                          % error) from None
+    if follow.get('plugin') != CRABBING_FOLLOWER:
+        raise ValueError('the nav2 parameters have a FollowPath plugin %r, not the %s the demo '
+                         'wraps in its avoidance controller' % (follow.get('plugin'),
+                                                                CRABBING_FOLLOWER))
+    clash = sorted(k for k in list(AVOIDANCE_PARAMETERS) + ['primary_controller']
+                   if k in follow)
+    if clash:
+        raise ValueError('the nav2 parameters already have FollowPath.%s; the demo sets the '
+                         'avoidance controller itself' % ', FollowPath.'.join(clash))
     follow.update(FOLLOW_PATH_DELTA)
     follow.setdefault('pid', {})
     if not isinstance(follow['pid'], dict):
         raise ValueError('the nav2 parameters have a FollowPath.pid that is not a mapping')
     follow['pid'].update(FOLLOW_PATH_PID_DELTA)
+    # the decorator in the follower's slot, the follower as its primary, under one name
+    follow['plugin'] = AVOIDANCE_CONTROLLER
+    follow['primary_controller'] = CRABBING_FOLLOWER
+    follow.update(AVOIDANCE_PARAMETERS)
+    panel = follow.setdefault('marine_control', {})
+    if not isinstance(panel, dict):
+        raise ValueError('the nav2 parameters have a FollowPath.marine_control that is not a '
+                         'mapping')
+    panel['namespace'] = FOLLOWER_PANEL_NAMESPACE
     checker['xy_goal_tolerance'] = XY_GOAL_TOLERANCE_M
     checkers = controller.get('goal_checker_plugins')
     if not isinstance(checkers, list) or GENERAL_GOAL_CHECKER not in checkers:
