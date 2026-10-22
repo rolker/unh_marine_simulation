@@ -326,8 +326,15 @@ Model parameters (`models.<name>.<key>`, set in the model YAML):
 
 ## Contact: boats block each other and the bottom
 
-Boats are indestructible. A contact only keeps a boat from getting any
-further into what it touches: no damage, no penalty, no reset. Implemented in
+Boats are indestructible. By default a contact only keeps a boat from getting
+any further into what it touches: no damage, no penalty, no reset. Two opt-in
+settings change that, both off (0) by default so every configuration that does
+not set them behaves exactly as before (pinned bit for bit by
+`test/test_contact_pin.py`): restitution makes boats bounce off each other and
+off charted objects ([Bumper boats](#bumper-boats-restitution)), and soft
+grounding lets a keel plough into a shoal before it stops
+([Soft grounding](#soft-grounding)). The demo (`config/demo.yaml`) sets both.
+Implemented in
 `asv_sim/collision.py` and called by `Dynamics` once per integration
 sub-step (after the position and the current are applied, before course and
 speed over ground are computed), so a long stalled gap is resolved step by
@@ -337,7 +344,8 @@ step and a boat cannot tunnel through a shore or another hull.
   A boat that would overlap another is moved out along the contact normal by
   the overlap, so boats touch and slide but never pass through each other, and
   backing away is always free. Only the boat being stepped moves; the other
-  boat is untouched. Two boats put on top of each other (`set_pose`, a roster)
+  boat is untouched (with restitution its velocity changes, never its
+  position). Two boats put on top of each other (`set_pose`, a roster)
   are pushed apart on their next step.
 - **Boat to bottom.** Needs `collision.grid_file`. Hull clearance is the least,
   over the centre, bow, stern, port and starboard points, of grid depth plus
@@ -367,7 +375,9 @@ step and a boat cannot tunnel through a shore or another hull.
   rail; the arcade demo sets it because a fast boat sliding along the shore
   at full speed looks like no collision at all); boats and charted objects
   keep the sliding rule. Thrust still acts next step, so backing off or
-  turning away is free either way.
+  turning away is free either way. A contact with a restitution above 0
+  takes an impulse instead of this rule, and a soft-grounding contact the
+  drag below.
 - **Event.** `~/collisions` (`asv_sim_msgs/msg/Collision`, reliable) gets one
   message per contact onset, not one per step; a contact is over after one
   second without overlap (a boat that touches, backs off and touches again
@@ -386,7 +396,16 @@ step and a boat cannot tunnel through a shore or another hull.
 | Parameter | Default | Meaning |
 |-----------|---------|---------|
 | `collision.boats` | `true` | Boats block each other; `false` lets them pass through |
-| `collision.stop_on_terrain` | `false` | A boat that touches the bottom or the shore stops dead whatever the angle; `false` keeps the part of its speed along the shore and slides. Boats and charted objects always slide. Read once at start |
+| `collision.stop_on_terrain` | `false` | A boat that touches the bottom or the shore stops dead whatever the angle; `false` keeps the part of its speed along the shore and slides. Boats and charted objects slide unless their restitution is above 0; with `collision.soft_grounding` it applies to the walls only. Read once at start |
+| `collision.boat_restitution` | `0.0` | Boat-to-boat coefficient of restitution, 0 to 1; 0 is the blocking above ([Bumper boats](#bumper-boats-restitution)). Live |
+| `collision.object_restitution` | `0.0` | The same against a charted object, 0 to 1. Live |
+| `collision.max_spin_rate` | `90.0` deg/s | Most yaw rate one impact may add, 0 to 720; 0: impacts never spin a hull. Live |
+| `collision.bounce_min_speed` | `1.0` m/s | Closing speed under which a bouncing contact is inelastic (resting contact), 0 to 10. Live |
+| `collision.soft_grounding` | `false` | A keel in the bottom ploughs with a drag instead of stopping ([Soft grounding](#soft-grounding)). Live |
+| `collision.grounding_drag` | `6.0` 1/(m s) | Deceleration per metre of keel in the bottom and per m/s, 0 to 1000. Live |
+| `collision.grounding_backing_factor` | `0.25` | Share of that drag on a boat moving toward deeper water, 0 to 1. Live |
+| `collision.grounding_stop_depth` | `0.3` m | Keel depth in the bottom at which the bottom is a wall again (never more than the draft), 0.01 to 100. Live |
+| `collision.grounding_crawl_speed` | `0.5` m/s | Speed under which a boat moving up the slope stops, 0 to 10. Live |
 | `collision.grid_file` | `''` | Bathymetry GeoTIFF (as `mbes_sim.bathy_grid` reads it); empty: no terrain collision. Read once at start; an unreadable file stops the node |
 | `collision.enc_dir` | `''` | One S-57 `.000` cell or a directory of cells (flat, or one directory per cell as in an ENC_ROOT); empty: no charted objects. Read once at start with GDAL's OGR S-57 driver; an unreadable path, a class override that is not known, or cells more than half a degree apart stop the node. Point it at the cells of the area only (overlapping cells of different scales would all be read) |
 | `collision.enc_footprints` | `[]` | Overrides `CLASS=metres` of the footprints below (radius of a point, half width of a line); `0` leaves the class out, e.g. `BOYLAT=1.5`, `SLCONS=0` |
@@ -397,6 +416,127 @@ step and a boat cannot tunnel through a shore or another hull.
 `collision.grid_file` is loaded whole into memory (about 27 MB for the demo
 truth grid, 69 MB for the chart grid); do not point it at a multi-gigabyte
 compilation.
+
+The live settings are checked (range, type, finite) before they are taken; a
+refused `ros2 param set` leaves the resolver as it was. In Python they are
+attributes of `Collisions` (`Collisions(..., boat_restitution=0.7)`,
+`Collisions.configure(...)`, `asv_sim.collision.SETTINGS`).
+
+### Bumper boats (restitution)
+
+With `collision.boat_restitution` (or `collision.object_restitution`) above 0,
+a contact that is closing (the contact point's relative velocity along the
+contact normal `vn < 0`; boats at rest in contact, or separating, get nothing)
+is an impulse along the normal instead of the velocity rule above. The
+position correction (no overlap) is the same as without it.
+
+- **Velocities.** Each boat's velocity through the water is built in the world
+  frame from its surge and sway (`speed`, `sway`) and its heading; the point
+  velocity adds `w * (r_n, -r_e)` for the yaw rate `w` (clockwise, as the
+  headings) of a hull whose yaw state can carry a spin, with `r` the contact
+  point (on the hull capsule's outline) from the hull's centre.
+- **Impulse.** `j = -(1 + e) vn / sum(1/m + k^2/I)` over the one or two hulls
+  (a charted object is immovable: no term), with `m` the model's `mass`,
+  `k = r_n n_e - r_e n_n` the lever of the contact point about the normal
+  `n`, and the `k^2/I` term only for a hull that can spin. Each hull's
+  velocity changes by `+-j n / m` and its yaw state by `+-j k / I`, and the
+  velocity is written back into `speed` and `sway`. Head on between equal
+  boats the rammer keeps `(1 - e)/2` of its speed and the target takes
+  `(1 + e)/2`; momentum is conserved and the kinetic energy changes by
+  `j vn (1 - e) / 2 <= 0`: an impact never adds energy (`e <= 1`).
+- **Yaw inertia.** `I = m (L^2 + B^2) / 12`, a uniform rectangle of the
+  hull's `length` and `beam` (241667 kg m^2 for the demo's 2000 kg, 35 m by
+  15 m). Not the jet drive's thin disc `m r^2 / 2` with `r` the
+  `rudder_distance` (and `yaw_inertia_coefficient`): that radius tunes the
+  steering response, it is not the hull's size, and would make the 35 m hull
+  spin like a dinghy. The contact acts at the hull outline, so the inertia
+  comes from the same outline.
+- **Spin.** It goes into the yaw state that integrates: the jet's `yaw_rate`,
+  or the prop drive's Nomoto state (`nomoto_yaw_rate`, and `yaw_rate` for
+  the step's output) when `nomoto_length > 0`. It decays through the normal
+  yaw dynamics (the jet's damping, the Nomoto lag back to the rudder's rate,
+  at most `nomoto_max_time_constant`). The prop drive without Nomoto sets
+  its rate from the rudder on every step, so it has nothing to carry a spin:
+  it is treated as a hull that does not turn on impact (no `k^2/I` term).
+  `collision.max_spin_rate` bounds the rate one impact adds: if a hull would
+  exceed it the whole impulse is scaled down to the bound, and if the hull
+  centres then still close, a second inelastic push with the spins frozen
+  stops that. Both steps are energy-safe; the bound costs bounce.
+- **No sideslip.** A model with `max_lateral_acceleration` 0 has no `sway` and
+  cannot carry a sideways velocity. The impulse is computed as for a free
+  hull and then projected onto its surge: the sideways part is lost to its
+  keel. So a boat without sideslip is not shoved sideways (a T-bone neither
+  moves nor turns it unless it has a spin state; the rammer is left with what
+  a free target would leave it), momentum is not conserved (the water takes
+  the rest) and energy only drops. Full bumper-boat behaviour needs sideslip.
+  With sideslip, the sideslip model then turns a sideways velocity toward
+  the hull axis (at most `max_lateral_acceleration`) while the drift drag
+  takes it.
+- **Resting contact.** Under `collision.bounce_min_speed` of closing speed the
+  impulse is inelastic (`e = 0`): a boat held against a hull or a pier by its
+  thrust rests there (and pushes a boat along) instead of bouncing on every
+  step. The thrust adds about 0.33 m/s a step at the demo's 30 Hz, so the
+  1 m/s default keeps a held stick from bouncing.
+- **Events.** Unchanged: one `~/collisions` message and one INFO line per
+  contact onset, with the closing speed. `Collisions.bounces` counts the
+  impulses applied with `e > 0`.
+- **Long hops.** Unchanged: a hop is at most half a beam, so two demo boats
+  closing at 80 m/s (2.7 m per 30 Hz step) are always caught.
+
+Offline, the demo (`config/demo.yaml`, `e` 0.7 boats and 0.4 objects, a
+stopped target, 30 Hz, numbers just after the hit; `Dynamics` and `Collisions`
+as they run in the node):
+
+| Hit | Rammer after | Target after | Spin (peak) |
+|---|---|---|---|
+| In line, bow into the stern, 10 m/s | 1.4 m/s | 8.2 m/s | none |
+| In line, 30 m/s | 4.3 m/s | 24.2 m/s (energy x 0.67) | none |
+| T-bone, centred, 30 m/s | 4.3 m/s | 22.8 m/s sideways (2 m/s after 4 s) | none |
+| 45 deg onto the side 5 m aft of centre, 10 m/s | 7.0 m/s | 4.1 m/s | 15 and 11 deg/s |
+| The same at 30 m/s | 20.7 m/s | 12.5 m/s | 46 and 29 deg/s |
+
+A hull glancing a pier at 15 deg and 10 m/s leaves it at 4.4 m/s turned 14 deg
+away (35 deg/s at the peak); at 45 deg and 30 m/s it runs on along the pier at
+23 m/s (69 deg/s at the peak). The second hit of a glance is usually the stern
+swinging in after the bow was pushed off.
+
+### Soft grounding
+
+With `collision.soft_grounding` a keel in the bottom no longer stops the boat:
+where the clearance (grid depth + tide - draft, the least over the five hull
+points) is negative but the water is not dry, the step is let through and a
+terrain contact is still made (its event at the onset, as before). The
+penetration is `p = draft - water`, at the deepest hull point.
+
+- **Drag.** The velocity through the water `V = (speed, sway)` is slowed by
+  `grounding_drag * p * |V|`, against the motion whichever way the boat moves,
+  integrated implicitly (`V / (1 + dt * drag * p)`: it shrinks and never
+  reverses, at any step length). At a steady penetration the speed falls
+  linearly with the distance ploughed (`dv/dx = -drag * p`), so a boat stops
+  within a definite distance, a longer one the faster it came. It vanishes at
+  rest, so any thrust moves a grounded boat. A viscous form (the drag grows
+  with how much bottom the keel moves and how fast) rather than a dry
+  friction, which would hold a boat whose reverse is weaker than the friction.
+- **Backing out.** Moving toward deeper water (the contact normals point
+  there; every one within 90 deg of the velocity) the keel slides back along
+  the furrow it ploughed: `grounding_backing_factor` of the drag.
+- **Stop.** Moving up the slope slower than `grounding_crawl_speed` the boat
+  stops (the thrust starts it again next step, so held forward it creeps on);
+  a keel deeper than `grounding_stop_depth` (at most the draft), dry ground
+  (water 0 or less) and no data stay walls, handled by the blocking rule and
+  `stop_on_terrain` as without soft grounding.
+
+Offline, the demo hull (draft 0.4 m, drag 6, backing 0.25, stop depth 0.3 m)
+on linear shoals, from the first contact:
+
+| Shoal | Stick | 9 to 10 m/s | 28.5 m/s |
+|---|---|---|---|
+| 1 % (the mud is 30 m wide) | released | 12.9 m, 3.6 s, keel 0.13 m in | 24.9 m, 2.8 s, keel 0.26 m in |
+| 1 % | held forward | ploughs on to the wall, 30 m in | the same |
+| 10 % (3 m wide) | either | 2.6 to 2.8 m, 0.3 to 0.4 s | 1.8 m, 0.1 s (the wall) |
+
+Afloat again (the bow's keel out of the bottom) after full reverse in 1 to
+3 s, after the demo watchdog's recovery (half reverse) in 2 to 8 s.
 
 The defaults are the C-Worker 4 (`cw4.yaml`). `coastal_surveyor`, `drix` and
 `echoboat240` use them without having been checked against those boats.
