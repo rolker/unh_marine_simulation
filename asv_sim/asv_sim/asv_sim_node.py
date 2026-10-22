@@ -40,6 +40,37 @@ MAX_UPDATE_RATE = 200.0
 DEFAULT_NAV_UPDATE_DIVISOR = 4
 MAX_NAV_UPDATE_DIVISOR = 1000
 
+# The descriptions of the live contact settings (asv_sim.collision.SETTINGS),
+# declared as collision.<name>.
+COLLISION_DESCRIPTIONS = {
+    'boat_restitution': 'Coefficient of restitution of a boat-to-boat '
+    'contact, 0 to 1. 0: the historical blocking (the other boat is not '
+    'moved, the speed into the contact is removed). Above 0: bumper boats, '
+    'an impulse along the contact normal between the two hulls (their '
+    'masses, a yaw kick from an off-centre contact point); 1 is elastic.',
+    'object_restitution': 'Coefficient of restitution against a charted '
+    'object (immovable), 0 to 1. 0: the historical sliding.',
+    'max_spin_rate': 'Most yaw rate in deg/s one impact may add to a hull '
+    '(jet drive, or the prop drive with nomoto_length > 0); 0: impacts '
+    'never spin a hull.',
+    'bounce_min_speed': 'Closing speed in m/s under which a contact with a '
+    'restitution above 0 is inelastic: a boat held against a hull or a '
+    'pier by its thrust rests there instead of bouncing on every step.',
+    'soft_grounding': 'A keel in the bottom (grid depth + tide shallower '
+    'than the draft, but not dry) is let through with a drag instead of '
+    'stopping the boat. Dry ground, no data and a keel deeper than '
+    'grounding_stop_depth stay a wall. False: the historical blocking.',
+    'grounding_drag': 'Soft grounding: deceleration per metre of keel in '
+    'the bottom and per m/s of speed (1/(m s)), against the motion.',
+    'grounding_backing_factor': 'Soft grounding: the share (0 to 1) of the '
+    'grounding drag on a boat moving toward deeper water (backing out along '
+    'the furrow its keel ploughed).',
+    'grounding_stop_depth': 'Soft grounding: keel depth in the bottom (m) '
+    'at which the bottom is a wall again (at most the draft).',
+    'grounding_crawl_speed': 'Soft grounding: speed in m/s under which a '
+    'boat moving into shallower water stops (it can only creep further in).',
+}
+
 
 class AsvSim(rclpy.node.Node):
 
@@ -115,7 +146,20 @@ class AsvSim(rclpy.node.Node):
                 'stops dead, whatever the angle (it can back off or turn '
                 'away next step). False: it keeps the part of its speed '
                 'along the shore and slides. Boats and charted objects '
-                'always slide. Read once at start.')).value
+                'slide unless their restitution is above 0. With '
+                'collision.soft_grounding it applies to the walls only '
+                '(dry ground, no data, the keel deeper than '
+                'collision.grounding_stop_depth). Read once at start.')).value
+        settings = {}
+        for name, (default, kind, low, high) in (
+                asv_sim.collision.SETTINGS.items()):
+            descriptor = ParameterDescriptor(
+                description=COLLISION_DESCRIPTIONS[name] + ' Live.')
+            if kind is float:
+                descriptor.floating_point_range = [FloatingPointRange(
+                    from_value=low, to_value=high, step=0.0)]
+            settings[name] = self.declare_parameter(
+                'collision.' + name, default, descriptor).value
         grid_file = self.declare_parameter(
             'collision.grid_file', '',
             ParameterDescriptor(
@@ -170,10 +214,46 @@ class AsvSim(rclpy.node.Node):
         self.collision_publisher = self.create_publisher(
             Collision, '~/collisions',
             QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE))
-        return asv_sim.collision.Collisions(
+        collisions = asv_sim.collision.Collisions(
             grid=grid, boats=boats, emit=self._publishCollision,
             logger=self.get_logger(), objects=objects,
-            stop_on_terrain=stop_on_terrain)
+            stop_on_terrain=stop_on_terrain, **settings)
+        self.add_on_set_parameters_callback(self._validateCollisionParameters)
+        self.add_post_set_parameters_callback(self._applyCollisionParameters)
+        return collisions
+
+    @staticmethod
+    def _collisionSetting(name: str) -> str:
+        """Return the contact setting a parameter name sets, or ''."""
+        if name.startswith('collision.'):
+            key = name[len('collision.'):]
+            if key in asv_sim.collision.SETTINGS:
+                return key
+        return ''
+
+    def _validateCollisionParameters(self, parameters: List[Parameter]):
+        """Refuse a restitution, spin bound or grounding value out of range."""
+        for param in parameters:
+            key = self._collisionSetting(param.name)
+            if key:
+                problem = asv_sim.collision.setting_problem(key, param.value)
+                if problem:
+                    return SetParametersResult(successful=False,
+                                               reason=problem)
+        return SetParametersResult(successful=True)
+
+    def _applyCollisionParameters(self, parameters: List[Parameter]):
+        """Hand changed contact settings to the resolver (live)."""
+        changed = {}
+        for param in parameters:
+            key = self._collisionSetting(param.name)
+            if key:
+                changed[key] = param.value
+        if changed:
+            self.collisions.configure(**changed)
+            self.get_logger().info('contact: {}'.format(', '.join(
+                'collision.{} = {}'.format(k, v)
+                for k, v in sorted(changed.items()))))
 
     def _publishCollision(self, event: dict) -> None:
         msg = Collision()

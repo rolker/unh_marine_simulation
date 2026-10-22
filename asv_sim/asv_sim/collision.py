@@ -1,7 +1,11 @@
-"""Contact resolution for ``asv_sim`` (issue #111): blocking only.
+"""Contact resolution for ``asv_sim`` (issue #111).
 
-Boats are indestructible. A contact only keeps a boat from getting any
-further into whatever it touches: no damage, no penalty, no reset.
+Boats are indestructible. By default a contact only keeps a boat from
+getting any further into whatever it touches: no damage, no penalty, no
+reset. Opt in (:data:`SETTINGS`, all off by default) and boats bounce off
+each other and off charted objects (a restitution impulse, :func:`impulse`),
+and a keel that touches the bottom ploughs to a stop instead of meeting a
+wall (soft grounding, :meth:`Collisions._plough`).
 
 The resolver is called by :class:`asv_sim.dynamics.Dynamics` once per
 integration sub-step, right after the boat's position (its own motion plus
@@ -56,9 +60,80 @@ BUCKET = 100.0
 
 # A contact: kind, name of the other boat ('' for terrain), unit normal
 # (east, north) pointing away from the obstacle, velocity (east, north) of
-# the obstacle, and the water depth under the hull centre (NaN: none).
+# the obstacle, the water depth under the hull centre (NaN: none), the
+# contact point as an (east, north) offset from the hull centre in metres
+# (None: not known, terrain), how deep the keel is in the bottom (terrain,
+# metres, 0 otherwise) and whether the motion was refused (False only for a
+# soft-grounding contact the boat was let into).
 Contact = namedtuple(
-    'Contact', ['kind', 'other', 'normal', 'other_velocity', 'water_depth'])
+    'Contact', ['kind', 'other', 'normal', 'other_velocity', 'water_depth',
+                'point', 'penetration', 'blocked'],
+    defaults=(None, 0.0, True))
+
+# Bumper boats and soft grounding (all off by default: contact is then
+# exactly the blocking above). SETTINGS maps each live setting of
+# Collisions to (default, kind, low, high): a float within [low, high], or a
+# bool. The node declares them as collision.<name>.
+SETTINGS = {
+    # Coefficient of restitution of a boat-to-boat contact: 0 is the
+    # historical blocking (the other boat is not moved), above 0 an impulse
+    # along the normal between the two hulls, 1 elastic.
+    'boat_restitution': (0.0, float, 0.0, 1.0),
+    # The same against a charted object (immovable): 0 is the historical
+    # sliding.
+    'object_restitution': (0.0, float, 0.0, 1.0),
+    # Most yaw rate one impact may add, deg/s; 0: impacts never spin a hull.
+    'max_spin_rate': (90.0, float, 0.0, 720.0),
+    # Closing speed (m/s) below which a bouncing contact is inelastic, so a
+    # boat held against a hull or a pier by its thrust rests there instead
+    # of bouncing on every step.
+    'bounce_min_speed': (1.0, float, 0.0, 10.0),
+    # A keel in the bottom (water shallower than the draft but not dry) is
+    # let through with a drag instead of stopping the boat.
+    'soft_grounding': (False, bool, None, None),
+    # Grounding drag: a deceleration of grounding_drag * penetration *
+    # speed (per metre of penetration per second), opposing the motion.
+    'grounding_drag': (6.0, float, 0.0, 1000.0),
+    # The share of the grounding drag on a boat moving toward deeper water:
+    # backing out, the keel slides back along the furrow it ploughed.
+    'grounding_backing_factor': (0.25, float, 0.0, 1.0),
+    # Keel depth in the bottom (m) beyond which the bottom is a wall again
+    # (the draft is the most: dry ground always is).
+    'grounding_stop_depth': (0.3, float, 0.01, 100.0),
+    # Speed (m/s) under which a boat moving up the slope of the bottom (into
+    # shallower water) stops.
+    'grounding_crawl_speed': (0.5, float, 0.0, 10.0),
+}
+
+
+def setting_problem(name, value):
+    """Return why ``value`` is not acceptable for setting ``name``, or ''."""
+    if name not in SETTINGS:
+        return 'unknown contact setting {!r}'.format(name)
+    _, kind, low, high = SETTINGS[name]
+    if kind is bool:
+        if not isinstance(value, bool):
+            return 'collision.{} must be a bool, got {!r}'.format(name, value)
+        return ''
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 'collision.{} must be a number, got {!r}'.format(name, value)
+    if not math.isfinite(value) or not low <= value <= high:
+        return 'collision.{} must be from {:g} to {:g}, got {!r}'.format(
+            name, low, high, value)
+    return ''
+
+
+def hull_inertia(mdl):
+    """Return the yaw moment of inertia of a hull for contact, kg m^2.
+
+    A uniform rectangle of the hull's length and beam, ``m (L^2 + B^2) /
+    12``. Not the jet drive's thin disc (``m r^2 / 2`` with ``r`` the
+    rudder distance, tuned by ``yaw_inertia_coefficient``): that radius is a
+    steering-response knob, not the hull's size, and it makes the 35 m demo
+    hull as light to spin as a 4 m dinghy. The contact acts at the hull's
+    outline, so the inertia comes from the same outline.
+    """
+    return mdl.mass * (mdl.length ** 2 + mdl.beam ** 2) / 12.0
 
 
 def segment_closest(p0, p1, q0, q1):
@@ -113,6 +188,17 @@ def capsule_penetration(a, b):
     :return: Overlap depth in metres and the unit vector pointing from ``b``
         to ``a`` (the direction to move ``a`` to separate them).
     """
+    hit = capsule_contact(a, b)
+    return None if hit is None else hit[:2]
+
+
+def capsule_contact(a, b):
+    """Return ``(depth, normal, point)`` of overlapping capsules, else None.
+
+    ``depth`` and ``normal`` are :func:`capsule_penetration`'s; ``point`` is
+    where they touch, on the outline of ``a`` (its closest axis point moved
+    one radius toward ``b``), in the frame of the inputs.
+    """
     pa, pb = segment_closest(a[0], a[1], b[0], b[1])
     dx = pa[0] - pb[0]
     dy = pa[1] - pb[1]
@@ -121,8 +207,10 @@ def capsule_penetration(a, b):
     if depth <= 0.0:
         return None
     if distance < 1e-9:
-        return _crossing_penetration(a, b)
-    return depth, (dx / distance, dy / distance)
+        depth, normal = _crossing_penetration(a, b)
+    else:
+        normal = (dx / distance, dy / distance)
+    return depth, normal, (pa[0] - normal[0] * a[2], pa[1] - normal[1] * a[2])
 
 
 def _crossing_penetration(a, b):
@@ -204,6 +292,9 @@ class _Step:
         self.heading = heading            # a source may put it back
         self.tide = tide
         self.in_void = False              # set by TerrainSource
+        # Soft grounding (TerrainSource): the deepest the keel is in the
+        # bottom where the hop ends (m).
+        self.penetration = 0.0
         model = dyn.model
         self.length = model.length
         self.beam = model.beam
@@ -218,10 +309,14 @@ def _contact_key(contact):
     """Key that keeps every physically different contact of one object.
 
     Two walls of one class meet the boat at different normals; each must
-    reach the speed rule. Only the *report* is deduplicated, by onset.
+    reach the speed rule. Only the *report* is deduplicated, by onset. A
+    soft-grounding contact the boat was let into is kept apart from a wall
+    it was stopped by at the same normal (a later pass, from where the wall
+    put the boat back, finds the keel still in the bottom).
     """
     return (contact.kind, contact.other,
-            round(contact.normal[0], 3), round(contact.normal[1], 3))
+            round(contact.normal[0], 3), round(contact.normal[1], 3),
+            contact.blocked)
 
 
 class BoatSource:
@@ -251,10 +346,10 @@ class BoatSource:
                 theirs = capsule_axis(
                     (east, north), other.heading, other.model.length,
                     other.model.beam)
-                hit = capsule_penetration(mine, theirs)
+                hit = capsule_contact(mine, theirs)
                 if hit is None:
                     continue
-                depth, normal = hit
+                depth, normal, point = hit
                 lat, lon = move_en(
                     lat, lon, normal[0] * depth, normal[1] * depth)
                 # Surge along the bow plus sway to starboard (a skid).
@@ -264,7 +359,8 @@ class BoatSource:
                             other.speed * math.cos(other.heading)
                             - sway * math.sin(other.heading))
                 contacts[other.name] = Contact(
-                    KIND_BOAT, other.name, normal, velocity, math.nan)
+                    KIND_BOAT, other.name, normal, velocity, math.nan,
+                    point)
                 moved = True
             if not moved:
                 break
@@ -298,9 +394,16 @@ class TerrainSource:
 
     uses_tide = True
 
-    def __init__(self, grid):
+    def __init__(self, grid, settings=None):
+        """Build the source.
+
+        :param settings: The :class:`Collisions` whose ``soft_grounding``
+            and ``grounding_stop_depth`` apply (read on every hop, so they
+            are live); ``None``: never soft.
+        """
         self.grid = grid
         self.cell = max(1.0, abs(grid.geoTransform[1]))
+        self.settings = settings
 
     def _frame(self, lat, lon):
         """Return the grid position and the grid vectors of 1 m east/north."""
@@ -340,25 +443,8 @@ class TerrainSource:
             least = min(least, value)
         return max(least, VOID_CLEARANCE)
 
-    def correct(self, step, lat, lon):
-        frame = self._frame(*step.prev)
-        east, north = offset_en(step.prev[0], step.prev[1], lat, lon)
-        before = self.clearance(frame, 0.0, 0.0, step, step.prev_heading)
-        step.in_void = before <= VOID_CLEARANCE
-
-        def acceptable(clearance):
-            if clearance >= 0.0:
-                return True
-            if before <= VOID_CLEARANCE:
-                return clearance <= VOID_CLEARANCE
-            # Aground already is not a reason to stay: a boat may go
-            # anywhere that is not shallower than where it is.
-            return clearance >= before
-
-        after = self.clearance(frame, east, north, step, step.heading)
-        if acceptable(after):
-            return lat, lon, []
-
+    def _normal(self, frame, east, north, step):
+        """Return the clearance gradient's unit normal and its norm."""
         h = self.cell
         ge = (self.clearance(frame, east + h, north, step, step.heading)
               - self.clearance(frame, east - h, north, step, step.heading))
@@ -372,6 +458,54 @@ class TerrainSource:
             normal = (-east / distance, -north / distance)
         else:
             normal = (-math.sin(step.heading), -math.cos(step.heading))
+        return normal, norm
+
+    def _soft_limit(self, step):
+        """Return the keel depth in the bottom a soft boat may reach, or 0.
+
+        Never the draft or more: where the keel is a draft deep in the
+        bottom the ground is dry, and dry ground is a wall.
+        """
+        settings = self.settings
+        if settings is None or not settings.soft_grounding:
+            return 0.0
+        return min(settings.grounding_stop_depth, step.draft)
+
+    def correct(self, step, lat, lon):
+        frame = self._frame(*step.prev)
+        east, north = offset_en(step.prev[0], step.prev[1], lat, lon)
+        before = self.clearance(frame, 0.0, 0.0, step, step.prev_heading)
+        step.in_void = before <= VOID_CLEARANCE
+        soft = self._soft_limit(step)
+
+        def acceptable(clearance):
+            if clearance >= 0.0:
+                return True
+            if before <= VOID_CLEARANCE:
+                return clearance <= VOID_CLEARANCE
+            if soft and clearance > -soft:
+                # Soft grounding: the keel ploughs the bottom (a drag in
+                # Collisions.resolve), it is not stopped by it.
+                return True
+            # Aground already is not a reason to stay: a boat may go
+            # anywhere that is not shallower than where it is.
+            return clearance >= before
+
+        after = self.clearance(frame, east, north, step, step.heading)
+        if acceptable(after):
+            if not (soft and after < 0.0):
+                return lat, lon, []
+            # In the bottom but let through: a contact all the same (the
+            # event at its onset, the drag on every step of it).
+            normal, _ = self._normal(frame, east, north, step)
+            depth = self._depth(frame, east, north, step.tide)
+            step.penetration = max(step.penetration, -after)
+            return lat, lon, [Contact(
+                KIND_TERRAIN, '', normal, (0.0, 0.0),
+                math.nan if depth is None else depth,
+                None, -after, False)]
+
+        normal, norm = self._normal(frame, east, north, step)
 
         depth = self._depth(frame, east, north, step.tide)
         contact = Contact(KIND_TERRAIN, '', normal, (0.0, 0.0),
@@ -396,9 +530,14 @@ class TerrainSource:
             # The last candidate (stay, old heading) is where the boat was:
             # always acceptable, so the loop always returns.
             stay = heading == step.prev_heading and (e, n) == (0.0, 0.0)
-            if stay or acceptable(
-                    self.clearance(frame, e, n, step, heading)):
+            clearance = before if stay else self.clearance(
+                frame, e, n, step, heading)
+            if stay or acceptable(clearance):
                 step.heading = heading
+                if soft and -soft < clearance < 0.0:
+                    # Held at the wall with the keel in the bottom: the
+                    # drag acts on what motion is left (a slide).
+                    step.penetration = max(step.penetration, -clearance)
                 new_lat, new_lon = move_en(
                     step.prev[0], step.prev[1], e, n)
                 return new_lat, new_lon, [contact]
@@ -458,22 +597,157 @@ class ChartedObjectSource:
                     continue
                 mine = capsule_axis((x, y), step.heading, step.length,
                                     step.beam)
-                hit = capsule_penetration(
+                hit = capsule_contact(
                     mine, ((p.x0, p.y0), (p.x1, p.y1), p.radius))
                 if hit is None:
                     continue
-                depth, normal = hit
+                depth, normal, point = hit
                 lat, lon = move_en(
                     lat, lon, normal[0] * depth, normal[1] * depth)
                 x += normal[0] * depth
                 y += normal[1] * depth
+                # The point as an offset from the hull centre (east, north:
+                # the primitives' frame is a local metric one).
                 contact = Contact(
-                    KIND_OBJECT, p.klass, normal, (0.0, 0.0), math.nan)
+                    KIND_OBJECT, p.klass, normal, (0.0, 0.0), math.nan,
+                    (point[0] - (x - normal[0] * depth),
+                     point[1] - (y - normal[1] * depth)))
                 contacts[_contact_key(contact)] = contact
                 moved = True
             if not moved:
                 break
         return lat, lon, list(contacts.values())
+
+
+class _Body:
+    """A hull taking a contact impulse: its velocity and what can change.
+
+    :param point: Contact point, (east, north) metres from the hull centre.
+    :param sign: +1 for the boat the normal points to, -1 for the other.
+    """
+
+    def __init__(self, dyn, point, sign, normal, max_spin):
+        self.dyn = dyn
+        self.sign = sign
+        m = dyn.model
+        self.mass = m.mass
+        self.usable = (isinstance(self.mass, (int, float))
+                       and math.isfinite(self.mass) and self.mass > 0.0)
+        self.inertia = hull_inertia(m) if self.usable else math.inf
+        # The water-relative velocity is (speed, sway) in the boat's axes;
+        # a boat without sideslip has no sway to put a sideways shove in.
+        self.has_sway = m.max_lateral_acceleration > 0.0
+        # The yaw state that integrates: the jet's yaw rate, or the prop
+        # drive's Nomoto state. The prop drive without Nomoto sets its rate
+        # from the rudder on every step, so it has nothing to carry a spin.
+        if max_spin <= 0.0:
+            self.spin = None
+        elif m.propulsion_type == 'jet':
+            self.spin = 'yaw_rate'
+        elif m.propulsion_type == 'prop' and m.nomoto_length > 0.0:
+            self.spin = 'nomoto_yaw_rate'
+        else:
+            self.spin = None
+        heading = dyn.heading
+        self.forward = (math.sin(heading), math.cos(heading))
+        self.starboard = (math.cos(heading), -math.sin(heading))
+        speed, sway = dyn.speed, getattr(dyn, 'sway', 0.0)
+        self.velocity = (speed * self.forward[0] + sway * self.starboard[0],
+                         speed * self.forward[1] + sway * self.starboard[1])
+        self.rate = getattr(dyn, self.spin) if self.spin else 0.0
+        # Headings and yaw rates are clockwise (compass): a rate w moves the
+        # point r at w * (r_n, -r_e), so along the normal at w * k, and an
+        # impulse j along the normal adds j * k / I to the rate.
+        self.k = point[1] * normal[0] - point[0] * normal[1]
+        self.point = point
+
+    def refresh(self):
+        """Re-read the hull's velocity and spin (after an impulse); return it."""
+        dyn = self.dyn
+        speed, sway = dyn.speed, getattr(dyn, 'sway', 0.0)
+        self.velocity = (speed * self.forward[0] + sway * self.starboard[0],
+                         speed * self.forward[1] + sway * self.starboard[1])
+        self.rate = getattr(dyn, self.spin) if self.spin else 0.0
+        return self
+
+    def centre_velocity(self, normal):
+        """Return the velocity of the hull centre along the normal."""
+        return self.velocity[0] * normal[0] + self.velocity[1] * normal[1]
+
+    def normal_velocity(self, normal):
+        """Return the velocity of the contact point along the normal."""
+        return (self.velocity[0] * normal[0] + self.velocity[1] * normal[1]
+                + self.rate * self.k)
+
+
+def impulse(bodies, normal, restitution, min_speed, max_spin):
+    """Apply a restitution impulse along ``normal`` between ``bodies``.
+
+    One body (an immovable obstacle) or two (sign +1 and -1). The contact
+    point's relative velocity along the normal, ``vn`` (the other body's
+    subtracted), must be closing (< 0), else nothing happens. A closing
+    speed under ``min_speed`` is resting contact: the impulse is inelastic.
+
+    The impulse ``j`` along the normal is that of free rigid bodies in the
+    plane, ``j = -(1 + e) vn / sum(1 / m + k^2 / I)``, with ``k`` the lever
+    of the contact point (:class:`_Body`) and the rotational term only for
+    a hull whose yaw state can carry a spin. Each body's world velocity
+    changes by ``+-j n / m`` and is written back into its surge and sway; a
+    hull without sideslip keeps only the surge part (the sideways part is
+    lost to its keel), so momentum is conserved between two boats with
+    sideslip and lost, never gained, otherwise. The kinetic energy changes by
+    ``j vn (1 - e) / 2 <= 0`` for ``e <= 1`` (and dropping a sway only lowers
+    it): an impact never adds energy.
+
+    The spin one impact adds is at most ``max_spin`` (rad/s): when a hull
+    would exceed it the whole impulse is scaled down to the bound (a scaled
+    impulse is still energy-safe for any factor in [0, 1]), and if the hull
+    centres are then still closing, a second, inelastic impulse with the
+    spins frozen stops that (safe too: it takes only the centres' closing
+    out). So the bound costs bounce, it never adds any.
+
+    :return: ``True`` for a bounce (restitution > 0 applied), ``False`` for
+        no impulse or an inelastic one.
+    """
+    vn = sum(b.sign * b.normal_velocity(normal) for b in bodies)
+    if not vn < 0.0:
+        return False
+    e = restitution if -vn >= min_speed else 0.0
+    total = sum(1.0 / b.mass + (b.k * b.k / b.inertia if b.spin else 0.0)
+                for b in bodies)
+    j = -(1.0 + e) * vn / total
+    scale = 1.0
+    for b in bodies:
+        added = j * abs(b.k) / b.inertia if b.spin else 0.0
+        if added > max_spin:
+            scale = min(scale, max_spin / added)
+    j *= scale
+    _push(bodies, normal, j, spin=True)
+    if scale < 1.0:
+        # Only the centres' closing: stopping a closing that a spin drives
+        # with a push on the centres would put energy in.
+        left = sum(b.sign * b.refresh().centre_velocity(normal)
+                   for b in bodies)
+        if left < 0.0:
+            _push(bodies, normal,
+                  -left / sum(1.0 / b.mass for b in bodies), spin=False)
+    return e > 0.0
+
+
+def _push(bodies, normal, j, spin):
+    """Change each body's velocity (and spin) by the impulse ``+-j n``."""
+    for b in bodies:
+        share = b.sign * j
+        vx = b.velocity[0] + share * normal[0] / b.mass
+        vy = b.velocity[1] + share * normal[1] / b.mass
+        b.dyn.speed = vx * b.forward[0] + vy * b.forward[1]
+        if b.has_sway:
+            b.dyn.sway = vx * b.starboard[0] + vy * b.starboard[1]
+        if spin and b.spin:
+            added = share * b.k / b.inertia
+            if b.spin == 'nomoto_yaw_rate':
+                b.dyn.nomoto_yaw_rate += added
+            b.dyn.yaw_rate += added
 
 
 class Collisions:
@@ -488,13 +762,21 @@ class Collisions:
     :param logger: Object with ``info`` and ``warning``.
     :param stop_on_terrain: ``True`` stops a boat dead on any terrain
         contact instead of letting it slide along the shore at a glancing
-        angle; boats and charted objects keep the sliding rule.
+        angle; boats and charted objects keep the sliding rule. With soft
+        grounding it applies to the walls only (dry ground, the void, the
+        keel deeper than ``grounding_stop_depth``).
+    :param settings: Initial values of :data:`SETTINGS` (restitution, soft
+        grounding); every one is also an attribute that may be changed at
+        any time (:meth:`configure` checks the values first).
     """
 
     def __init__(self, grid=None, boats=True, emit=None, logger=None,
-                 objects=None, stop_on_terrain=False):
+                 objects=None, stop_on_terrain=False, **settings):
         self.dynamics = {}
         self.stop_on_terrain = bool(stop_on_terrain)
+        for name, (default, _, _, _) in SETTINGS.items():
+            setattr(self, name, default)
+        self.configure(**settings)
         self.emit = emit
         self.logger = logger
         self.sources = []
@@ -505,9 +787,25 @@ class Collisions:
         if objects is not None:
             self.sources.append(objects)
         if grid is not None:
-            self.sources.append(TerrainSource(grid))
+            self.sources.append(TerrainSource(grid, self))
         self._last_seen = {}
         self._warned = set()
+        # Impulses applied with a restitution above 0 (a bounce), for tests
+        # and diagnostics.
+        self.bounces = 0
+
+    def configure(self, **settings):
+        """Set :data:`SETTINGS` values; raise ``ValueError`` (nothing set).
+
+        Integers are taken for floats.
+        """
+        for name, value in settings.items():
+            problem = setting_problem(name, value)
+            if problem:
+                raise ValueError(problem)
+        for name, value in settings.items():
+            kind = SETTINGS[name][1]
+            setattr(self, name, kind(value))
 
     def register(self, dyn):
         """Add a boat; its ``name`` must be unique."""
@@ -521,7 +819,9 @@ class Collisions:
         (a skid's sideways velocity), acceleration, the yaw rate (when a
         turn is put back) and the prop drive's Nomoto yaw-rate state (when a
         turn is put back or the boat is stopped dead) of ``dyn`` are changed
-        in place; nothing else is. A
+        in place. With a restitution above 0 an impulse also changes the
+        speed, sway and yaw state of ``dyn`` and of the other boat it hit
+        (never the other boat's position); nothing else is changed. A
         long hop is checked in pieces no longer than a fraction of the beam.
         """
         if not self.sources or not delta_t:
@@ -555,15 +855,18 @@ class Collisions:
         reverted = False
         contacts = {}
         in_void = False
+        penetration = 0.0
         for k in range(1, hops + 1):
             target = move_en(position[0], position[1],
                              east / hops, north / hops)
             wanted = last_heading + turn * k / hops
-            position, heading, found, void = self._hop(
+            position, heading, found, void, step = self._hop(
                 dyn, position, heading, target, wanted, tide)
             if heading != wanted:
                 reverted = True
             in_void = in_void or void
+            # The keel at the end of the sub-step (the last hop).
+            penetration = step.penetration
             for contact in found:
                 contacts[_contact_key(contact)] = contact
         lat, lon = position
@@ -586,12 +889,20 @@ class Collisions:
         closings = []
         keep = 1.0
         keep_sway = 1.0
+        bouncing = []
         for contact in contacts.values():
             normal = contact.normal
             relative = (attempted[0] - contact.other_velocity[0],
                         attempted[1] - contact.other_velocity[1])
             closings.append(max(0.0, -(relative[0] * normal[0]
                                        + relative[1] * normal[1])))
+            if self._restitution(contact) > 0.0:
+                # An impulse below, instead of the velocity rule.
+                bouncing.append(contact)
+                continue
+            if not contact.blocked:
+                # Soft grounding: the drag below, not the wall.
+                continue
             along = forward[0] * normal[0] + forward[1] * normal[1]
             if speed0 * along < 0.0:
                 # The most restrictive contact decides: a corner stops the
@@ -604,7 +915,8 @@ class Collisions:
             if sway0 * across < 0.0:
                 keep_sway = min(keep_sway, 1.0 - across * across)
         if self.stop_on_terrain and any(
-                c.kind == KIND_TERRAIN for c in contacts.values()):
+                c.kind == KIND_TERRAIN and c.blocked
+                for c in contacts.values()):
             # The shore is a wall, not a rail: the arcade demo wants the
             # boat to stop where it hits, whatever the angle. Thrust still
             # acts next step, so backing off or turning away is free.
@@ -621,6 +933,12 @@ class Collisions:
             # next turn from rest rather than from the rate it had.
             dyn.nomoto_yaw_rate = 0.0
         dyn.latitude, dyn.longitude, dyn.heading = lat, lon, heading
+        if penetration > 0.0 and keep != 0.0:
+            self._plough(dyn, penetration, delta_t, [
+                c.normal for c in contacts.values()
+                if c.kind == KIND_TERRAIN and not c.blocked])
+        for contact in bouncing:
+            self._bounce(dyn, contact)
         dyn.a += (dyn.speed - speed0) / delta_t
         for contact, closing in zip(contacts.values(), closings):
             try:
@@ -650,7 +968,87 @@ class Collisions:
             # Only boats and terrain together can undo each other's push.
             if not moved or len(self.sources) < 2:
                 break
-        return (lat, lon), step.heading, list(contacts.values()), void
+        return (lat, lon), step.heading, list(contacts.values()), void, step
+
+    def _restitution(self, contact):
+        """Return the restitution that applies to a contact (0: none)."""
+        if contact.point is None:
+            return 0.0
+        if contact.kind == KIND_BOAT:
+            return self.boat_restitution
+        if contact.kind == KIND_OBJECT:
+            return self.object_restitution
+        return 0.0
+
+    def _plough(self, dyn, penetration, delta_t, normals):
+        """Slow a boat whose keel is ``penetration`` m in the bottom.
+
+        The keel ploughs a furrow that deep: the deceleration is
+        ``grounding_drag * penetration * |V|``, along the water velocity
+        ``V = (speed, sway)`` and against it whichever way the boat moves (a
+        viscous bottom: the drag grows with how much bottom the keel moves
+        and how fast). At a steady penetration the speed then falls linearly
+        with the distance ploughed, ``dv/dx = -grounding_drag *
+        penetration``, so a boat stops within a definite distance, a longer
+        one the faster it came. Integrated implicitly (the velocity divided by
+        ``1 + dt * drag * penetration``): it shrinks and never reverses, at
+        any step length, and it vanishes at rest, so any thrust moves a
+        grounded boat.
+
+        The contacts' ``normals`` point toward deeper water. Moving that way
+        (backing out, every normal at or below 90 degrees off the velocity)
+        the keel slides back along the furrow it ploughed: the drag is
+        ``grounding_backing_factor`` of the full one. Moving up the slope
+        under ``grounding_crawl_speed`` the keel digs in and the boat stops;
+        the thrust starts it again on the next step, so it can only creep
+        further in, and the wall at ``grounding_stop_depth`` (or dry ground)
+        holds it.
+        """
+        speed, sway = dyn.speed, getattr(dyn, 'sway', 0.0)
+        if speed == 0.0 and sway == 0.0:
+            return
+        heading = dyn.heading
+        east = speed * math.sin(heading) + sway * math.cos(heading)
+        north = speed * math.cos(heading) - sway * math.sin(heading)
+        uphill = any(east * n[0] + north * n[1] < 0.0 for n in normals)
+        drag = self.grounding_drag
+        if not uphill:
+            drag *= self.grounding_backing_factor
+        shrink = 1.0 + delta_t * drag * penetration
+        speed, sway = speed / shrink, sway / shrink
+        if uphill and math.hypot(speed, sway) < self.grounding_crawl_speed:
+            speed, sway = 0.0, 0.0
+            if hasattr(dyn, 'nomoto_yaw_rate'):
+                dyn.nomoto_yaw_rate = 0.0
+        dyn.speed = speed
+        if hasattr(dyn, 'sway'):
+            dyn.sway = sway
+
+    def _bounce(self, dyn, contact):
+        """Apply a restitution impulse to ``dyn`` (and the other boat)."""
+        e = self._restitution(contact)
+        max_spin = math.radians(self.max_spin_rate)
+        bodies = [_Body(dyn, contact.point, 1.0, contact.normal, max_spin)]
+        if contact.kind == KIND_BOAT:
+            other = self.dynamics.get(contact.other)
+            if other is None or other is dyn:
+                return
+            east, north = offset_en(other.latitude, other.longitude,
+                                    dyn.latitude, dyn.longitude)
+            point = (contact.point[0] + east, contact.point[1] + north)
+            bodies.append(
+                _Body(other, point, -1.0, contact.normal, max_spin))
+        for body in bodies:
+            if not body.usable:
+                self._warn_once(
+                    ('mass', body.dyn.name),
+                    'asv_sim platform {!r}: mass {!r} cannot take a contact '
+                    'impulse; it does not bounce'.format(
+                        body.dyn.name, body.dyn.model.mass))
+                return
+        if impulse(bodies, contact.normal, e, self.bounce_min_speed,
+                   max_spin):
+            self.bounces += 1
 
     def _warn_void(self, dyn):
         self._warn_once(

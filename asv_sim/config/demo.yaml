@@ -19,9 +19,11 @@
 # at about 0.8 of the peak acceleration at top speed (it fades with speed
 # squared, so the stick pulled back is the real brake), a fast rpm slew, a
 # 30 deg/s rudder slew and a short, speed-scaled yaw lag (Nomoto: the turn
-# builds up in about 1 s at 10 m/s once the rudder is over), and a boat that
-# touches the shore stops dead
-# (collision.stop_on_terrain) instead of sliding along it.
+# builds up in about 1 s at 10 m/s once the rudder is over). The boats are
+# bumper boats (they bounce off each other and off piers, and an off-centre
+# hit spins them) and a keel that runs onto a shoal crunches to a stop in the
+# mud (soft grounding); dry land still stops a boat dead
+# (collision.stop_on_terrain) instead of letting it slide along it.
 # Every key here is a declared Model parameter, so it can be changed live with
 #   ros2 param set /asv_sim models.demo.<name> <value>
 # (Dynamics reads the Model attributes on every update). asv_sim/test/
@@ -156,7 +158,62 @@ asv_sim:
     # cw4.yaml. A boat grounds where grid depth + tide is less than the draft.
     # A boat that touches the shore stops dead (any angle) rather than
     # sliding along it at speed, which at 100 m/s looked like no collision.
+    # With the soft grounding below that is dry ground and a keel deeper in
+    # the mud than grounding_stop_depth; shallower, the keel ploughs.
     collision.stop_on_terrain:          true
+
+    # Bumper boats (all live: ros2 param set /asv_sim collision.<name> <value>).
+    # A boat-to-boat contact is an impulse along the contact normal with this
+    # coefficient of restitution (0 = the old blocking, 1 = elastic), between
+    # the two hulls' masses, with the yaw kick of an off-centre contact point
+    # (hull-rectangle yaw inertia m (L^2 + B^2) / 12, put into the Nomoto yaw
+    # state, which then decays with its own time constant, at most 2 s). A
+    # charted object (pier, pile) is immovable and less bouncy: piers feel
+    # solid. Under bounce_min_speed a contact is inelastic, so a boat held
+    # against a hull or a pier by its thrust rests there (and pushes a boat
+    # along) instead of bouncing on every step. max_spin_rate bounds the yaw
+    # rate one impact may add. Offline (asv_sim/README.md, "Bumper boats"; real
+    # Dynamics and Collisions with this file, a stopped target, 30 Hz), just
+    # after the hit:
+    #   in line, bow into the stern: 10 m/s -> rammer 1.4, target 8.2 m/s;
+    #     30 m/s -> 4.3 and 24.2 (kinetic energy x 0.67);
+    #   T-bone, centred, 30 m/s: rammer 4.3, target shoved sideways at 22.8
+    #     m/s (its sideslip turns that toward its bow and the drift drag eats
+    #     it: 2 m/s left after 4 s);
+    #   45 deg onto the target's side 5 m aft of its centre, 30 m/s: rammer
+    #     glances off at 20.7 m/s spinning 38 deg/s (46 at the peak), target
+    #     12.5 m/s at 28 deg/s; at 10 m/s 7.0 m/s and 14 deg/s;
+    #   a hull glancing a pier at 15 deg, 10 m/s: leaves at 4.4 m/s turned 14
+    #     deg away; at 45 deg and 30 m/s it runs on along the pier at 23 m/s
+    #     (spun 69 deg/s at the peak).
+    collision.boat_restitution:         0.7
+    collision.object_restitution:       0.4
+    collision.max_spin_rate:            90.0      # deg/s
+    collision.bounce_min_speed:         1.0       # m/s
+
+    # Soft grounding: where grid depth + tide is less than the draft but not
+    # dry, the keel ploughs the bottom instead of stopping the boat: a
+    # deceleration of grounding_drag * penetration * speed against the motion
+    # (penetration = draft - water depth, metres), so the speed falls linearly
+    # with the distance ploughed; a quarter of that (grounding_backing_factor)
+    # backing out down the slope along the furrow. Moving up the slope slower
+    # than grounding_crawl_speed it stops, and a keel deeper than
+    # grounding_stop_depth (or dry ground, or no data) is a wall that stops it
+    # dead as before (stop_on_terrain). The drag vanishes at rest, so reverse
+    # always backs a boat out. The AGROUND event fires once, where the keel
+    # first touches. Offline, from first contact (draft 0.4 m):
+    #   1 % shoal, stick released: 9 m/s -> stopped in 12.9 m (3.6 s), 28.5 m/s
+    #     -> 24.9 m (2.8 s), keel 0.13 and 0.26 m in the mud; stick held
+    #     forward it ploughs on to the wall (30 m in, keel 0.3 m);
+    #   10 % shoal (the mud is 3 m wide): 9 to 28.5 m/s -> 1.8 to 2.8 m, a
+    #     crunch against the wall;
+    #   afloat again after full reverse in 1 to 3 s, after the watchdog's half
+    #     reverse in 2 to 8 s.
+    collision.soft_grounding:           true
+    collision.grounding_drag:           6.0       # 1/(m s): per metre of keel in the mud, per m/s
+    collision.grounding_backing_factor: 0.25      # of the drag, backing out down the slope
+    collision.grounding_stop_depth:     0.3       # m of keel in the mud: a wall again
+    collision.grounding_crawl_speed:    0.5       # m/s
     # length and beam are also what CAMP draws (demo_boats_launch.py reads them
     # for platform_sender). Contact is checked every half beam along a step, so
     # a 15 m beam means 7.5 m hops; the hull capsule is wider than a hop, so a
