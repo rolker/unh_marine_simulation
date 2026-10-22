@@ -168,6 +168,148 @@ class ExitGuard:
             self._hard_exit(EXIT_GUARD_STATUS)
 
 
+# The tick watchdog. A tick does only non-blocking work and takes milliseconds; the longest
+# legitimate one (a group with dozens of lifecycle nodes starting: one client created per
+# service, graph queries over ~100 processes) stays well under a second even under load.
+# TICK_STALL_S is 300 tick periods: no real tick comes near it, and it is shorter than an
+# operator waits before giving up on a stop. FREEZE_LIMIT_S bounds a process in which no
+# Python runs at all (a thread holding the GIL inside a C call); a running interpreter
+# switches threads every few milliseconds, so this never happens to a working manager.
+TICK_STALL_S = 30.0
+FREEZE_LIMIT_S = 30.0
+WATCH_PERIOD_S = 1.0
+
+
+class TickWatchdog:
+    """
+    Watch the manager's executor callbacks (the tick) from a thread of its own.
+
+    Seen 2026-10-22: the tick sat in Fast DDS (``destroy_client``) for over 28 minutes while
+    every group was being stopped. The main thread waited for a shutdown that only the tick
+    requests, nothing armed the exit guard, and no signal ended the process. Two layers:
+
+    * A callback running longer than ``stall_limit`` is reported once, with every thread's
+      stack. If the manager is ending (``ending()``: every group is to be stopped, or the
+      launch is shutting down), the launch shutdown the tick would have requested is
+      requested from here and the exit guard is armed, so the process ends within
+      ``TEARDOWN_GRACE_S``. If it is not, the groups keep running: they are launch's, not
+      the tick's, and a demo with a stuck manager is better than no demo. ctrl-c, closing
+      the terminal or a ``kill`` still stops everything (the signal path needs no tick), and
+      a stop that becomes due later in the same stall is acted on then.
+    * A C call that holds the GIL stops every Python thread: this one, the exit guard's
+      timer and every signal handler. rclpy's ``destroy_client`` most likely does (its
+      binding releases nothing), which is why the process of 2026-10-22 answered neither
+      ctrl-c, nor a closed terminal, nor SIGTERM, and its guard never fired.
+      Only C keeps running then, so this thread keeps a ``faulthandler`` deadline of
+      ``freeze_limit`` pushed forward on every check: when no Python has run for that
+      long, faulthandler's own thread prints every stack and ends the process (status 1)
+      without the GIL. The reaper (``reaper.py``) then stops what the groups left running.
+    """
+
+    def __init__(self, guard: Optional[ExitGuard], request_stop: Callable[[], None],
+                 ending: Callable[[], bool], stall_limit: Optional[float] = None,
+                 freeze_limit: Optional[float] = None, period: Optional[float] = None,
+                 clock: Callable[[], float] = time.monotonic,
+                 dump: Optional[Callable[[], None]] = None,
+                 log: Optional[Callable[[str], None]] = None,
+                 freeze_arm: Optional[Callable[[float], None]] = None,
+                 freeze_cancel: Optional[Callable[[], None]] = None):
+        self._guard = guard
+        self._request_stop = request_stop
+        self._ending = ending
+        self.stall_limit = TICK_STALL_S if stall_limit is None else stall_limit
+        self.freeze_limit = FREEZE_LIMIT_S if freeze_limit is None else freeze_limit
+        self._period = WATCH_PERIOD_S if period is None else period
+        self._clock = clock
+        self._dump = dump or (lambda: faulthandler.dump_traceback(all_threads=True))
+        self._log = log or LOG.error
+        self._freeze_arm = freeze_arm or (
+            lambda seconds: faulthandler.dump_traceback_later(seconds, exit=True))
+        self._freeze_cancel = freeze_cancel or faulthandler.cancel_dump_traceback_later
+        self._busy_since: Optional[float] = None
+        self._reported: Optional[float] = None     # _busy_since of the stall reported
+        self.stalls = 0
+        self.stopped_a_stuck_tick = False
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    # called on the executor thread, around every callback: two assignments, no lock
+    def busy(self) -> None:
+        self._busy_since = self._clock()
+
+    def idle(self) -> None:
+        self._busy_since = None
+
+    def start(self) -> None:
+        self._freeze_arm(self.freeze_limit)
+        self._thread = threading.Thread(target=self._run, name='tick-watchdog', daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Stop watching (the exit is complete) and drop the freeze deadline."""
+        self._stop.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=2.0)
+        self._freeze_cancel()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._period):
+            try:
+                self.check()
+            except Exception:  # noqa: B902  the watchdog must outlive anything it reports
+                pass
+
+    def _say(self, text: str) -> None:
+        try:
+            self._log(text)
+        except Exception:  # noqa: B902  stderr may be a closed terminal
+            pass
+
+    def _is_ending(self) -> bool:
+        try:
+            return bool(self._ending())
+        except Exception:  # noqa: B902  read across threads; unknown means "not ending"
+            return False
+
+    def check(self) -> None:
+        """One look at the tick (the thread calls this every period)."""
+        if self._stop.is_set():
+            return
+        self._freeze_arm(self.freeze_limit)
+        since = self._busy_since
+        now = self._clock()
+        if self._reported is not None and since != self._reported:
+            self._say('the stuck manager callback returned (it ran for at least %.0f s)'
+                      % (now - self._reported - self._period))
+            self._reported = None
+        if since is None or now - since < self.stall_limit:
+            return
+        ending = self._is_ending()
+        if self._reported != since:
+            self._reported = since
+            self.stalls += 1
+            self._say("the manager's tick has been running for %.0f s (limit %.0f s): it is "
+                      "stuck; every thread's stack follows" % (now - since, self.stall_limit))
+            try:
+                self._dump()
+            except Exception:  # noqa: B902
+                pass
+            if not ending:
+                self._say('no stop is due, so the groups keep running without their manager '
+                          '(no status, no commands); ctrl-c or closing this window still '
+                          'stops everything')
+        if ending and not self.stopped_a_stuck_tick:
+            self.stopped_a_stuck_tick = True
+            self._say('a stop is due and the tick that would finish it is stuck: shutting '
+                      'the launch down from the watchdog; the process ends within %.0f s'
+                      % TEARDOWN_GRACE_S)
+            if self._guard is not None:
+                self._guard.arm(TEARDOWN_GRACE_S, 'within %.0f s of a stuck tick during the '
+                                'stop' % TEARDOWN_GRACE_S)
+            threading.Thread(target=self._request_stop, name='stuck-tick-stop',
+                             daemon=True).start()
+
+
 def shutdown_if_running(service: launch.LaunchService) -> bool:
     """
     Shut the launch service down; return False (and do nothing) if its loop is not running yet.
@@ -567,6 +709,7 @@ class ManagerNode(Node):
         self._last_published = ''
         self._last_publish_time = 0.0
         self._finished = False
+        self.watchdog: Optional[TickWatchdog] = None
         self.core.begin()
         self.create_timer(TICK_PERIOD, self._tick)
 
@@ -575,6 +718,16 @@ class ManagerNode(Node):
         (logger.error if 'FAILED' in text else logger.info)(text)
 
     def _on_command(self, message: String) -> None:
+        watchdog = self.watchdog
+        if watchdog is not None:
+            watchdog.busy()
+        try:
+            self._handle_command(message)
+        finally:
+            if watchdog is not None:
+                watchdog.idle()
+
+    def _handle_command(self, message: String) -> None:
         try:
             try:
                 parsed = json.loads(message.data)
@@ -599,6 +752,16 @@ class ManagerNode(Node):
                 self.core.on_process_exited(group, pid, name, code, respawning)
 
     def _tick(self) -> None:
+        watchdog = self.watchdog
+        if watchdog is not None:
+            watchdog.busy()
+        try:
+            self._tick_once()
+        finally:
+            if watchdog is not None:
+                watchdog.idle()
+
+    def _tick_once(self) -> None:
         try:
             self._drain()
             self.core.tick()
@@ -694,6 +857,15 @@ def run_manager(spec: ManagerSpec, node_environment: Optional[Dict[str, str]] = 
     reaper_process = start_reaper(runner.instance)   # noqa: F841  held for its pipe
     # `kill -USR1 <pid>` prints every thread's stack to stderr (a hung shutdown is diagnosable).
     faulthandler.register(signal.SIGUSR1, all_threads=True)
+
+    def request_stop() -> None:     # from the watchdog: retried until the loop takes it
+        end = time.monotonic() + TEARDOWN_GRACE_S
+        while not shutdown_if_running(service) and time.monotonic() < end:
+            time.sleep(0.2)
+
+    watchdog = TickWatchdog(guard, request_stop, lambda: node.core.ending)
+    node.watchdog = watchdog
+    watchdog.start()
     # launch records a SIGTERM handler but leaves the OS disposition at its default, so a
     # plain `kill` (what systemd sends) ends the process at once and orphans every group, and
     # a closed terminal (SIGHUP) does the same. A Python-level handler makes the signal
@@ -705,8 +877,9 @@ def run_manager(spec: ManagerSpec, node_environment: Optional[Dict[str, str]] = 
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, handler)
     signal.signal(signal.SIGINT, make_interrupt_handler(service, guard))
+    code = 1
     try:
-        return service.run(shutdown_when_idle=False)
+        code = service.run(shutdown_when_idle=False)
     finally:
         # the loop has ended: whatever the teardown below waits on, the process ends in time
         guard.arm(TEARDOWN_GRACE_S, 'within %.0f s of the launch loop ending' % TEARDOWN_GRACE_S)
@@ -717,9 +890,21 @@ def run_manager(spec: ManagerSpec, node_environment: Optional[Dict[str, str]] = 
             LOG.warning('the manager thread is still inside a callback; not waiting for it')
         spinner.join(timeout=5.0)
         if spinner.is_alive():
-            LOG.warning('the manager thread did not stop; leaving its node undestroyed')
-        else:
-            node.destroy_node()
-        if rclpy.ok() and not spinner.is_alive():
+            # Interpreter finalization would destroy the rclpy objects the stuck thread holds
+            # (Fast DDS again, and nothing bounds it once the guard's timer can no longer
+            # run): leave now, with the guard's status. The caller's own cleanup is skipped.
+            LOG.error('the manager thread is stuck in a callback: ending the process now')
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    stream.flush()
+                except Exception:  # noqa: B902  a closed terminal
+                    pass
+            os._exit(EXIT_GUARD_STATUS)
+        node.destroy_node()
+        if rclpy.ok():
             rclpy.shutdown()
+        watchdog.stop()
         guard.disarm()
+    if watchdog.stopped_a_stuck_tick and code == 0:
+        code = EXIT_GUARD_STATUS        # a run the watchdog had to end did not end cleanly
+    return code
