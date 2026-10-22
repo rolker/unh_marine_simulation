@@ -17,6 +17,7 @@ install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 install(PROGRAMS
   scripts/check_multi_boat_graph.py
+  scripts/demo_ais.py
   scripts/demo_boat_keeper.py
   scripts/demo_boats_selftest.py
   scripts/demo_manager.py
@@ -42,6 +43,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_demo_zmq_ports test/test_demo_zmq_ports.py)
   ament_add_pytest_test(test_watchdog_core test/test_watchdog_core.py)
   ament_add_pytest_test(test_demo_watchdog test/test_demo_watchdog.py)
+  ament_add_pytest_test(test_demo_ais test/test_demo_ais.py)
   ament_add_pytest_test(test_demo_boats_selftest test/test_demo_boats_selftest.py)
   ament_add_pytest_test(test_demo_manager test/test_demo_manager.py)
   # host-only and slow (about two minutes): the default 60 s CTest timeout would kill it
