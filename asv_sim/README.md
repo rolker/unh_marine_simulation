@@ -156,7 +156,14 @@ sideslip only.
 | `max_lateral_acceleration` | `0.0` m/s^2 | 0 to 1000 | Largest hull side force per unit mass; 0 = no sideslip, the velocity always along the heading (the historical model, unchanged) |
 | `drift_drag_coefficient` | `0.0` 1/s | 0 to 100 | Extra deceleration per m/s of sway, along the velocity; only acts with sideslip |
 
-Both are validated (finite, >= 0) and live.
+Both are validated (finite, >= 0) and live. Only the demo (`demo.yaml`) sets
+them: 5 m/s^2 (the path curves at most about 29 deg/s at 10 m/s, 14 at 20, 8 at
+35) and 1.0/s (sideways motion four times as draggy as forward). Offline, 5 s of
+full rudder from a steady straight run, at the throttle that held it: from
+10 m/s the boat ends at 8.1 m/s gripping on a 15 m radius; from 20 m/s at
+9.6 m/s, drift 15 deg (42 at the peak); from 35 m/s at 13.5 m/s, drift 34 deg
+(60 at the peak), having lost 14 m/s in the first 1.5 s. Without sideslip all
+three keep their speed on a 15 m radius (140 deg/s at 35 m/s).
 
 ## Attitude: waves, heel and trim
 
@@ -200,8 +207,8 @@ in degrees (trim bow-up positive) beside `wave_roll` and `wave_pitch`.
 | `trim_time_constant` | `0.5` s | 0 to 60 | Lag of the trim behind its target; 0 = at once |
 | `max_trim` | `20.0` deg | 0 to 60 | Clamp on the trim target, either way |
 
-The demo sets `heel_factor` 0.5 with `max_heel` 25: at its 30 deg/s turn cap
-that is 14 deg of heel at 10 m/s and the clamp from 30 m/s up; `trim_factor`
+The demo sets `heel_factor` 0.5 with `max_heel` 25: with its 5 m/s^2 side force
+the heel is at most 0.5 x atan(5 / 9.8) = 13.5 deg at any speed; `trim_factor`
 0.1 (about 4.6 deg under the 10 m/s2 launch (0.1 x atan(10 / 9.8))) and 3 deg of running trim. The
 sonar (`mbes_sim`) lays its swath with the true attitude and a short latency,
 so a hard turn's roll is what degrades the data, and smooth driving does not.

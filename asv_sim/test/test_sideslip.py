@@ -28,6 +28,7 @@ import rclpy
 import rclpy.node
 from rclpy.parameter import Parameter
 from rclpy.time import Time
+import yaml
 
 CONFIG = pathlib.Path(__file__).resolve().parents[1] / 'config'
 
@@ -121,6 +122,12 @@ def test_only_the_demo_opts_in(config):
     text = (CONFIG / config).read_text()
     assert 'max_lateral_acceleration' not in text
     assert 'drift_drag_coefficient' not in text
+
+
+def test_the_demo_opts_in():
+    params = yaml.safe_load((CONFIG / 'demo.yaml').read_text())['asv_sim']['ros__parameters']
+    assert params['models.demo.max_lateral_acceleration'] > 0.0
+    assert params['models.demo.drift_drag_coefficient'] > 0.0
 
 
 # Recorded before the sideslip existed (float.hex of latitude, longitude,
