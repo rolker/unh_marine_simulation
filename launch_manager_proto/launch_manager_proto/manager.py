@@ -45,7 +45,9 @@ from collections import deque
 import faulthandler
 import json
 import os
+import secrets
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -73,6 +75,9 @@ from std_msgs.msg import String
 
 LOG = launch.logging.get_logger('launch_manager_proto')
 GROUP_ENV = 'LAUNCH_MANAGER_GROUP'
+# Unique to one manager process: what its reaper stops once it is gone (another manager on the
+# same host, a test's for example, is never touched).
+INSTANCE_ENV = 'LAUNCH_MANAGER_INSTANCE'
 TICK_PERIOD = 0.1
 
 
@@ -285,28 +290,32 @@ def launch_file_path(package: str, file: str) -> str:
     return path
 
 
-def group_description(spec: GroupSpec) -> launch.LaunchDescription:
+def group_description(spec: GroupSpec, instance: str = '') -> launch.LaunchDescription:
     """
     Build the description injected for a group.
 
     The group's own environment tag is set in a scoped group, so every process the included
     launch file starts carries ``LAUNCH_MANAGER_GROUP=<name>`` and its start/exit events can be
-    attributed without guessing from pids or names.
+    attributed without guessing from pids or names. ``instance`` (``LAUNCH_MANAGER_INSTANCE``)
+    names the manager process, for its reaper.
     """
     arguments = {name: launch_argument_text(a.default) for name, a in spec.arguments.items()}
     include = IncludeLaunchDescription(
         AnyLaunchDescriptionSource(
             launch_file_path(spec.package, spec.file) if spec.package else spec.file),
         launch_arguments=arguments.items())
-    return launch.LaunchDescription([
-        GroupAction([SetEnvironmentVariable(GROUP_ENV, spec.name), include], scoped=True)])
+    tags = [SetEnvironmentVariable(GROUP_ENV, spec.name)]
+    if instance:
+        tags.append(SetEnvironmentVariable(INSTANCE_ENV, instance))
+    return launch.LaunchDescription([GroupAction(tags + [include], scoped=True)])
 
 
 class LaunchRunner(mc.Runner):
     """Runs groups on a shared ``LaunchService`` and reports process events as a queue."""
 
-    def __init__(self, service: launch.LaunchService):
+    def __init__(self, service: launch.LaunchService, instance: Optional[str] = None):
         self._service = service
+        self.instance = instance or '%d-%s' % (os.getpid(), secrets.token_hex(4))
         self.events: Deque[Tuple[str, str, int, str, Optional[int], bool]] = deque()
         self._releases: Dict[str, List[threading.Event]] = {}
         self._threads: List[threading.Thread] = []
@@ -423,7 +432,7 @@ class LaunchRunner(mc.Runner):
         ])
 
     def start(self, spec: GroupSpec) -> None:
-        description = group_description(spec)
+        description = group_description(spec, self.instance)
         if spec.lifecycle is not None:
             self._sole_writer.add(spec.name)
 
@@ -623,6 +632,27 @@ class ManagerNode(Node):
         self._status_pub.publish(message)
 
 
+def start_reaper(instance: str) -> Optional[subprocess.Popen]:
+    """
+    Start the reaper of this manager's leftovers (``reaper.py``); None if it cannot start.
+
+    It holds the read end of a pipe whose write end only this process has (the pipe is not
+    inherited by the groups' processes), so it learns of the manager's end however it comes.
+    The script is found beside this file's real path and never imported: a symlink install
+    that predates it lacks it, and that must cost the reaper, not the demo.
+    """
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'reaper.py')
+    try:
+        if not os.path.isfile(path):
+            raise OSError('%s is missing (rebuild the package)' % path)
+        return subprocess.Popen([sys.executable, '-I', path, '%s=%s' % (INSTANCE_ENV, instance)],
+                                stdin=subprocess.PIPE, close_fds=True)
+    except OSError as error:
+        LOG.warning('the reaper did not start (%s): a manager that is ended hard would '
+                    'leave its groups running' % error)
+        return None
+
+
 def run_manager(spec: ManagerSpec, node_environment: Optional[Dict[str, str]] = None) -> int:
     """
     Run the manager until every group has stopped or it is interrupted; return an exit code.
@@ -661,6 +691,7 @@ def run_manager(spec: ManagerSpec, node_environment: Optional[Dict[str, str]] = 
 
     spinner = threading.Thread(target=spin, name='rclpy', daemon=True)
     spinner.start()
+    reaper_process = start_reaper(runner.instance)   # noqa: F841  held for its pipe
     # `kill -USR1 <pid>` prints every thread's stack to stderr (a hung shutdown is diagnosable).
     faulthandler.register(signal.SIGUSR1, all_threads=True)
     # launch records a SIGTERM handler but leaves the OS disposition at its default, so a

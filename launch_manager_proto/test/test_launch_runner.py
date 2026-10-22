@@ -234,7 +234,8 @@ def test_change_state_handlers_of_a_lifecycle_group_are_not_registered():
 
 def test_start_marks_only_lifecycle_groups_as_sole_writer(monkeypatch):
     from launch_manager_proto.config import LifecycleSpec
-    monkeypatch.setattr(manager, 'group_description', lambda spec: launch.LaunchDescription([]))
+    monkeypatch.setattr(manager, 'group_description',
+                        lambda spec, instance='': launch.LaunchDescription([]))
     context = FakeContext()
 
     class Service:
@@ -304,7 +305,8 @@ def test_the_group_session_keeps_no_output_or_process_collectors():
 
 def test_a_stopped_groups_holder_thread_ends_and_a_restart_gets_a_new_one(monkeypatch):
     import contextlib
-    monkeypatch.setattr(manager, 'group_description', lambda spec: launch.LaunchDescription([]))
+    monkeypatch.setattr(manager, 'group_description',
+                        lambda spec, instance='': launch.LaunchDescription([]))
     log = []
 
     @contextlib.contextmanager
