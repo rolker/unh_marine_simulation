@@ -562,7 +562,7 @@ The venue is Portsmouth Harbour. The simulated multibeams sample the demo truth 
 | `tide_speed_factor` | `248` | Multiplier on the tidal constituent speeds. 248 = one M2 cycle every 3.0 minutes (M2 is 28.984 degrees per hour, a 745.2 minute cycle; 745.2 / 248 = 3.005 min), so an audience sees a whole tide; 10 = about 75 minutes; 1 = real time; 0 = a frozen tide. A 3 minute tide floods and dries the flats of the truth grid in that rhythm (a boat grounds where depth plus tide is under its draft); the boat keeper and the joystick watchdog do not look at the tide; the rqt tide panel shows the cycle. |
 | `current_speed` | `0.0` | Water current in m/s. `asv_sim` itself defaults to 1.0 m/s toward 090, which drifts an undriven boat east at about 2 knots. |
 | `mbes_grid_file` | empty | Ground-truth bathymetry the simulated multibeams sample. Empty means `$MBES_DEMO_GRID`, else `~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif` when it exists, else `mbes_sim/data/US5NH02M.tiff` (the launch prints which and why, on stderr). An explicit path must be a file. |
-| `ping_interval` | `0.2` | Seconds between simulated multibeam pings. |
+| `ping_interval` | `0.1` | Seconds between simulated multibeam pings (10 Hz: a ping every 2 m, one CUBE cell, up to 20 m/s; faster driving leaves visible gaps, on purpose). |
 | `beam_count` | `60` | Beams per ping. At the demo's 2 m CUBE cells a 150 degree swath is about 96 m wide in 13 m of water, so 60 beams is 1.6 m across-track spacing, still finer than a cell everywhere shallower than about 25 m, and it halves the sounding rate into the one CUBE. |
 | `attitude_latency` | `0.1` | Seconds the attitude and heading `mbes_sim` lays its swath from lag the truth (its `attitude_latency`; 0 = none, must not be negative). The sonar is positioned from the simulator's true pose (`<boat>/sim/truth_pose`, every dynamics update, 30 Hz in the demo) while the navigation fixes come every 3rd update (10 Hz, `asv_sim` `nav_update_divisor`): the soundings projection sees only the fixes and interpolates between them, so a hard turn at speed costs data quality through navigation error, and with a latency the outer beams move by about yaw rate times latency times range. |
 | `sonar_max_range` | `120.0` | Metres: a beam whose range to the seabed is longer is dropped by `mbes_sim` (`max_range`), and `detections_to_pointcloud` drops a detection beyond the same range (`maximum_range`, whose own default is 12000 m; `minimum_range` stays at its default of 0). At 150 degrees the outer beam is 75 degrees from the vertical and the heel of up to 25 degrees in a turn tilts one edge of the fan to the horizon: the beams just inside it, at 80 to 89 degrees, reach the seabed hundreds of metres out and land stray soundings. 120 m keeps every beam to about 80 degrees in 20 m of water and about 84 in 13 m. Must be positive. |
@@ -965,7 +965,7 @@ costmap's 1 Hz / 1 Hz (each global update inflates the whole 2.6 million cell wi
 40 m; its publish is 2.6 million cells on the wire per boat per second, and nothing but a
 viewer reads it, so `publish_frequency` 0.2 is free), `expected_planner_frequency` (0.2 Hz,
 already low), the fused CUBE's `grid_publish_interval` (0.5 s in `demo_cube_launch.py`, a
-few hundred milliseconds of CPU per publish), the sonars' `ping_interval` (0.05 s; 20 Hz
+few hundred milliseconds of CPU per publish), the sonars' `ping_interval` (0.1 s; 10 Hz
 x 60 beams x 4 boats into one CUBE) and `asv_sim`'s `update_rate` (30 Hz in `demo.yaml`)
 with its `nav_update_divisor`. Measure before turning any of them: the first one to try is
 the global costmap's publish rate, the last the controller's.
@@ -1433,8 +1433,15 @@ buoys, beacons, rocks, wrecks of the S-57 cells in `asv_sim/enc`) block the boat
   then has to exit by itself; since 2026-10-21 an exit guard ends it within 20 s of every
   group being stopped (45 s after a signal or once the launch loop has ended), printing every
   thread's stack first and exiting 3, so the lock (an `flock`, released with the process) is
-  never held by a hung manager. A second SIGINT or SIGTERM to the manager ends it at once.
-  `kill -USR1 <manager pid>` prints the stacks of a manager that is still running.
+  never held by a hung manager. A second SIGTERM to the manager ends it at once. Since
+  2026-10-22 a manager whose own thread is stuck (seen: 28 minutes inside Fast DDS after the
+  nav2 containers were killed) is ended too: within about 30 s of the stall during a stop
+  (exit 3), or 30 s after no Python could run at all (exit 1, faulthandler's
+  `Timeout (0:00:30)!` dump), and whatever its groups left running is stopped by its reaper.
+  `kill -USR1 <manager pid>` prints the stacks of a manager that is still running. Everything
+  `run_demo.sh` and the manager print is also in
+  `~/.local/state/marine_simulation_demo/console/run-*.log` (the last 20 runs; the path is
+  the first line printed).
 
 ### Known limits
 

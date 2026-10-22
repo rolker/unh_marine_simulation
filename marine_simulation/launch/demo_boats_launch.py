@@ -1006,8 +1006,12 @@ def generate_launch_description():
                 'Ground-truth bathymetry GeoTIFF sampled by the simulated multibeams. Empty '
                 '(default): $MBES_DEMO_GRID, else the demo truth grid at %s when it exists, '
                 'else the packaged 5 m chart grid.' % DEMO_GRID),
-        declare('ping_interval', TextSubstitution(text='0.2'),
-                'Seconds between simulated multibeam pings.'),
+        declare('ping_interval', TextSubstitution(text='0.1'),
+                'Seconds between simulated multibeam pings. 0.1 (10 Hz): along-track spacing is '
+                'speed times interval, so a boat leaves a ping every 2 m (one CUBE cell) up to '
+                '20 m/s and gaps open above that: driving flat out (40 m/s) shows the holes too '
+                'much speed leaves, on purpose. The sonars lay each ping from the truth pose of '
+                'asv_sim, so pings at the 10 Hz of the navigation fixes are still distinct.'),
         declare('beam_count', TextSubstitution(text='60'),
                 'Beams per simulated multibeam ping. At the demo cell size of 2 m a 150 degree '
                 'swath is about 96 m wide in 13 m of water, so 60 beams is 1.6 m across-track '

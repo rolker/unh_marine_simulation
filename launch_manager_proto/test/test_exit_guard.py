@@ -102,9 +102,31 @@ def test_a_failing_dump_still_ends_the_process():
     assert fake.exits == [manager.EXIT_GUARD_STATUS]
 
 
+def test_a_closed_terminal_does_not_keep_the_guard_from_ending_the_process(monkeypatch):
+    """The log, the dump and the flush all fail, as on a pty that is gone (EIO)."""
+    fake = _Fake()
+
+    class _GoneTerminal:
+        def write(self, text):
+            raise OSError(5, 'Input/output error')
+
+        def flush(self):
+            raise OSError(5, 'Input/output error')
+
+    def broken(*args):
+        raise OSError(5, 'Input/output error')
+
+    monkeypatch.setattr(manager.sys, 'stderr', _GoneTerminal())
+    guard = manager.ExitGuard(hard_exit=fake.hard_exit, dump=broken, log=broken)
+    guard.arm(0.1, 'x')
+    assert fake.exited.wait(5.0)
+    assert fake.exits == [manager.EXIT_GUARD_STATUS]
+
+
 class _Context:
     def __init__(self):
         self.events = []
+        self.asyncio_loop = None
 
     def emit_event_sync(self, event):
         self.events.append(event)
@@ -130,6 +152,31 @@ def test_the_first_signal_stops_and_arms_the_guard_the_second_ends_the_process()
     handler(signal.SIGTERM, None)
     assert fake.exits == [manager.EXIT_GUARD_STATUS]
     assert len(service.context.events) == 1       # not queued twice
+
+
+def test_ctrl_c_arms_the_guard_and_queues_the_stop_only_before_the_loop_runs():
+    import signal
+    fake = _Fake()
+    guard = _guard(fake)
+    service = _Service()
+    handler = manager.make_interrupt_handler(service, guard)
+    handler(signal.SIGINT, None)
+    assert guard.armed
+    assert len(service.context.events) == 1 and 'SIGINT' in service.context.events[0].reason
+    handler(signal.SIGINT, None)                # a second ctrl-c: nothing more, no hard exit
+    assert len(service.context.events) == 1 and fake.exits == []
+    guard.disarm()
+
+
+def test_ctrl_c_while_the_loop_runs_leaves_the_stop_to_launch():
+    import signal
+    fake = _Fake()
+    guard = _guard(fake)
+    service = _Service()
+    service.context.asyncio_loop = object()     # launch reads SIGINT from its wakeup fd
+    manager.make_interrupt_handler(service, guard)(signal.SIGINT, None)
+    assert guard.armed and service.context.events == []
+    guard.disarm()
 
 
 def test_the_guard_grace_covers_the_longest_orderly_teardown():

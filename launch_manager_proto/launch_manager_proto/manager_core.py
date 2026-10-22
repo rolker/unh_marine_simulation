@@ -182,6 +182,21 @@ class ManagerCore:
         # all-stopped manager must not exit under them. Cleared by START, SET_PROFILE or STOP,
         # and it lapses after HOLD_OPEN_SECONDS.
 
+    @property
+    def ending(self) -> bool:
+        """
+        Whether the manager is on its way out, whether or not its groups have stopped yet.
+
+        True once the launch is shutting down, or when the manager is set to exit with every
+        group to be stopped (and it is not held open for the operator's retry): the state in
+        which ``finished`` is only waiting for the stops to complete.
+        """
+        if self._shutting_down:
+            return True
+        held = self._hold_open and self._clock() < self._hold_open_until
+        return (self.spec.exit_when_all_stopped and self._began and not held and all(
+            g.desired == DESIRED_STOPPED for g in self._groups.values()))
+
     # -- starting up ------------------------------------------------------------------------
 
     def begin(self) -> None:
