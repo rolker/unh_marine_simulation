@@ -205,11 +205,28 @@
 # water, navigable at every tide, that the full-chord lines spend 17 % of their length in.
 # A boat that still runs aground (a terrain or charted-
 # object contact from asv_sim, or a line the navigator gives up within contact_window_s
-# of one) is recovered: helm in standby, mission cleared, recover_reverse_s of half reverse
-# (6 s: a 35 m hull at about 2.7 m/s2 astern backs off some 50 m), then the remaining lines
-# of the section, less the one it hit something on (until 2026-10-22 the whole section
-# again, from the first line, after every contact); a line that fails with nothing hit is
-# only logged: the behaviour tree records it failed and goes on to the next line, and the
+# of one) is recovered: helm in standby, mission cleared, reverse at recover_throttle until
+# the boat's position is on free water of the costmap map (a cell free_water_clearance_m, 0,
+# from any occupied or caution cell: past the 30 m caution band, which the planner plans from
+# at cost 0), for at least recover_reverse_s and at most recover_max_reverse_s, then
+# recover_hold_s of zero helm, then the remaining lines of the section, less the one it hit
+# something on (until 2026-10-22 the whole section again, from the first line, after every
+# contact). Until 2026-10-22 the reverse was a fixed 6 s of half reverse (about 27 m in open
+# water, asv_sim offline, not the 50 m this file said), and with asv_sim's soft grounding (the keel ploughs 13 to 30 m into a gentle shoal)
+# that often left the boat inside the map's obstacles, where nav2's planner refuses to plan:
+# a boat at 14:40 on 2026-10-22 failed 7 of 9 lead-in transits in a row ('Failed to create
+# plan with tolerance of: 1.5') and was teleported. Full reverse (-1.0): afloat again in 1 to
+# 3 s from a 25 to 30 m plough (half: 2 to 8 s), then 60 m astern (up to 30 m of plough and
+# the 30 m band) in 4.4 s from rest (half: 9.7 s), so a boat is back on free water in about 6
+# to 8 s, well inside the 20 s cap (half reverse would come close to it); the price is speed astern, about 23 m/s when the
+# reverse stops, and some 40 m more astern during the 3 s hold (half: 9 m/s, 17 m), into the
+# water the boat came in through. The 3 s minimum is the old 6 s of half reverse in distance
+# (about 30 m) and covers the refloat; it is also the fixed time without a free-water answer
+# (no map, no recent position). A reverse that reaches the cap off free water spends one more
+# recovery. The same check runs before every send: a boat a visitor drove into the mud
+# (2026-10-22: about 2 minutes on the bottom in manual, then every transit failed at
+# the hand-over) is backed out first, as a recovery, before its lines go out. A line that
+# fails with nothing hit is only logged: the behaviour tree records it failed and goes on to the next line, and the
 # watchdog's old resend of the whole section on every such failure left a boat at 0 of
 # 12 lines after five minutes (2026-10-22) (a blind reverse with nothing hit backed a boat
 # into the piers by the starting line, run 10 of 2026-10-21); at most recover_max (6)
@@ -251,7 +268,11 @@
     shore_margin_m: 50.0
     map_clearance_m: 120.0
     line_end_clearance_m: 10.0
-    recover_reverse_s: 6.0
+    recover_reverse_s: 3.0
+    recover_max_reverse_s: 20.0
+    recover_throttle: -1.0
+    recover_hold_s: 3.0
+    free_water_clearance_m: 0.0
     recover_max: 6
     contact_window_s: 10.0
     teleport_when_stuck: true

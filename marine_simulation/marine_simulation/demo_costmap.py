@@ -609,3 +609,27 @@ class MapClearance:
         """Return True where the map is free with the clearance to spare; False off the map."""
         where = self.cell(lat, lon)
         return where is not None and not bool(self.blocked[where])
+
+    def distance_to_navigable(self, lat: float, lon: float,
+                              search_m: float = 250.0) -> Optional[float]:
+        """
+        Return the distance in metres from a point's cell to the nearest navigable cell.
+
+        0 on a navigable cell; ``None`` off the map or with none within ``search_m`` (a
+        square window around the cell, so the lookup stays cheap enough for every tick).
+        Centre to centre of the cells, so good to a cell: the watchdog's "x m to go".
+        """
+        where = self.cell(lat, lon)
+        if where is None:
+            return None
+        if not self.blocked[where]:
+            return 0.0
+        n = max(1, int(math.ceil(search_m / self.resolution_m)))
+        row, col = where
+        top, left = max(0, row - n), max(0, col - n)
+        window = self.blocked[top:row + n + 1, left:col + n + 1]
+        free = np.argwhere(~window)
+        if free.size == 0:
+            return None
+        d = np.hypot(free[:, 0] + top - row, free[:, 1] + left - col).min()
+        return float(d * self.resolution_m)

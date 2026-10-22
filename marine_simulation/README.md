@@ -1290,9 +1290,17 @@ What the watchdog does about the things that go wrong:
   contact of this boat on `/asv_sim/collisions` (or a line the navigator records failed
   within `contact_window_s`, 10 s, of such a contact: the boat is held by what it hit), the
   watchdog puts the helm in `standby` (neither the pad nor nav2 drives), clears the mission,
-  gives `asv_helm` half reverse on `marine/control/helm` for `recover_reverse_s` (6 s: a 35 m
-  hull at about 2.7 m/s² astern backs off some 50 m; a message every tick since the simulator
-  forgets a helm after 0.5 s), then announces `autonomous` and sends the REMAINING lines of
+  and gives `asv_helm` reverse on `marine/control/helm` (`recover_throttle`, the demo: -1.0,
+  full; a message every tick since the simulator forgets a helm after 0.5 s) until the boat's
+  position (`sensors/nav/position`, a fix no older than 2 s) is on free water of the costmap
+  map (`costmap_yaml`, a cell `free_water_clearance_m`, 0, from any occupied or caution cell:
+  past the 30 m caution band, so nav2's planner can plan from it), for at least
+  `recover_reverse_s` (3 s) and at most `recover_max_reverse_s` (20 s). The log says
+  `backing off until free water (x m to go ...)`, then `back on free water after x s of
+  reverse` or, at the cap, `giving up the reverse`; a cap spends one more recovery. Without a
+  map or a fix the reverse is the fixed `recover_reverse_s`. Then `recover_hold_s` (3 s) of
+  zero helm, so the boat settles astern of what it hit, then it announces `autonomous` and
+  sends the REMAINING lines of
   the section: those not done yet, as they were planned (same ends, same order), less the line
   the boat hit something on, which counts as failed (re-running it sends the boat back onto
   the same shore). The section's lines are counted across these resumes (`lines_total`,
@@ -1301,6 +1309,21 @@ What the watchdog does about the things that go wrong:
   recovery (see above): there is nothing to back off from, and a blind reverse put a boat into
   the piers astern of its line (run 10 of 2026-10-21). A mission that goes silent for 60 s
   is resumed the same way, with the lines it had not reported done.
+  Until 2026-10-22 the reverse was a fixed 6 s of half reverse (about 27 m in open water).
+  The map marks water under 1 m at MLLW as occupied and the planner refuses to plan from an
+  occupied cell, so a boat that touched bottom is always inside the map's obstacles, and
+  with asv_sim's soft grounding (the keel ploughs 13 to 30 m into a gentle shoal) 6 s often
+  left it there: bluefin failed 7 of 9 lead-in transits in a row at the planner (`Failed to
+  create plan with tolerance of: 1.5`) and was teleported (14:40). Full reverse is afloat
+  again in 1 to 3 s (half: 2 to 8 s) and backs 60 m in 4.4 s (half: 9.7 s), so a boat is
+  out in about 6 to 8 s; it is moving astern at about 23 m/s when the reverse stops and
+  coasts some 40 m more during the hold, into the water it came in through.
+  The same check runs before every send (a hand-over, a resume, a repeat): a boat known to
+  be off free water is backed out first, as a recovery, before its lines go out. A visitor
+  drove beluga into the mud in `manual` (no recovery there: the visitor drives), it sat on
+  the bottom for about two minutes, and at the hand-over every transit failed at the planner
+  (2026-10-22). Reverse goes astern along the hull, which is out the way the boat came when
+  it went in bow first; a boat driven in astern backs further in until the cap.
   At most `recover_max` (6) recoveries per hand-over
   (`recoveries` in the state); after that, with `teleport_when_stuck` (the demo: on; the
   watchdog's own default: off), the boat is sent back to its start (`std_msgs/Bool` on
@@ -1316,7 +1339,8 @@ The state is published as JSON on `<boat>/demo_watchdog/state` (latched): `state
 `MANUAL`, `AUTONOMOUS`), `reason` (`idle`, `pad_missing`), `mission` (`NOT_LOADED`, `LOADING`,
 `RUNNING`, `COMPLETE`, `NO_AREA`, `RECOVERING`), the section's lines done, failed and in total,
 the lines of the last send (`lines_in_mission`), the pad and the helm mode, `recoveries`,
-`teleports`. The decisions are in `marine_simulation/watchdog_core.py` (no ROS in it,
+`teleports`, `free_water` (true, false, or null with no answer). The decisions are in
+`marine_simulation/watchdog_core.py` (no ROS in it,
 tested with fake Joy), the section in `survey_sections.py`. The watchdog's launch arguments are
 `enable_watchdog`, `idle_timeout`, `missing_pad_grace` and `line_spacing` (empty: the values of
 `config/demo_params.yaml`, `/**/demo_watchdog`); the launch also hands it the resolved
