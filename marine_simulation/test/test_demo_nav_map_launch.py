@@ -51,7 +51,7 @@ TARGET = PACKAGE / 'config' / 'demo_target_polygon_camp.json'
 
 def _context(**values):
     context = LaunchContext()
-    defaults = {'target_file': '', 'mbes_grid_file': '', 'costmap_min_depth': '2.0',
+    defaults = {'target_file': '', 'mbes_grid_file': '', 'costmap_min_depth': '1.0',
                 'costmap_margin': '30.0', 'charted_objects': 'true'}
     defaults.update(values)
     context.launch_configurations.update(defaults)
@@ -138,3 +138,9 @@ def test_the_arguments_are_the_ones_the_manager_passes():
                 if hasattr(e, 'default_value')}
     assert declared == {'target_file', 'mbes_grid_file', 'costmap_min_depth', 'costmap_margin',
                         'charted_objects'}
+
+
+def test_the_depth_threshold_default_is_the_boats_launchs():
+    declared = {e.name: e for e in launch.generate_launch_description().entities
+                if hasattr(e, 'default_value')}
+    assert declared['costmap_min_depth'].default_value[0].text == '1.0'

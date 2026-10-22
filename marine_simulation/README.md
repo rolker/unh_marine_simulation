@@ -779,7 +779,7 @@ real boats run, from the real launch files:
   [Discovery server and nav2 composition](#discovery-server-and-nav2-composition-issue-116)),
   with `nav_composition:=false` the real `ben_project11/launch/nav2_bringup_launch.py`
   (`use_namespace`, `use_composition: False`). Either way the same ten nav2 servers `controller_server` (the
-  `CrabbingPathFollower`), `smoother_server`, `planner_server`, `behavior_server` (the hover
+  `AvoidanceController` wrapping the `CrabbingPathFollower`, below), `smoother_server`, `planner_server`, `behavior_server` (the hover
   plugin), `manda_coverage`, `velocity_smoother`, `collision_monitor`, `bt_task_navigator`,
   `waypoint_follower`, `docking_server`, the costmap nodes `local_costmap/local_costmap` and
   `global_costmap/global_costmap`, and nav2's own `lifecycle_manager_navigation`. That include sits
@@ -795,8 +795,12 @@ real boats run, from the real launch files:
   every transit as a straight line, beach or not (2026-10-21: boats into the shore at 13 to
   22 m/s on the way to their first line). `marine_simulation.demo_costmap` turns the truth
   grid the sonars sample (`mbes_grid_file`) into a nav2 `map_server` map at launch: every
-  cell shallower than `costmap_min_depth` (2 m of MLLW depth, no tide: exact at low water,
-  conservative by up to 3 m at high; the hull grounds at 0.4 m) is occupied (black, lethal),
+  cell shallower than `costmap_min_depth` (1 m of MLLW depth, no tide: the 0.4 m draft at the
+  lowest tide, 0.35 m below MLLW, with a quarter metre under the keel, so exact at low water and
+  conservative by up to 3.6 m at high; it was 2 m until 2026-10-22, which made obstacles of the
+  0 to 2 m water, navigable at every tide, in which the full-chord survey lines spend 17 % of
+  their length, and a line end inside an obstacle is one the avoidance controller cannot
+  avoid) is occupied (black, lethal),
   and so are the charted piers, pontoons, piles, buoys, beacons, rocks and wrecks the
   simulator collides with (`charted_objects`, the same ENC cells, drawn as capsules of their
   footprint width; run 10 of 2026-10-21: a boat backing off its line was held by the
@@ -830,6 +834,58 @@ real boats run, from the real launch files:
   global costmap's 2.5 m; the files are `costmap-<hash>.{pgm,yaml}` under the demo's
   `nav` state directory, cached by grid, origin and parameters, never rewritten in place.
 
+  The survey lines are avoided on. The behaviour tree hands `FollowPath` the nominal line
+  with no planner, and Ben's `FollowPath` is the bare crabbing follower, so until 2026-10-22
+  nothing avoided anything on a line; with the lines running edge to edge of the area (the
+  watchdog section) they cross land and shallows. `FollowPath` is now
+  `marine_nav_avoidance_controller::AvoidanceController` (`demo_nav.AVOIDANCE_PARAMETERS`,
+  the BizzyBoat wiring): it reshapes the line inside a corridor against the controller's own
+  local costmap (static map, the other boats as AIS, inflation; Ben's 350 m window at
+  0.5 m) and hands the result to the crabbing follower, its `primary_controller`, which it
+  configures under the same name, so the follower's keys (`FollowPath.default_speed`,
+  `pid.*`, `stall.*`, the look-ahead) are where they were. The demo values, each reasoned in
+  the comment above the constant: `max_deviation` 60 m (the line spacing; a boat lying along
+  the line needs 7.5 + 40 + 7.5 = 55 m to be cleared outright), `along_track_spacing` 5 m,
+  `lateral_resolution` 2 m, `max_lateral_change` 4 m (a 39 degree detour, steep because the
+  far end of the window is pinned to the line), `anchor_behind_distance` 75 m (the full
+  deviation can be held at the boat), weights 1 (line) to 25 (obstacles), smoothness 10,
+  chatter damping 1, and `avoid_speed` 5 m/s while deviating. On a port of the solver a
+  35 x 15 m AIS contact on the line is passed 21 to 30 m hull to hull whichever way it
+  lies, and a line within 40 m of land and parallel to it is moved out to 40 m. The
+  follower's `marine_control` panel channel is `crabbing` (the decorator's is `FollowPath`).
+
+  **Lines that run onto land.** The corridor solver pins both ends of its range to the
+  line: the anchor behind the boat and the first station outside the window (or the line's
+  end). When a pinned end is on a wall (lethal), or a wall spans the whole corridor, there is
+  no solution and the decorator passes the NOMINAL line, unchanged and at full speed. So a
+  line whose last stretch crosses land is avoided on until the window reaches the shore
+  (about 175 m, up to 250 m on a diagonal, before it), then followed straight onto it; the
+  end gate (30 m either side of the line's end) lies on the land. The boat grounds (the
+  simulator's terrain contact, at MLLW depth plus tide under the 0.4 m draft), the watchdog
+  backs it off, counts the line failed and resumes with the next. A line can still complete
+  where the tide floods the stretch (at +3.2 m the flats float the hull), never across a
+  charted object. A line whose START is on land fails at once: the transit to it is a NavFn
+  plan to a lethal goal, refused. On the shipped target with the demo's grid cells and the
+  demo map (measured 2026-10-22 from the planner's own output), 23 of the 43 lines touch an
+  occupied or caution cell: every one of the third boat's 11 lines (cell 3) has 350 to 840 m
+  of land and shallows at one end, and three of the fourth boat's 11 lie on them entirely. The fix belongs to the navigator: the decorator should
+  end the path short of a wall it cannot pass rather than hand the nominal line through,
+  and the line be counted done there. Until then the watchdog trims the line ENDS off the
+  map's obstacles (`trim_line_ends_to_map`, 2026-10-22, with the depth threshold lowered to
+  1 m the same day, which freed the 0 to 2 m water the lines spend 17 % of their length in):
+  each end comes back to the first free cell `line_end_clearance_m` (40 m) clear of any
+  occupied or caution cell, so at least 70 m from the nearest occupied one, and the rest of
+  the line stays whole. Measured on the shipped target with the demo map at 1 m (truth grid,
+  charted objects, the demo origin, the roster's `grid_cells`): 43 lines, 29.6 km before the
+  trim, 41 lines and 19.6 km after (bluefin 9 lines, 4.9 to 4.6 km, 4 starts and 4 ends cut
+  by 2 to 62 m; clownfish 12, 5.2 to 4.9 km, 2 starts and 3 ends by 4 to 86 m; urchin 11,
+  12.4 to 5.3 km, 5 starts and 6 ends by 360 to 870 m of flats and shore; beluga 9 of 11,
+  7.1 to 4.8 km, 3 starts and 2 ends by 46 to 670 m, and two lines of 465 and 155 m that lie
+  wholly within the clearance dropped). What is left is all 2 m deep or more but 36 m of 1 to
+  2 m, and no line crosses an occupied or caution cell between its ends: there is no mid-line
+  obstacle for the avoider to go around. A mid-line obstacle would stay in the line (the old
+  `clip_lines_to_map`, the longest free run, would split or shorten the line there).
+
   The speed chain allows 20 m/s; the survey itself runs at 10 m/s (`SURVEY_SPEED_MPS`,
   `survey_speed_knots`), derived not measured: the shipped target is about 29.6 km of lines,
   7.4 km per boat, about 12 minutes plus turns at 10 m/s. Every
@@ -844,8 +900,9 @@ real boats run, from the real launch files:
   (a higher mission speed is refused by its parameter set); raising it is a change to
   `unh_marine_navigation`. The turn-around: at the model's 30 deg/s cap the radius is speed /
   0.52 rad/s, 38 m at 20 m/s (a 76 m U-turn, wider than the 60 m to the next line) and 11 m at
-  the slowed 6 m/s, which fits; `edge_margin` 40 m is the run-out that keeps the slowed turn
-  inside the area. None of this has run live yet: the nav-on rehearsal is where the follower's
+  the slowed 6 m/s, which fits. The lines now run to the area's edge (`edge_margin` 0, it was
+  the 40 m run-out that kept the slowed turn inside the area), so the turn-around is outside
+  it, on water NavFn plans the transit through. None of this has run live yet: the nav-on rehearsal is where the follower's
   line tracking at 20 m/s, the slow-down into the turns and the hand-over are judged.
 
 The boats start in `manual` as before; nothing in the demo sets `autonomous` yet. To drive one by
@@ -994,8 +1051,10 @@ around AIS traffic.
 
 With `enable_nav`, each boat also runs `demo_watchdog.py` (switch it off with
 `enable_watchdog:=false` on the boats launch, `--no-watchdog` on `demo_manager.py`; it does
-nothing without nav). The other boats reach it only through the planner (the AIS layer above):
-its lines are clipped to the static map, not to the boats. It decides who drives the boat:
+nothing without nav). Neither the land nor the other boats are its business: its lines run from
+edge to edge of the area, and the navigator keeps the boat off both (the avoidance controller
+on the survey lines, NavFn on the transits, the static and AIS layers above). It decides who
+drives the boat:
 
 - While somebody touches the boat's pad, the boat stays in `manual`.
 - When nobody has for `idle_timeout` (10 s in the demo; the watchdog's own default, what a
@@ -1030,28 +1089,55 @@ are boats that run. Inside its section a boat runs parallel lines `line_spacing`
 apart (60 m: the 150 degree swath is about 96 m wide in 13 m of water and 45 m in 6 m, so the
 lines overlap in the channel and leave gaps on the shallow edges), along the long side of the
 area unless `line_heading_deg` says otherwise, pulled in from the boundary by `edge_margin`
-(40 m, the run-out for the turn-around at speed, see the nav section; measured square to the
-edge, so the clearance is the margin at an oblique boundary too), then clipped to the water
-of the sonars' bathymetry grid (`grid_file`, the resolved `mbes_grid_file`): each line keeps
-its longest run of water at least `min_depth_m` deep (2 m) with `shore_margin_m` (50 m) of such
-water to spare along the line at both ends, sampled every 2 m, because the polygon's edges lie
-on the shore and on 2026-10-21 all four boats drove their line ends onto the beach at 13 to
-22 m/s and stuck there; without a grid the polygon is trusted. With nav the lines are clipped
-once more, to the costmap map nav2 plans on (`costmap_yaml`, the file the boats launch built,
-with `costmap_origin_latitude`/`longitude`): every 2 m sample must lie in a free cell at
-least `map_clearance_m` (120 m, a disc: a 20 m/s boat with a 5 m/s current under it coasts about 100 m past a line end before the next path arrives, seen on the east shore in nav run 7) from any occupied or caution cell, the longest such run
-of each line kept (`demo_costmap.MapClearance`). The depth clip is one-dimensional along the
-line while the map's obstacles are grown in two dimensions, so on run 5 a line end 27 m from
-the nearest shallow cell passed the depth clip and sat on an occupied cell, where NavFn
-refused every plan and the boat ran the line into the obstacle regardless. The lines are run alternating
+(measured square to the edge, so the clearance is the margin at an oblique boundary too). **The
+demo's lines are the polygon's full chords** (`edge_margin` 0, `clip_lines_to_water` and
+`clip_lines_to_map` false, since 2026-10-22): they cross whatever land and shallows the
+polygon takes in, and keeping the boat off them is the navigator's job, not the line
+planner's, except at their ENDS: `trim_line_ends_to_map` (on, `line_end_clearance_m` 40 m, the
+same day) cuts each segment's leading and trailing stretches on the costmap map's obstacles
+back to its first and last free cell 40 m clear of any occupied or caution cell (a disc, by
+`demo_costmap.MapClearance`, so the boat turns on free water a hull length plus from the
+caution band), and keeps everything between whole, an obstacle mid-line included
+(`survey_sections.trim_ends_to_map`; every segment of a concave line at its own ends, a
+segment wholly on obstacles dropped). The avoidance controller's corridor is pinned to the
+line's ends, so an end on an obstacle is one it cannot avoid (the nav section, "Lines that run
+onto land"), and NavFn refuses a transit to a start on one. The grid's cuts still share out
+surveyable water (`weight_cells_by_water`, below), so each boat gets a fair share of what can
+be surveyed.
+
+What the files are for, and the clips the demo has switched off (kept, with their tests, for a
+demo that wants them back). The watchdog is handed the sonars' bathymetry grid (`grid_file`,
+the resolved `mbes_grid_file`) and, with nav, the costmap map nav2 plans on (`costmap_yaml`, the
+file the boats launch built, with `costmap_origin_latitude`/`longitude`). Surveyable water is
+water at least `min_depth_m` deep (1 m, the costmap map's own threshold, which the boats
+launch passes; 2 m until 2026-10-22) that lies in a free map cell at least
+`map_clearance_m` (120 m, a disc) from any occupied or caution cell (`demo_costmap.MapClearance`);
+`weight_cells_by_water` cuts the grid by it. `clip_lines_to_water` cuts each line back to its
+longest run of such water with `shore_margin_m` (50 m) to spare along the line at both ends,
+sampled every 2 m, and `clip_lines_to_map` once more to the map's free cells;
+`trim_line_ends_to_map` trims only the line ends to that map, with `line_end_clearance_m`
+(40 m) instead (above; the map is read once for both clearances); a file that
+neither the switches nor the layout use is not loaded. Their history: the polygon's edges lie
+on the shore, and on 2026-10-21, with no clip and no land in the costmaps, all four boats drove
+their line ends onto the beach at 13 to 22 m/s and stuck there, so the depth clip and a 40 m
+`edge_margin` (the run-out for the turn-around at speed) came in; the depth clip is
+one-dimensional along the line while the map's obstacles are grown in two dimensions, so on
+run 5 a line end 27 m from the nearest shallow cell passed it and sat on an occupied cell,
+where NavFn refused every plan and the boat ran the line into the obstacle regardless, so the
+map clip came in, its clearance growing to 120 m (a 20 m/s boat with a 5 m/s current under it
+coasted about 100 m past a line end before the next path arrived, seen on the east shore in
+nav run 7). The costmaps now carry the land, the survey speed is 10 m/s and the avoidance
+controller runs on the lines (the nav section), so the demo hands the shore back to the
+navigator. The lines are run alternating
 direction, from the end of the band nearer the boat and beginning at the line end nearer the boat (the
 watchdog reads the boat's nav fix; a fixed first corner put two boats' first goal 1.65 km away
 on 2026-10-21, outside nav2's planning window), and
 sends them as a CAMP `SurveyPattern` (one `TrackLine` per segment; a concave outline gives
 several segments on one line) at `survey_speed_knots` (19.4, that is 9.98 m/s, set on 2026-10-22 after eleven nav-on runs at 20 m/s in which every remaining failure scaled with speed; 38.9 came to 20.012 m/s, which the follower's hard 20.0 m/s bound rejected on the first live run, leaving its own default): the plan
 `mission_manager` reads from `marine/mission_manager/command`, so a real boat would run the same
-thing. The shipped target (1.78 km2) at 60 m is about 29.6 km of lines, 7.4 km per boat over
-four boats, about 6 minutes at 20 m/s plus the turns (derived, not measured); a finished section
+thing. The shipped target (1.78 km2) at 60 m is about 29.6 km of lines edge to edge, 19.6 km once
+their ends are trimmed (4.6 to 5.3 km per boat, measured on the plan: "Lines that run onto
+land" in the nav section), about 8 minutes per boat at 10 m/s plus the turns (derived, not measured); a finished section
 repeats after `repeat_delay` (10 s; `on_complete: hold`
 stays). Every send has its own label (`<boat>_<nonce>_s<n>`, the nonce being the start time of
 that watchdog process), so feedback of an earlier send, or of the process before a respawn, is
@@ -1090,21 +1176,31 @@ What the watchdog does about the things that go wrong:
   logged, and the wait for the navigator is counted from the latest send after the last
   acknowledgement.
 - A line that cannot be driven (a boat that is aground or held by a charted object or another
-  boat, see "Boats block each other and the shallows") is not driven forever: nav2's progress
-  checker (0.5 m in 10 s) aborts the follower, retries three times and the navigator records the
-  line failed and goes on to the next one, so a blocked boat loses about a minute per line
-  (`lines_failed` in the state) and then surveys what it can.
+  boat, see "Boats block each other and the shallows") is not driven forever: the follower's
+  stall monitor and nav2's progress checker abort the follower, the behaviour tree retries
+  three times, records the line failed (`SetTaskFailed`) and goes on to the next one, so a
+  blocked boat loses about a minute per line (`lines_failed` in the state) and then surveys
+  what it can. A line that fails with nothing hit (a planner refusal, a stall) is therefore
+  only logged by the watchdog: the mission carries on with its remaining lines. Until
+  2026-10-22 the watchdog sent the whole section again on every such failure, which predated
+  the tree's own skip-and-continue and the stall monitor; clownfish ended a five-minute run at
+  0 of 12 lines that way.
 - A boat that runs aground while surveying is backed off: on a terrain or charted-object
   contact of this boat on `/asv_sim/collisions` (or a line the navigator records failed
   within `contact_window_s`, 10 s, of such a contact: the boat is held by what it hit), the
   watchdog puts the helm in `standby` (neither the pad nor nav2 drives), clears the mission,
   gives `asv_helm` half reverse on `marine/control/helm` for `recover_reverse_s` (6 s: a 35 m
   hull at about 2.7 m/s² astern backs off some 50 m; a message every tick since the simulator
-  forgets a helm after 0.5 s), then announces `autonomous` and sends the section again from
-  the corner nearest the boat. A line that fails with nothing hit (a planner refusal, a
-  follower fault) is sent again at once instead: there is nothing to back off from, and a
-  blind reverse put a boat into the piers astern of its line (run 10 of 2026-10-21).
-  Both spend an attempt. At most `recover_max` (6) recoveries per hand-over
+  forgets a helm after 0.5 s), then announces `autonomous` and sends the REMAINING lines of
+  the section: those not done yet, as they were planned (same ends, same order), less the line
+  the boat hit something on, which counts as failed (re-running it sends the boat back onto
+  the same shore). The section's lines are counted across these resumes (`lines_total`,
+  `lines_done`, `lines_failed` are the section's; `lines_in_mission` is the last send's). A
+  contact on the last line ends the section. A line that fails with nothing hit is not a
+  recovery (see above): there is nothing to back off from, and a blind reverse put a boat into
+  the piers astern of its line (run 10 of 2026-10-21). A mission that goes silent for 60 s
+  is resumed the same way, with the lines it had not reported done.
+  At most `recover_max` (6) recoveries per hand-over
   (`recoveries` in the state); after that, with `teleport_when_stuck` (the demo: on; the
   watchdog's own default: off), the boat is sent back to its start (`std_msgs/Bool` on
   `/asv_sim/<boat>/sim_reset`, the keeper's topic: the boat reappears on the starting line
@@ -1117,8 +1213,9 @@ What the watchdog does about the things that go wrong:
 
 The state is published as JSON on `<boat>/demo_watchdog/state` (latched): `state` (`BOOT`,
 `MANUAL`, `AUTONOMOUS`), `reason` (`idle`, `pad_missing`), `mission` (`NOT_LOADED`, `LOADING`,
-`RUNNING`, `COMPLETE`, `NO_AREA`), the lines done, failed and in total, the pad and the helm
-mode, `recoveries`. The decisions are in `marine_simulation/watchdog_core.py` (no ROS in it,
+`RUNNING`, `COMPLETE`, `NO_AREA`, `RECOVERING`), the section's lines done, failed and in total,
+the lines of the last send (`lines_in_mission`), the pad and the helm mode, `recoveries`,
+`teleports`. The decisions are in `marine_simulation/watchdog_core.py` (no ROS in it,
 tested with fake Joy), the section in `survey_sections.py`. The watchdog's launch arguments are
 `enable_watchdog`, `idle_timeout`, `missing_pad_grace` and `line_spacing` (empty: the values of
 `config/demo_params.yaml`, `/**/demo_watchdog`); the launch also hands it the resolved

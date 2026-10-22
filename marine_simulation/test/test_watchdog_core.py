@@ -51,15 +51,21 @@ class Boat:
         self.out = []
         self.log = []
         self.sent = []
+        self.subsets = []           # the ``lines`` of every send (None: the whole section)
+        self.counts = {}            # generation -> lines in that send
         self.core = wc.WatchdogCore(wc.Params(**params), self.now, self.mission, self.log.append)
         self.core.on_area(self.now)
         self.core.on_tf(self.now, True)
 
-    def mission(self, generation, nonce=''):
+    def mission(self, generation, nonce='', lines=None):
+        """Return a section of three lines; ``lines`` (section numbers) resumes some."""
         prefix = 'b_%ss%d' % (nonce, generation)
-        ids = ['%s/%s_l%03d' % (prefix, prefix, n) for n in range(3)]
+        count = 3 if lines is None else len(lines)
+        ids = ['%s/%s_l%03d' % (prefix, prefix, n) for n in range(count)]
         text = 'replace_task mission_plan %s' % prefix
         self.sent.append(text)
+        self.subsets.append(None if lines is None else list(lines))
+        self.counts[generation] = count
         return text, prefix, ids
 
     def do(self, actions):
@@ -85,7 +91,7 @@ class Boat:
     def tasks(self, gen, done=(), failed=()):
         """Feed mission_manager's report of generation ``gen``: every line, ``done`` finished."""
         rows = [('b_s%d' % gen, False, '')]
-        for n in range(3):
+        for n in range(self.counts.get(gen, 3)):
             tid = 'b_s%d/b_s%d_l%03d' % (gen, gen, n)
             status = 'outcome: failed' if n in failed else ''
             rows.append((tid, n in done or n in failed, status))
@@ -233,7 +239,7 @@ def test_no_area_is_a_state_and_the_boat_stays_manual_until_there_is_one():
 def test_a_plan_that_cannot_be_made_says_so_and_does_not_spin():
     b = Boat(missing_pad_grace=1.0)
 
-    def refuse(generation, nonce=''):
+    def refuse(generation, nonce='', lines=None):
         raise ValueError('too small')
 
     b.core.mission = refuse
@@ -338,7 +344,7 @@ def test_an_area_that_cannot_be_split_is_asked_once_not_every_tick():
     b = Boat(missing_pad_grace=1.0)
     calls = []
 
-    def refuse(generation, nonce=''):
+    def refuse(generation, nonce='', lines=None):
         calls.append(generation)
         raise ValueError('too small')
 
@@ -522,7 +528,7 @@ def test_an_area_change_that_cannot_be_split_clears_the_loaded_mission():
     b.tasks(1)
     b.take()
 
-    def refuse(generation, nonce=''):
+    def refuse(generation, nonce='', lines=None):
         raise ValueError('too small')
     b.core.mission = refuse
     b.core.on_area(b.now)
@@ -533,7 +539,7 @@ def test_an_area_change_that_cannot_be_split_clears_the_loaded_mission():
 
 
 def test_autonomous_is_not_announced_when_the_section_cannot_be_planned():
-    def refuse(generation, nonce=''):
+    def refuse(generation, nonce='', lines=None):
         raise ValueError('too small')
     b = Boat(idle_timeout=10.0)
     b.core.mission = refuse
@@ -577,7 +583,7 @@ def test_aground_puts_the_helm_in_standby_clears_and_reverses():
     assert b.core.mission_state == wc.RECOVERING
 
 
-def test_after_the_reverse_the_boat_is_autonomous_again_and_the_section_is_sent_again():
+def test_after_the_reverse_the_boat_is_autonomous_again_and_the_rest_is_sent():
     b = _surveying(recover_reverse_s=4.0)
     b.do(b.core.on_aground(b.now))
     b.run(5.0)
@@ -585,6 +591,7 @@ def test_after_the_reverse_the_boat_is_autonomous_again_and_the_section_is_sent_
     assert ('mode', 'autonomous') in out
     assert b.sent == ['replace_task mission_plan b_s1', 'replace_task mission_plan b_s2']
     assert b.core.mission_state == wc.LOADING and b.core.desired_mode() == 'autonomous'
+    assert b.subsets == [None, [1, 2]]           # the remaining lines, less the one it hit on
     assert all(k != 'helm' for k, _ in out[out.index(('mode', 'autonomous')):])
     b.tasks(2)
     assert b.core.mission_state == wc.RUNNING
@@ -664,19 +671,20 @@ def test_a_touch_of_the_pad_during_a_recovery_hands_the_boat_back():
     assert all(k != 'helm' for k, _ in b.take())
 
 
-def test_a_line_that_failed_with_nothing_hit_is_sent_again_without_reversing():
+def test_a_line_that_failed_with_nothing_hit_lets_the_mission_carry_on():
     b = _surveying(recover_reverse_s=4.0)
     b.tasks(1, failed=(0,))
-    out = b.take()
-    assert out == [('command', 'clear_tasks')]      # no standby, no reverse helm
-    assert b.core.mission_state == wc.NOT_LOADED and b.core.desired_mode() == 'autonomous'
-    assert b.core.snapshot(b.now)['recoveries'] == 1
-    assert any('nothing hit' in line for line in b.log)
+    assert b.take() == []                           # no clear, no standby, no reverse, no send
+    assert b.core.mission_state == wc.RUNNING and b.core.desired_mode() == 'autonomous'
+    assert b.core.snapshot(b.now)['recoveries'] == 0        # spends no recovery
+    assert any('nothing hit: the mission goes on' in line for line in b.log)
     b.run(3.0)
-    out = b.take()
-    assert all(k != 'helm' and v != 'standby' for k, v in out)
-    assert b.sent == ['replace_task mission_plan b_s1', 'replace_task mission_plan b_s2']
-    assert b.core.mission_state == wc.LOADING
+    assert b.sent == ['replace_task mission_plan b_s1']     # the same mission runs on
+    b.tasks(1, done=(1, 2), failed=(0,))
+    assert b.core.mission_state == wc.COMPLETE
+    snap = b.core.snapshot(b.now)
+    assert (snap['lines_total'], snap['lines_done'], snap['lines_failed']) == (3, 3, 1)
+    assert any('complete (3 lines, 1 failed)' in line for line in b.log)
 
 
 def test_a_line_that_failed_right_after_a_contact_backs_off_first():
@@ -696,7 +704,7 @@ def test_a_line_that_failed_right_after_a_contact_backs_off_first():
     assert any('after a contact' in line for line in b.log)
 
 
-def test_a_line_that_failed_long_after_a_contact_is_only_sent_again():
+def test_a_line_that_failed_long_after_a_contact_only_lets_the_mission_carry_on():
     b = _surveying(recover_reverse_s=1.0, contact_window_s=10.0)
     b.do(b.core.on_aground(b.now))
     contact_at = b.now
@@ -705,23 +713,150 @@ def test_a_line_that_failed_long_after_a_contact_is_only_sent_again():
     b.take()
     b.now = contact_at + 10.5                        # the window has passed
     b.tasks(2, failed=(0,))
-    out = b.take()
-    assert out == [('command', 'clear_tasks')]
-    assert b.core.mission_state == wc.NOT_LOADED
-    assert b.core.snapshot(b.now)['recoveries'] == 2    # both kinds spend an attempt
+    assert b.take() == []
+    assert b.core.mission_state == wc.RUNNING
+    assert b.core.snapshot(b.now)['recoveries'] == 1    # only the contact spent one
 
 
-def test_resends_spend_the_recovery_budget_too_and_then_the_boat_goes_home():
+def test_failures_with_nothing_hit_never_teleport_until_every_line_has_failed():
     b = _surveying(recover_reverse_s=4.0, recover_max=1, teleport_when_stuck=True)
     b.tasks(1, failed=(0,))
-    assert b.take() == [('command', 'clear_tasks')]
-    b.run(3.0)
-    b.tasks(2)
-    b.take()
-    b.tasks(2, failed=(0,))
+    b.tasks(1, failed=(0, 1))
+    assert b.take() == [] and b.core.state == wc.AUTONOMOUS
+    b.tasks(1, failed=(0, 1, 2))                    # the last one too: the section is lost
     out = b.take()
     assert ('reset', '') in out and b.core.state == wc.MANUAL
     assert b.core.snapshot(b.now)['teleports'] == 1
+
+
+# -- a recovery resumes the section: the remaining lines, not the whole section ---------------
+
+def test_a_contact_resumes_with_the_lines_after_the_one_under_way():
+    b = _surveying(recover_reverse_s=1.0)
+    b.tasks(1, done=(0,))                            # line 1 done, line 2 under way
+    b.do(b.core.on_aground(b.now))
+    assert any('then the remaining 1 of 3 lines' in line for line in b.log)
+    b.run(2.0)
+    assert b.subsets == [None, [2]]                  # line 2 is dropped: it put the boat aground
+    assert b.core.mission_state == wc.LOADING
+    snap = b.core.snapshot(b.now)
+    assert (snap['lines_total'], snap['lines_done'], snap['lines_failed']) == (3, 2, 1)
+    assert snap['lines_in_mission'] == 1
+    b.tasks(2)
+    assert b.core.mission_state == wc.RUNNING
+    b.tasks(2, done=(0,))
+    assert b.core.mission_state == wc.COMPLETE
+    assert any('complete (3 lines, 1 failed)' in line for line in b.log)
+    assert b.core.snapshot(b.now)['lines_done'] == 3
+
+
+def test_a_line_that_failed_after_a_contact_resumes_with_the_next_line():
+    b = Boat(idle_timeout=5.0, recover_reverse_s=1.0, contact_window_s=30.0)
+    b.core.on_aground(b.now, 'held by PONTON')       # manual: only remembered for the window
+    b.run(8.0)
+    b.tasks(1)
+    b.take()
+    b.tasks(1, failed=(0,))                          # line 1 failed: it is done already
+    assert b.take()[0] == ('mode', 'standby')
+    b.run(2.0)
+    assert b.subsets == [None, [1, 2]]               # lines 2 and 3, the one under way kept
+    assert b.core.snapshot(b.now)['lines_failed'] == 1
+
+
+def test_a_resume_maps_its_lines_back_to_the_section_across_recoveries():
+    b = _surveying(recover_reverse_s=1.0, recover_max=6)
+    b.do(b.core.on_aground(b.now))                   # on line 1: resume 2, 3
+    b.run(2.0)
+    b.tasks(2)
+    b.do(b.core.on_aground(b.now))                   # on line 2 (the resume's first): resume 3
+    b.run(2.0)
+    assert b.subsets == [None, [1, 2], [2]]
+    b.tasks(3, done=(0,))
+    assert b.core.mission_state == wc.COMPLETE
+    snap = b.core.snapshot(b.now)
+    assert (snap['lines_total'], snap['lines_done'], snap['lines_failed']) == (3, 3, 2)
+
+
+def test_a_contact_on_the_last_line_finishes_the_section_after_the_reverse():
+    b = _surveying(recover_reverse_s=1.0, repeat_delay=10.0)
+    b.tasks(1, done=(0, 1))
+    b.do(b.core.on_aground(b.now))
+    b.run(2.0)
+    assert len(b.sent) == 1                          # nothing left to send
+    assert b.core.mission_state == wc.COMPLETE
+    assert b.core.desired_mode() == 'autonomous'
+    b.run(11.0)
+    assert b.subsets == [None, None]                 # the repeat is the whole section again
+
+
+def test_a_section_whose_every_line_failed_across_resumes_goes_back_to_the_start():
+    b = _surveying(recover_reverse_s=1.0, teleport_when_stuck=True)
+    b.do(b.core.on_aground(b.now))                   # line 1 failed by the contact
+    b.run(2.0)
+    b.tasks(2)
+    b.tasks(2, failed=(0, 1))                        # lines 2 and 3 failed, nothing hit
+    out = b.take()
+    assert ('reset', '') in out and b.core.state == wc.MANUAL
+    assert any('every line of the section failed' in line for line in b.log)
+
+
+def test_a_resume_the_mission_cannot_make_is_replaced_by_the_whole_section():
+    b = _surveying(recover_reverse_s=1.0)
+    real = b.mission
+
+    def no_resume(generation, nonce='', lines=None):
+        if lines is not None:
+            raise ValueError('no section to resume')
+        return real(generation, nonce, None)
+    b.core.mission = no_resume
+    b.do(b.core.on_aground(b.now))
+    b.run(2.0)
+    assert b.subsets == [None, None]
+    assert any('cannot resume the section' in line for line in b.log)
+    assert b.core.mission_state == wc.LOADING
+    assert b.core.snapshot(b.now)['lines_total'] == 3
+
+
+def test_a_resume_with_the_wrong_number_of_line_ids_is_replaced_by_the_whole_section():
+    b = _surveying(recover_reverse_s=1.0)
+    real = b.mission
+    b.tasks(1, done=(0,))
+    b.do(b.core.on_aground(b.now))                   # a resume of one line, [2]
+    b.core.mission = lambda g, n='', lines=None: real(g, n, None)   # three ids for it
+    b.run(2.0)
+    assert any('3 line ids for 1 lines' in line for line in b.log)
+    assert b.core.mission_state == wc.LOADING and len(b.core._line_ids) == 3
+    snap = b.core.snapshot(b.now)
+    assert (snap['lines_total'], snap['lines_done'], snap['lines_failed']) == (3, 0, 0)
+
+
+def test_a_hand_over_after_a_resume_starts_the_whole_section_again():
+    b = _surveying(recover_reverse_s=1.0)
+    b.do(b.core.on_aground(b.now))
+    b.run(2.0)
+    assert b.subsets[-1] == [1, 2]
+    b.now += 0.1
+    b.do(b.core.on_joy(b.now, *touched()))
+    b.run(7.0)
+    assert b.core.state == wc.AUTONOMOUS and b.subsets[-1] is None
+    assert b.core.snapshot(b.now)['lines_failed'] == 0
+
+
+def test_a_new_area_during_a_recovery_sends_the_new_whole_section():
+    b = _surveying(recover_reverse_s=1.0)
+    b.do(b.core.on_aground(b.now))
+    b.core.on_area(b.now)
+    b.run(2.0)
+    assert b.subsets[-1] is None
+
+
+def test_a_silent_mission_manager_gets_the_lines_not_done_yet():
+    b = Boat(missing_pad_grace=1.0, tasks_silence=20.0)
+    b.run(3.0, joy=None)
+    b.tasks(1, done=(0,))
+    b.run(25.0, joy=None)
+    assert b.subsets == [None, [1, 2]]
+    assert b.core.snapshot(b.now)['lines_done'] == 1
 
 
 def test_a_contact_while_the_boat_is_not_surveying_still_counts_for_the_window():

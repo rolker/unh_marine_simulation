@@ -146,6 +146,6 @@ def generate_launch_description():
             description='The piers, pontoons, piles, buoys, beacons, rocks and wrecks of the '
                         'ENC cells installed with asv_sim are obstacles in the map too, as they '
                         'are for the boats; the same value as the boats launch, or the map '
-                        'the planners read is not the one the survey lines were clipped to.'),
+                        'the planners read is not the one the survey sections were cut by.'),
         OpaqueFunction(function=launch_setup),
     ])

@@ -231,6 +231,30 @@ def test_task_ids_are_what_mission_manager_derives():
     assert line_ids[0] == 'a_s2/a_s2_l000' and len(line_ids) == len(plan[0]['children'])
 
 
+def test_a_resume_keeps_the_planned_segments_asked_for_in_that_order():
+    plane = ss.LocalPlane(43.0, -70.7)
+    ring = [plane.to_latlon(*p) for p in
+            ((0, 0), (600, 0), (600, 600), (400, 600), (400, 200), (200, 200), (200, 600),
+             (0, 600))]
+    section = ss.plan_section(ring, 0, 1, 100.0, heading_deg=90.0)
+    segments = section.segments()
+    resumed = section.resume([3, 1])
+    assert resumed.segments() == [segments[3], segments[1]]
+    assert all(len(line) == 1 for line in resumed.lines)      # one line each, concave or not
+    assert (resumed.index, resumed.count, resumed.angle_deg) == \
+        (section.index, section.count, section.angle_deg)
+    plan = ss.mission_plan(resumed, 'a_s3', 4.0)
+    assert [c['label'] for c in plan[0]['children']] == ['a_s3_l000', 'a_s3_l001']
+    assert section.segments() == segments                      # the section is not changed
+
+
+@pytest.mark.parametrize('bad', [[], [0, 0], [-1], [99], [1.0], [True]])
+def test_a_resume_of_no_line_a_repeated_line_or_a_line_not_there_is_refused(bad):
+    section = ss.plan_section(square(), 0, 1, 100.0, heading_deg=90.0)
+    with pytest.raises(ss.SectionError):
+        section.resume(bad)
+
+
 def test_generations_give_distinct_task_ids():
     assert ss.task_ids('a_s1', 2)[1] != ss.task_ids('a_s2', 2)[1]
 
@@ -568,6 +592,167 @@ def test_without_a_map_the_lines_are_the_plain_ones():
         assert length_m(plane, s1, e1) == pytest.approx(length_m(plane, s2, e2), abs=2.5)
 
 
+# -- the line ends are trimmed to the map, the rest is kept whole (trim_ends_to_map) ----------
+
+def _directed_x(section, plane):
+    """Return ``(x of the start, x of the end)`` of every segment, in running order."""
+    return [(plane.to_xy(*s)[0], plane.to_xy(*e)[0]) for s, e in section.segments()]
+
+
+def _trimmed(area, rule, plane, **kw):
+    return ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, min_length=10.0,
+                           heading_deg=90.0, trim_ends_at=_navigable_by_x(plane, rule), **kw)
+
+
+def test_a_leading_obstacle_is_trimmed_off_the_start_of_the_line():
+    plane, area = _slab()
+    section = _trimmed(area, lambda x: x >= 150.0, plane)
+    runs = _directed_x(section, plane)
+    assert len(runs) == 4
+    for x0, x1 in runs:
+        if x1 > x0:                                         # eastbound: the start is cut
+            assert x0 == pytest.approx(150.0, abs=2.5) and x1 == pytest.approx(800.0, abs=0.1)
+        else:                                               # westbound: the end is
+            assert x0 == pytest.approx(800.0, abs=0.1) and x1 == pytest.approx(150.0, abs=2.5)
+    assert {x1 > x0 for x0, x1 in runs} == {True, False}    # directions still alternate
+
+
+def test_a_trailing_obstacle_is_trimmed_off_the_end_of_the_line():
+    plane, area = _slab()
+    section = _trimmed(area, lambda x: x <= 620.0, plane)
+    for x0, x1 in _directed_x(section, plane):
+        assert sorted((x0, x1)) == [pytest.approx(0.0, abs=0.1), pytest.approx(620.0, abs=2.5)]
+
+
+def test_an_obstacle_in_the_middle_of_a_line_stays_in_it():
+    # the navigator goes around a patch mid-line; clip_to_map would have kept 400 of 800 m
+    plane, area = _slab()
+    section = _trimmed(area, lambda x: not 300.0 <= x <= 400.0, plane)
+    assert all(len(line) == 1 for line in section.lines) and len(section.lines) == 4
+    for lo, hi in _x_spans(section, plane):
+        assert lo == pytest.approx(0.0, abs=0.1) and hi == pytest.approx(800.0, abs=0.1)
+    # ... and both ends cut while the middle stays, in one segment
+    section = _trimmed(area, lambda x: 100.0 <= x <= 300.0 or 400.0 <= x <= 700.0, plane)
+    for lo, hi in _x_spans(section, plane):
+        assert lo == pytest.approx(100.0, abs=2.5) and hi == pytest.approx(700.0, abs=2.5)
+
+
+def test_a_line_entirely_on_obstacles_is_dropped_and_an_all_blocked_section_refused():
+    plane, area = _slab()
+    north_blocked = (lambda lat, lon: plane.to_xy(lat, lon)[1] < 200.0)
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, heading_deg=90.0,
+                              trim_ends_at=north_blocked)
+    ys = [plane.to_xy(*s)[1] for s, _ in section.segments()]
+    assert len(ys) == 2 and max(ys) < 200.0
+    for lo, hi in _x_spans(section, plane):                 # the lines kept are whole
+        assert lo == pytest.approx(0.0, abs=0.1) and hi == pytest.approx(800.0, abs=0.1)
+    with pytest.raises(ss.SectionError, match='navigable water'):
+        ss.plan_section(area, 0, 1, 100.0, heading_deg=90.0,
+                        trim_ends_at=lambda lat, lon: False)
+
+
+def test_a_trimmed_end_shorter_than_the_minimum_length_is_dropped():
+    plane, area = _slab()
+    with pytest.raises(ss.SectionError, match='navigable water'):
+        _trimmed(area, lambda x: 395.0 <= x <= 400.0, plane)       # 5 m < min_length 10
+    section = _trimmed(area, lambda x: 380.0 <= x <= 400.0, plane)
+    for lo, hi in _x_spans(section, plane):
+        assert hi - lo == pytest.approx(20.0, abs=2.5)
+
+
+def test_the_trim_keeps_the_maps_clearance_around_the_new_ends():
+    # the real judge: a costmap map whose cells east of 600 m are occupied, and a 40 m
+    # clearance; the clearance is a disc around each end, so the end sits 40 m short of it
+    pytest.importorskip('osgeo')
+    import numpy as np
+    from marine_simulation import demo_costmap
+    lat0, lon0 = 43.0, -70.7
+    plane, area = _slab(lat0, lon0)
+    resolution, rows, cols = 2.5, 280, 440                  # x -100..1000, y -100..600
+    origin_xy = (-100.0, -100.0)
+    xs = origin_xy[0] + (np.arange(cols) + 0.5) * resolution
+    occupied = np.zeros((rows, cols), dtype=bool)
+    occupied[:, xs >= 600.0] = True
+    clearance = demo_costmap.MapClearance(occupied, np.zeros_like(occupied), resolution,
+                                          origin_xy, lat0, lon0, clearance_m=40.0)
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, min_length=10.0,
+                              heading_deg=90.0, trim_ends_at=clearance.navigable_at)
+    assert len(section.segments()) == 4
+    for start, end in section.segments():
+        for point in (start, end):
+            assert clearance.navigable_at(*point)
+        x_end = max(plane.to_xy(*start)[0], plane.to_xy(*end)[0])
+        # 40 m short of the first occupied cell, give or take a cell and the two planes'
+        # scale (the plane's sphere against the map's ellipsoid: about 0.3 %)
+        assert 600.0 - 40.0 - 5.0 <= x_end <= 600.0 - 40.0 + 2.5
+        # and the map nav2 plans on agrees: no occupied cell within 40 m of the end
+        x_map, y_map = clearance._xy(*(start if plane.to_xy(*start)[0] == x_end else end))
+        cx = xs[None, :].repeat(rows, axis=0)[occupied]
+        ys = origin_xy[1] + (rows - 1 - np.arange(rows) + 0.5) * resolution
+        cy = ys[:, None].repeat(cols, axis=1)[occupied]
+        assert np.hypot(cx - x_map, cy - y_map).min() >= 40.0 - resolution
+
+
+def test_every_segment_of_a_concave_line_is_trimmed_at_its_own_ends():
+    # a U (arms 0..200 and 400..600 above y 200): the lines through the arms have two
+    # segments, each trimmed at both its ends; an arm wholly on obstacles drops its segment
+    plane = ss.LocalPlane(43.0, -70.7)
+    ring = [plane.to_latlon(*p) for p in
+            ((0, 0), (600, 0), (600, 600), (400, 600), (400, 200), (200, 200), (200, 600),
+             (0, 600))]
+
+    def trimmed(rule):
+        return ss.plan_section(ring, 0, 1, 100.0, edge_margin=0.0, min_length=10.0,
+                               heading_deg=90.0, trim_ends_at=_navigable_by_x(plane, rule))
+
+    # obstacles along the inner sides of both arms (on into the gap) and the outer side of
+    # the east one
+    section = trimmed(lambda x: not (150.0 <= x <= 450.0 or x >= 560.0))
+    arms = [line for line in section.lines if len(line) == 2]
+    assert arms
+    for line in arms:
+        spans = sorted(sorted(plane.to_xy(*p)[0] for p in segment) for segment in line)
+        assert spans[0] == [pytest.approx(0.0, abs=0.1), pytest.approx(150.0, abs=2.5)]
+        assert spans[1] == [pytest.approx(450.0, abs=2.5), pytest.approx(560.0, abs=2.5)]
+    # the lines below the U's gap are one segment, 0..600, whose middle (150..450) is
+    # obstacle: kept whole between their trimmed ends
+    for line in section.lines:
+        if len(line) == 1:
+            xs = sorted(plane.to_xy(*p)[0] for p in line[0])
+            assert xs == [pytest.approx(0.0, abs=0.1), pytest.approx(560.0, abs=2.5)]
+    # the west arm wholly on obstacles: its segment goes, the east arm's stays
+    section = trimmed(lambda x: x > 250.0)
+    for line in section.lines:
+        for segment in line:
+            xs = sorted(plane.to_xy(*p)[0] for p in segment)
+            assert xs[0] >= 200.0 - 2.5
+    assert any(min(plane.to_xy(*p)[0] for p in line[0]) >= 400.0 - 2.5
+               for line in section.lines)
+
+
+def test_the_trim_comes_after_the_map_clip_and_the_nearest_corner_start_after_it():
+    plane, area = _slab()
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, min_length=10.0,
+                              heading_deg=90.0, start=plane.to_latlon(560.0, 390.0),
+                              navigable_at=_navigable_by_x(plane, lambda x: x < 600.0),
+                              trim_ends_at=_navigable_by_x(plane, lambda x: x < 560.0))
+    for lo, hi in _x_spans(section, plane):
+        assert hi == pytest.approx(560.0, abs=2.5)
+    first = _first_point(section, plane)
+    assert first[0] == pytest.approx(560.0, abs=2.5) and first[1] > 300.0
+
+
+def test_without_a_trim_judge_the_lines_are_the_plain_ones():
+    plane, area = _slab()
+    assert ss.plan_section(area, 0, 1, 100.0, heading_deg=90.0).segments() == ss.plan_section(
+        area, 0, 1, 100.0, heading_deg=90.0, trim_ends_at=None).segments()
+    free = ss.plan_section(area, 0, 1, 100.0, heading_deg=90.0,
+                           trim_ends_at=lambda lat, lon: True)
+    plain = ss.plan_section(area, 0, 1, 100.0, heading_deg=90.0)
+    for (s1, e1), (s2, e2) in zip(plain.segments(), free.segments()):
+        assert length_m(plane, s1, e1) == pytest.approx(length_m(plane, s2, e2), abs=1e-6)
+
+
 # -- the grid layout: a checkerboard of equal cells, neighbours square to each other ----------
 
 @pytest.mark.parametrize('count, rows', [(1, [1]), (2, [2]), (3, [2, 1]), (4, [2, 2]),
@@ -657,6 +842,55 @@ def test_grid_cells_share_out_water_not_the_polygon():
     plain = [ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, layout='grid') for i in range(4)]
     assert any(s.area_m2 == pytest.approx(ring_area, rel=0.05)
                for s in plain for ring_area in [2000.0 * 2000.0 / 4.0])
+
+
+def test_with_the_clips_off_the_lines_are_the_chords_and_the_cuts_still_weigh_water():
+    # the demo: lines from edge to edge, the cells still a fair share of the water
+    ring = square(side=2000.0)
+    plane = ss.LocalPlane(43.0, -70.7)
+
+    def depth_at(lat, lon):
+        return 10.0 if plane.to_xy(lat, lon)[0] < 1000.0 / 3.0 else -5.0
+
+    def navigable_at(lat, lon):
+        return plane.to_xy(lat, lon)[0] < 1000.0 / 3.0
+
+    for i in range(4):
+        clipped = ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, None, depth_at, 2.0, 0.0,
+                                  navigable_at, 'grid')
+        chords = ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, None, depth_at, 2.0, 0.0,
+                                 navigable_at, 'grid', clip_to_depth=False,
+                                 clip_to_navigable=False)
+        plain = ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, None, depth_at, 2.0, 0.0,
+                                navigable_at, 'grid', clip_to_depth=False,
+                                clip_to_navigable=False, weight_cells=False)
+        # the same weighted cell, so the same lines' positions; unclipped they are longer
+        assert chords.area_m2 == pytest.approx(clipped.area_m2)
+        assert chords.band == pytest.approx(clipped.band)
+        assert len(chords.segments()) >= len(clipped.segments())
+        unweighted = ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, layout='grid')
+        assert plain.area_m2 == pytest.approx(unweighted.area_m2)
+        assert plain.segments() == unweighted.segments()
+        # unclipped, the lines run over the land third too: never shorter in all
+        assert sum(length_m(plane, a, b) for a, b in chords.segments()) >= \
+            sum(length_m(plane, a, b) for a, b in clipped.segments()) - 1e-6
+    # and the weighting did change the cuts: the land third went to fewer cells' share
+    weighted = [ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, None, depth_at, 2.0, 0.0,
+                                None, 'grid', clip_to_depth=False).area_m2 for i in range(4)]
+    assert max(weighted) > 1.2 * min(weighted)
+
+
+def test_with_the_clips_off_a_band_reaches_land_the_clip_would_cut():
+    plane, area = _slab()
+    shore = _depth_by_x(plane, lambda x: 10.0 if x < 600.0 else -1.0)
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, min_length=10.0,
+                              heading_deg=90.0, depth_at=shore, min_depth_m=2.0,
+                              shore_margin_m=50.0, clip_to_depth=False)
+    for lo, hi in _x_spans(section, plane):
+        assert (lo, hi) == (pytest.approx(0.0, abs=0.5), pytest.approx(800.0, abs=0.5))
+    with pytest.raises(ss.SectionError, match='too small'):    # no "navigable water" hint
+        ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, min_length=1000.0,
+                        heading_deg=90.0, depth_at=shore, clip_to_depth=False)
 
 
 def test_surveyable_length_counts_only_the_usable_samples():

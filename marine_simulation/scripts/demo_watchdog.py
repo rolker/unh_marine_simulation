@@ -64,11 +64,18 @@ neighbouring cells run square to each other, ``survey_sections.plan_section``), 
 (with ``grid``: the cell of each section index, a permutation of ``0 .. section_count - 1``, so
 the boats' transits from their starts do not cross; empty, or a list for another number of
 boats, is the natural order), and
-``grid_file`` (a bathymetry GeoTIFF, the one the sonars sample: the lines are clipped to water
-at least ``min_depth_m`` deep with ``shore_margin_m`` of it to spare; empty: the polygon is
-trusted), and ``costmap_yaml`` (the nav2 map_server map both costmaps read, built at
-``costmap_origin_latitude``/``longitude``: the lines are clipped again to its free cells with
-``map_clearance_m`` to spare, so they end where the planner can reach; empty: no map clip).
+``grid_file`` (a bathymetry GeoTIFF, the one the sonars sample: water at least
+``min_depth_m`` deep is surveyable) and ``costmap_yaml`` (the nav2 map_server map both costmaps
+read, built at ``costmap_origin_latitude``/``longitude``: its free cells ``map_clearance_m``
+from an obstacle are surveyable). What they are used for is three switches:
+``weight_cells_by_water`` (with ``grid``: the cuts share out surveyable water rather than the
+polygon), ``clip_lines_to_water`` (each line cut back to its longest run of such water, with
+``shore_margin_m`` to spare) and ``clip_lines_to_map`` (and again to the map's free cells), and
+a fourth for the map alone: ``trim_line_ends_to_map`` (each line's two ends cut back off the
+map's obstacles to free cells ``line_end_clearance_m`` clear, the rest of the line kept whole).
+The demo weighs the cuts, trims the ends and clips nothing: its lines run from edge to edge of
+the area (``edge_margin`` 0) less the ends on the flats and the shore, and the navigator keeps
+the boat off the land and shallows they still cross. A file nothing uses is not loaded.
 """
 
 import dataclasses
@@ -91,26 +98,50 @@ AREA_RETRY_SECONDS = 30.0
 MODE_LOG_REPEAT_S = 60.0
 
 # The demo's values (config/demo_params.yaml sets the same; the launch may override a few).
-# 60 m lines against a 150 degree swath (about 96 m wide in 13 m of water), a 40 m margin so
-# the turn-around stays inside the area, 38.8 knots = 19.96 m/s, just under the crabbing path
-# follower's hard 20.0 m/s upper bound on default_speed (38.9 kn = 20.012 m/s was rejected).
+# 60 m lines against a 150 degree swath (about 96 m wide in 13 m of water), 19.4 knots =
+# 9.98 m/s (the crabbing path follower's hard upper bound on default_speed is 20.0 m/s).
 SECTION_DEFAULTS = {
     'line_spacing': 60.0,
-    'edge_margin': 40.0,
+    # 0: the lines run from edge to edge of the target polygon (2026-10-22). It was 40 m,
+    # the run-out that kept the slowed turn-around inside the area; the lines now cross
+    # whatever the polygon takes in, and keeping the boat off it is the navigator's job
+    # (the avoidance controller on the line, NavFn on the transits; demo_nav)
+    'edge_margin': 0.0,
     'min_line_length': 30.0,
     'survey_speed_knots': 19.4,
     'line_heading_deg': float('nan'),
-    # the lines are cut back to water this deep (MLLW; the hull draws 0.4 m, low water is
-    # -0.35 m and the soundings carry noise) with this much such water to spare along the
-    # line at both ends (half the 35 m hull plus turn room); needs grid_file
-    'min_depth_m': 2.0,
+    # water this deep (MLLW) is surveyable: the grid's cuts share it out
+    # (weight_cells_by_water), and with clip_lines_to_water the lines are cut back to it, with
+    # shore_margin_m of such water to spare along the line at both ends; needs grid_file. The
+    # costmap map's threshold (demo_costmap.DEFAULT_MIN_DEPTH_M: the 0.4 m draft at the
+    # -0.35 m lowest tide, a quarter metre to spare), so the cuts weigh the water the map
+    # calls free; the boats launch passes its costmap_min_depth here. 2.0 until 2026-10-22.
+    'min_depth_m': 1.0,
     'shore_margin_m': 50.0,
-    # and, with costmap_yaml, to the free cells of the costmap map at least this far from
-    # an obstacle (2-D, the same map nav2 plans on; the grid clip above is 1-D along the
-    # line and let a line end sit on an occupied cell, run 5 of 2026-10-21); 60 m: two boat
-    # lengths past the map's 30 m caution band, since the follower runs a line to its end
-    # at 20 m/s and the next transit is planned from wherever the boat coasts to (run 6)
+    # with costmap_yaml, a free cell of the costmap map at least this far from an obstacle
+    # is surveyable too (2-D, the map nav2 plans on): the cuts weigh it, and with
+    # clip_lines_to_map the lines are cut back to it (the grid clip is 1-D along the line
+    # and let a line end sit on an occupied cell, run 5 of 2026-10-21; 120 m: a 20 m/s boat
+    # with a current under it coasted about 100 m past a line end, run 7)
     'map_clearance_m': 120.0,
+    # with costmap_yaml and trim_line_ends_to_map, a line's ends are cut back to the first and
+    # last free cells of the map this far from any occupied or caution cell (a disc, beyond
+    # the map's 30 m caution band): room to turn at the end of a 35 m hull, one hull length
+    # plus. Only the ends: an obstacle mid-line stays for the avoidance controller.
+    'line_end_clearance_m': 40.0,
+}
+# What the files above are used for. The demo's lines are the polygon's chords (no clip),
+# and the grid's cuts still share out surveyable water, so each boat gets a fair share of
+# what can be surveyed rather than of the polygon, which takes in land (an equal share of
+# the polygon left the fourth boat one 105 m line, 2026-10-22). Their ends are trimmed off
+# the map's obstacles (trim_line_ends_to_map): the avoidance controller's corridor is pinned
+# to a line's ends, so an end on an obstacle cannot be avoided and a start on one fails
+# NavFn's transit (2026-10-22).
+SECTION_SWITCHES = {
+    'clip_lines_to_water': False,
+    'clip_lines_to_map': False,
+    'weight_cells_by_water': True,
+    'trim_line_ends_to_map': True,
 }
 
 
@@ -135,6 +166,8 @@ class DemoWatchdog(Node):
             self.declare_parameter(field.name, getattr(defaults, field.name))
         for name, value in SECTION_DEFAULTS.items():
             self.declare_parameter(name, value)
+        for name, value in SECTION_SWITCHES.items():
+            self.declare_parameter(name, value)
         self.declare_parameter('section_layout', 'bands')
         self.declare_parameter('grid_cells', [-1])
         self.declare_parameter('grid_file', '')
@@ -153,6 +186,12 @@ class DemoWatchdog(Node):
             for f in dataclasses.fields(defaults)})
         self.section_settings = {name: float(self.get_parameter(name).value)
                                  for name in SECTION_DEFAULTS}
+        self.section_switches = {}
+        for name in SECTION_SWITCHES:
+            value = self.get_parameter(name).value
+            if not isinstance(value, bool):
+                raise ValueError('%s must be true or false, got %r' % (name, value))
+            self.section_switches[name] = value
         self.section_layout = str(self.get_parameter('section_layout').value)
         if self.section_layout not in survey_sections.LAYOUTS:
             raise ValueError('section_layout %r is not one of %s'
@@ -173,7 +212,10 @@ class DemoWatchdog(Node):
             raise ValueError('costmap_yaml needs costmap_origin_latitude and '
                              'costmap_origin_longitude (the origin the map was built at)')
         self.navigable_at = None        # loaded at the first plan (the map's dilation)
+        self.trim_navigable_at = None   # the same map, line_end_clearance_m to spare
+        self._map = None                # read_map's answer, shared by the two
         self.areas = survey_sections.AreaBook()
+        self.section = None             # the section last planned whole (a resume cuts it)
         self._area_type = SurveyArea
         self._area_asked = time.monotonic()
         # a respawned node restarts its generations at 1: the nonce keeps the task ids of this
@@ -220,31 +262,28 @@ class DemoWatchdog(Node):
         self.create_timer(STATE_SECONDS, self.publish_state)
         self._published_changes = -1
         self.get_logger().info(
-            'watchdog for %s: section %d of %d (%s, cell %d), idle %g s, missing-pad grace %g s, '
-            'lines %s'
+            'watchdog for %s: section %d of %d (%s, cell %d), idle %g s, missing-pad grace %g s'
             % (self.boat, self.section_index + 1, self.section_count, self.section_layout,
-               self.cell_index + 1,
-               params.idle_timeout,
-               params.missing_pad_grace,
-               'clipped to %g m of water by %s' % (self.section_settings['min_depth_m'],
-                                                   self.grid_file)
-               if self.grid_file else 'not clipped to water (no grid_file)'))
-        if self.costmap_yaml:
-            self.get_logger().info(
-                'lines clipped to the free cells of %s with %g m to spare'
-                % (self.costmap_yaml, self.section_settings['map_clearance_m']))
+               self.cell_index + 1, params.idle_timeout, params.missing_pad_grace))
+        self.get_logger().info(self.describe_lines())
 
     # -- the mission ---------------------------------------------------------------------------
 
-    def make_mission(self, generation, nonce=''):
+    def make_mission(self, generation, nonce='', lines=None):
         """
         Return ``(command, set task id, [line task ids])`` for this boat's section.
 
-        Anything that goes wrong in planning (a malformed polygon included) is a ``ValueError``,
-        which the core reads as "nothing to survey"; an exception of another kind would end the
-        spin and a respawn would repeat it.
+        ``lines`` ``None`` plans the whole section afresh (from the corner nearest the boat)
+        and keeps it; a list of line numbers of that section sends only those (a resume after
+        a recovery, ``watchdog_core``), as planned then. Anything that goes wrong in planning
+        (a malformed polygon included, or a resume with no section planned) is a
+        ``ValueError``, which the core reads as "nothing to survey" (for a resume: send the
+        whole section instead); an exception of another kind would end the spin and a respawn
+        would repeat it.
         """
         try:
+            if lines is not None:
+                return self._resume_mission(generation, nonce, lines)
             return self._make_mission(generation, nonce)
         except ValueError:
             raise
@@ -252,14 +291,47 @@ class DemoWatchdog(Node):
             raise ValueError('the area cannot be planned: %s: %s'
                              % (type(error).__name__, error)) from None
 
+    def weights_cells(self):
+        """Return whether the section planner weighs the grid's cuts by surveyable water."""
+        return self.section_layout == 'grid' and self.section_switches['weight_cells_by_water']
+
+    def describe_lines(self):
+        """Return one log line that says what the lines are clipped to and the cuts weigh."""
+        s, w = self.section_settings, self.section_switches
+        clips = []
+        if w['clip_lines_to_water']:
+            clips.append('%g m of water by %s' % (s['min_depth_m'], self.grid_file)
+                         if self.grid_file else 'water (but no grid_file: not clipped)')
+        if w['clip_lines_to_map']:
+            clips.append('the free cells of %s with %g m to spare'
+                         % (self.costmap_yaml, s['map_clearance_m'])
+                         if self.costmap_yaml else 'the map (but no costmap_yaml: not clipped)')
+        text = 'lines clipped to %s' % ' and '.join(clips) if clips else \
+            'lines from edge to edge of the area (edge_margin %g m, no water or map clip)' \
+            % s['edge_margin']
+        if w['trim_line_ends_to_map']:
+            text += ('; their ends trimmed to the free cells of %s with %g m to spare'
+                     % (self.costmap_yaml, s['line_end_clearance_m'])
+                     if self.costmap_yaml else '; ends not trimmed (no costmap_yaml)')
+        if self.weights_cells():
+            judges = [j for j, f in (('water %g m deep' % s['min_depth_m'], self.grid_file),
+                                     ('map cells %g m clear' % s['map_clearance_m'],
+                                      self.costmap_yaml)) if f]
+            text += '; the grid cells share out %s' % (
+                ' and '.join(judges) if judges else 'the polygon (no grid_file, no costmap_yaml)')
+        return text
+
     def load_depth(self):
         """
         Return the depth lookup of ``grid_file`` (``None`` with no file), loading it once.
 
+        Only loaded when something uses it (the water clip or the weighted cuts).
+
         A file that cannot be read is a ``ValueError``: a section planned without the depths
         it was told to respect would send the boat onto the shore, so no section at all.
         """
-        if not self.grid_file:
+        if not self.grid_file or not (self.section_switches['clip_lines_to_water']
+                                      or self.weights_cells()):
             return None
         if self.depth_at is None:
             try:
@@ -275,22 +347,48 @@ class DemoWatchdog(Node):
         """
         Return ``navigable_at`` of ``costmap_yaml`` (``None`` with no file), loading it once.
 
+        Only loaded when something uses it (the map clip or the weighted cuts).
+
         A map that cannot be read is a ``ValueError`` (no section), like an unreadable grid:
         a section planned without the map it was told to respect ends on the obstacles.
         """
-        if not self.costmap_yaml:
+        if not self.costmap_yaml or not (self.section_switches['clip_lines_to_map']
+                                         or self.weights_cells()):
             return None
         if self.navigable_at is None:
-            try:
-                from marine_simulation import demo_costmap
-                clearance = demo_costmap.MapClearance.from_yaml(
-                    self.costmap_yaml, self.costmap_origin[0], self.costmap_origin[1],
-                    self.section_settings['map_clearance_m'])
-            except Exception as error:
-                raise ValueError('cannot read costmap_yaml %s: %s: %s'
-                                 % (self.costmap_yaml, type(error).__name__, error)) from None
-            self.navigable_at = clearance.navigable_at
+            self.navigable_at = self._clearance(self.section_settings['map_clearance_m'])
         return self.navigable_at
+
+    def load_trim_map(self):
+        """
+        Return the ``navigable_at`` the line ends are trimmed by (``None``: no trim).
+
+        The same map as ``load_map``, read once, with ``line_end_clearance_m`` to spare
+        instead of ``map_clearance_m``. Only with ``trim_line_ends_to_map`` and a
+        ``costmap_yaml``; an unreadable map is a ``ValueError`` (no section): untrimmed, a line
+        end on an obstacle is one the navigator cannot avoid.
+        """
+        if not self.costmap_yaml or not self.section_switches['trim_line_ends_to_map']:
+            return None
+        if self.trim_navigable_at is None:
+            self.trim_navigable_at = self._clearance(
+                self.section_settings['line_end_clearance_m'])
+        return self.trim_navigable_at
+
+    def _clearance(self, clearance_m):
+        """Return ``navigable_at`` of ``costmap_yaml`` with ``clearance_m`` to spare."""
+        try:
+            from marine_simulation import demo_costmap
+            if self._map is None:
+                self._map = demo_costmap.read_map(self.costmap_yaml)
+            occupied, unknown, resolution, origin_xy = self._map
+            clearance = demo_costmap.MapClearance(
+                occupied, unknown, resolution, origin_xy, self.costmap_origin[0],
+                self.costmap_origin[1], clearance_m)
+        except Exception as error:
+            raise ValueError('cannot read costmap_yaml %s: %s: %s'
+                             % (self.costmap_yaml, type(error).__name__, error)) from None
+        return clearance.navigable_at
 
     def _make_mission(self, generation, nonce):
         first = self.areas.first()
@@ -300,17 +398,36 @@ class DemoWatchdog(Node):
         heading = None if math.isnan(s['line_heading_deg']) else s['line_heading_deg']
         depth_at = self.load_depth()
         navigable_at = self.load_map()
+        trim_ends_at = self.load_trim_map()
         try:
             section = survey_sections.plan_section(
                 first[1], self.cell_index, self.section_count, s['line_spacing'],
                 s['edge_margin'], s['min_line_length'], heading, self.position,
                 depth_at, s['min_depth_m'], s['shore_margin_m'], navigable_at,
-                self.section_layout)
+                self.section_layout,
+                clip_to_depth=self.section_switches['clip_lines_to_water'],
+                clip_to_navigable=self.section_switches['clip_lines_to_map'],
+                weight_cells=self.section_switches['weight_cells_by_water'],
+                trim_ends_at=trim_ends_at)
         except survey_sections.SectionError as error:
             raise ValueError(str(error)) from None
+        self.section = section
+        return self._mission_of(section, generation, nonce)
+
+    def _resume_mission(self, generation, nonce, lines):
+        if self.section is None:
+            raise ValueError('no section has been planned to resume')
+        try:
+            section = self.section.resume(lines)
+        except survey_sections.SectionError as error:
+            raise ValueError(str(error)) from None
+        return self._mission_of(section, generation, nonce)
+
+    def _mission_of(self, section, generation, nonce):
         prefix = '%s_%s_s%d' % (self.boat, nonce, generation) if nonce \
             else '%s_s%d' % (self.boat, generation)
-        plan = survey_sections.mission_plan(section, prefix, s['survey_speed_knots'])
+        plan = survey_sections.mission_plan(section, prefix,
+                                            self.section_settings['survey_speed_knots'])
         set_id, line_ids = survey_sections.task_ids(prefix, len(plan[0]['children']))
         return survey_sections.mission_command(plan), set_id, line_ids
 
@@ -346,6 +463,7 @@ class DemoWatchdog(Node):
             self.get_logger().info('target area %r: %d vertices' % (msg.id, len(points)))
             first = self.areas.first()
             if first is not None and first[0] == msg.id:
+                self.section = None         # nothing of the old area is resumed
                 self.perform(self.core.on_area(time.monotonic()))
 
     def check_area_subscription(self, now):

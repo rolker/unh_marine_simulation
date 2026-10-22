@@ -49,7 +49,8 @@ or backed into the band during a recovery was stuck there for good (run 6 of 202
 'Failed to create plan with tolerance of: 1.5', dozens per boat). The band is now a cost
 the planner pays but can leave: the map's yaml says ``mode: scale`` and the static layer
 ``trinary_costmap: false`` (see ``CAUTION`` below for the arithmetic). The survey
-planner still keeps its lines out of the band (``MapClearance`` treats it as blocked).
+planner counts the band as no surveyable water (``MapClearance`` treats it as blocked), for
+the grid's cuts and for its map clip (off in the demo: its lines run edge to edge).
 
 The map is expressed in the boats' shared ``<boat>/map`` frame: the demo anchors every
 boat's ``mru_transform`` map origin at one point (the target area's centre, the same point
@@ -62,10 +63,18 @@ height and millimetres of position at 2 km). The depth of an output cell is the 
 of the source cells it covers (``GRA_Min``), so a 2.5 m cell is "shallow" when any 2 m
 source cell under it is.
 
-The depth is MLLW depth with no tide: the demo's tide runs from about -0.35 m to +3.2 m
-above MLLW, so the threshold is exact at low water and conservative by up to 3 m at high
-water. The hull grounds at 0.4 m of water; ``min_depth_m`` 2.0 leaves the 1.96 sigma of
-the grid's own noise and a boat's trim.
+The depth is MLLW depth with no tide: the demo's tide runs from -0.35 m to +3.2 m above
+MLLW, so the threshold is exact at low water and conservative by up to 3.6 m at high
+water. ``DEFAULT_MIN_DEPTH_M`` (1.0 m) is derived from the hull and the tide below: the
+simulator grounds a boat where the truth grid's depth plus the tide is less than its draft,
+so water 1.0 m deep at MLLW keeps a quarter of a metre under the keel at the lowest tide.
+It was 2.0 m until 2026-10-22 (its note: the grid's noise and a boat's trim). But the map
+and the simulator's terrain are the same truth grid (and the map takes the minimum of the
+cells under each of its own), so there is no noise between them, and the simulator's
+grounding test has no trim. And 2 m made obstacles of the 0 to 2 m water, navigable at
+every tide, in which the demo's full-chord survey lines spend 17 % of their length: the
+corridor of the avoidance controller is pinned to a line's ends, so a line end inside an
+obstacle cannot be avoided, and a line start inside one fails NavFn's transit.
 
 Plain Python (GDAL and numpy, both already dependencies through ``mbes_sim``); no ROS, so
 it is unit tested directly.
@@ -78,9 +87,26 @@ from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
-DEFAULT_MIN_DEPTH_M = 2.0
+# The demo hull's draft (asv_sim/config/demo.yaml ``models.demo.draft``): asv_sim grounds a
+# boat where grid depth + tide - draft < 0 at any of five hull points (asv_sim collision.py,
+# TerrainSource). No heave or trim enters that test.
+DEMO_DRAFT_M = 0.4
+# The lowest the demo's tide goes, metres above MLLW: asv_sim's harmonic tide is
+# msl_above_mllw + sum(amplitude * cos(...)) (environment.py getTide), with Fort Point's
+# 1.43 m and M2, N2, S2 of 1.295, 0.289 and 0.197 m (asv_sim/config/environment.yaml, the
+# node's defaults; demo.yaml and the launch change only the speed), so its floor is
+# 1.43 - 1.781 = -0.351 m. The tests read both values back from asv_sim.
+LOWEST_TIDE_M = -0.351
+# Water shallower than this at MLLW is an obstacle: the draft, the depth the lowest tide
+# takes away, and a quarter of a metre to spare (UNDER_KEEL_AT_LOWEST_TIDE_M), rounded to
+# the decimetre. Shallower than 2.0 m until 2026-10-22 (see the module's docstring).
+DEFAULT_MIN_DEPTH_M = 1.0
+UNDER_KEEL_AT_LOWEST_TIDE_M = DEFAULT_MIN_DEPTH_M + LOWEST_TIDE_M - DEMO_DRAFT_M   # 0.249
 # Half the 35 m hull plus a little turn room; nav2's inflation layer (Ben's, 150 m at a
-# gentle slope) adds the "keep away from the shore" cost on top of this hard margin.
+# gentle slope) adds the "keep away from the shore" cost on top of this hard margin. It is
+# horizontal room for the hull's ends (asv_sim tests the bow and stern, 17.5 m from the
+# centre, against the depth too), so it does not depend on the depth threshold: at 1.0 m
+# the band lies over the 1 to 2 m water around the shallows, all navigable.
 DEFAULT_MARGIN_M = 30.0
 # The global costmap's resolution (demo_nav.GLOBAL_COSTMAP_RESOLUTION_M): the static layer
 # resamples the map to each costmap's own resolution, so the map need not be finer.
@@ -158,7 +184,7 @@ def resolve_grid(requested: str, env, demo_grid: str = DEMO_GRID,
     demo grid when it exists, then the packaged chart grid. Returns ``(path, message)``.
     The boats launch (the sonars, the collision terrain, the costmap map) and the map
     server launch (the same costmap map, served) must agree on the file, or the map the
-    planners read is not the one the lines were clipped to.
+    planners read is not the one the survey planner weighed its cuts (or clipped its lines) by.
     """
     if requested:
         path = os.path.expanduser(requested)
@@ -458,7 +484,7 @@ def write_occupancy_map(grid_file: str, directory: str, origin_lat: float, origi
     return yaml_path
 
 
-# -- reading the map back: the clearance the survey planner clips its lines to ----------------
+# -- reading the map back: the clearance the survey planner weighs (and may clip) by ----------
 
 DEFAULT_CLEARANCE_M = 20.0
 
@@ -471,8 +497,8 @@ def read_map(yaml_path: str):
     image's thresholds (``negate``, ``occupied_thresh``, ``free_thresh``): above the
     occupied threshold is occupied, between the two is ``unknown``, which is what nav2's
     trinary mode makes of it and, in the ``scale`` mode this module writes, the CAUTION
-    band (a cost the planner may cross; the survey planner keeps its lines out of it, so
-    ``MapClearance`` blocks both). ``origin_xy`` is the lower-left corner in the map
+    band (a cost the planner may cross; the survey planner counts it as no surveyable water,
+    so ``MapClearance`` blocks both). ``origin_xy`` is the lower-left corner in the map
     frame. Raises ``ValueError`` for a file that is not such a map.
     """
     try:

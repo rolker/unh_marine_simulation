@@ -41,6 +41,7 @@ import pathlib
 from launch import LaunchContext
 from launch.actions import DeclareLaunchArgument, LogInfo
 from launch_ros.actions import LifecycleNode, LifecycleTransition, Node
+from launch_ros.utilities import evaluate_parameters
 from marine_simulation import demo_cube
 import pytest
 
@@ -68,16 +69,26 @@ def test_ecef_round_trips_and_matches_the_stacks_wgs84():
 
 def test_the_survey_frame_is_east_north_up_at_its_origin():
     lat, lon = PORTSMOUTH
-    metres_per_degree = 111320.0
-    # 100 m east: longitude grows by 100 / (111320 cos lat); 100 m north: latitude by 100 /
-    # 111320; 10 m up: altitude 10. The ENU convention of the ROS map frames.
+    # The WGS84 radii of curvature at lat, written out independently of the module: the
+    # prime vertical N (east-west) and the meridian M (north-south). 100 m east: longitude
+    # grows by 100 / (N cos lat) radians; 100 m north: latitude by 100 / M; 10 m up:
+    # altitude 10. The ENU convention of the ROS map frames. (This used to take a sphere's
+    # 111320 m per degree, which is 0.16 % off the ellipsoid's east-west degree at 43 N:
+    # 1.9e-6 degrees at 100 m, ten times the tolerance, so it failed against a correct
+    # module; the test was not registered with CTest, so colcon test never ran it.)
+    a, f = 6378137.0, 1.0 / 298.257223563
+    e2 = f * (2.0 - f)
+    s2 = math.sin(math.radians(lat)) ** 2
+    prime_vertical = a / math.sqrt(1.0 - e2 * s2)
+    meridian = a * (1.0 - e2) / (1.0 - e2 * s2) ** 1.5
     east = demo_cube.local_to_lat_lon(lat, lon, 100.0, 0.0)
-    assert east[0] == pytest.approx(lat, abs=2e-7)
-    east_degrees = 100.0 / (metres_per_degree * math.cos(math.radians(lat)))
-    assert east[1] == pytest.approx(lon + east_degrees, abs=2e-7)
+    # the tangent plane leaves the ellipsoid by 100^2 / 2R (under a millimetre): 1e-8 degrees
+    assert east[0] == pytest.approx(lat, abs=2e-8)
+    east_degrees = math.degrees(100.0 / (prime_vertical * math.cos(math.radians(lat))))
+    assert east[1] == pytest.approx(lon + east_degrees, abs=2e-8)
     north = demo_cube.local_to_lat_lon(lat, lon, 0.0, 100.0)
-    assert north[0] == pytest.approx(lat + 100.0 / metres_per_degree, abs=5e-6)
-    assert north[1] == pytest.approx(lon, abs=2e-7)
+    assert north[0] == pytest.approx(lat + math.degrees(100.0 / meridian), abs=2e-8)
+    assert north[1] == pytest.approx(lon, abs=2e-8)
     up = demo_cube.local_to_lat_lon(lat, lon, 0.0, 0.0, 10.0)
     assert up[2] == pytest.approx(10.0, abs=1e-3)
     q = demo_cube.enu_quaternion(lat, lon)
@@ -163,8 +174,13 @@ def test_the_cube_node_takes_the_params_file_first_and_the_shared_topics():
     assert node.node_name == '/demo/mbes/cube_bathymetry'
     assert node.expanded_remapping_rules == [('soundings', '/demo/mbes/soundings'),
                                              ('grid', '/demo/mbes/grid')]
-    given = node._Node__parameters       # [params file, the demo's own values]
+    # [params file, the demo's own values]; launch_ros normalizes a dict's keys and values
+    # into substitutions at construction, so they are read back evaluated, as the node
+    # would get them (indexing the raw dict by name was a KeyError on every launch_ros)
+    given = evaluate_parameters(context, node._Node__parameters)
     assert len(given) == 2 and isinstance(given[1], dict)
+    assert str(given[0]) == PARAMS
+    assert given[1] == demo_cube.cube_parameters(1000.0, 2.0, 0.5)
     assert given[1]['window_frame'] == 'demo_survey'
 
 

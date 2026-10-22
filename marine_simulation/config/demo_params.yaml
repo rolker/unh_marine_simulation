@@ -148,15 +148,17 @@
 # 10 Hz, so message times say nothing). The lines are line_spacing metres apart (60 m: the
 # 150 degree sonar's swath is about 96 m wide in 13 m of water and 45 m in 6 m, so 60 m
 # overlaps in the channel and leaves gaps on the shallow edges), edge_margin shorter at both
-# ends of a line (40 m: room for the turn-around inside the area, see the README), driven at
+# ends of a line (0: the lines run from edge to edge of the polygon; it was 40 m, room for
+# the turn-around inside the area, until 2026-10-22, see below), driven at
 # survey_speed_knots (19.4 kn = 9.98 m/s: ten metres a second, chosen on 2026-10-22 after eleven
 # nav-on runs at 20 m/s in which every remaining failure scaled with speed; the follower's hard upper bound is 20.0 m/s on
 # default_speed; the boat model's top speed is 100 m/s); line_heading_deg NaN means along
 # the long side of the area. section_layout grid: the area is a 2 by 2 checkerboard of equal
 # areas instead of four parallel bands, and neighbouring cells run their lines square to each
 # other, so the boats do not all survey the same way. The cuts share out surveyable water
-# (2 m deep and free on the costmap map), not the polygon, which takes in land: an equal
-# share of the polygon left the fourth boat one 105 m line (2026-10-22). grid_cells puts the
+# (weight_cells_by_water: min_depth_m deep and free on the costmap map, map_clearance_m from
+# its obstacles), not the polygon, which takes in land: an equal share of the polygon left the
+# fourth boat one 105 m line (2026-10-22). grid_cells puts the
 # boats, which start in a row west to east, on the cells NW, SW, NE, SE (cells count along the
 # rows from the south-west), the one order of the 24 in which no two transits from the starts
 # cross (the second and third boats collided at 23 m/s on the way out in the natural order); with
@@ -164,30 +166,55 @@
 # (5 s for the nav rehearsal; 30 s is what a real pad-less boat would want). A finished
 # section repeats after
 # repeat_delay seconds (on_complete: hold stays), or failed_repeat_delay seconds when every
-# line of it failed. The lines are clipped to the water of the sonars' bathymetry grid
-# (grid_file, from the launch): min_depth_m (2 m: the hull draws 0.4 m, low water is -0.35 m
-# and the soundings carry noise) with shore_margin_m (50 m: half the 35 m hull plus turn
-# room) of such water to spare along the line at both ends, because the target polygon's
-# edges lie on the shore and on 2026-10-21 all four boats drove their line ends onto the
-# beach at 13 to 22 m/s and stuck. A boat that still runs aground (a terrain or charted-
+# line of it failed.
+# The lines themselves are NOT clipped (clip_lines_to_water and clip_lines_to_map false,
+# edge_margin 0, since 2026-10-22): they are the polygon's full chords, and keeping the boat
+# off the land and shallows they cross is the navigator's job (the avoidance controller on
+# the line, NavFn on the transits, both on the static map; demo_nav), not the line
+# planner's, except at their ends: trim_line_ends_to_map (since 2026-10-22) cuts a line's
+# leading and trailing stretches on the costmap map's obstacles back to its first and last
+# free cell line_end_clearance_m (40 m: a 35 m hull's turn, one hull length plus) clear of any
+# occupied or caution cell, and keeps the rest whole, a mid-line obstacle included (the
+# avoider goes around that; its corridor is pinned to the line's ends, so it can do nothing
+# about an end on an obstacle, and NavFn refuses a transit to a start on one). On the shipped
+# target it takes the 43 lines from 29.6 to 19.6 km (41 lines; most of it the third boat's
+# 360 to 870 m of flats per end) and leaves no obstacle between any line's ends.
+# The clips are kept for a demo that wants them back. Their history: the polygon's
+# edges lie on the shore, and on 2026-10-21, with no clip and no land in the costmaps, all
+# four boats drove their line ends onto the beach at 13 to 22 m/s and stuck; the water clip
+# (grid_file, from the launch) then cut each line to its longest run of water min_depth_m
+# deep (2 m then: the hull draws 0.4 m, low water is -0.35 m and the soundings carry noise)
+# with shore_margin_m (50 m: half the 35 m hull plus turn room) of it to spare at both
+# ends, and the map clip (below) cut it again to the costmap map's free cells. Both
+# thresholds still decide what the grid's cuts count as surveyable water. min_depth_m is
+# 1.0 m since 2026-10-22, the costmap map's own threshold (demo_costmap: the 0.4 m draft at
+# the lowest tide, 0.35 m below MLLW, with a quarter metre to spare; the boats launch passes
+# its costmap_min_depth, so the two cannot drift apart): 2 m made obstacles of the 0 to 2 m
+# water, navigable at every tide, that the full-chord lines spend 17 % of their length in.
+# A boat that still runs aground (a terrain or charted-
 # object contact from asv_sim, or a line the navigator gives up within contact_window_s
 # of one) is recovered: helm in standby, mission cleared, recover_reverse_s of half reverse
-# (6 s: a 35 m hull at about 2.7 m/s2 astern backs off some 50 m), then the section again;
-# a line that fails with nothing hit is just sent again (a blind reverse backed a boat into
-# the piers by the starting line, run 10 of 2026-10-21); at most recover_max (6)
+# (6 s: a 35 m hull at about 2.7 m/s2 astern backs off some 50 m), then the remaining lines
+# of the section, less the one it hit something on (until 2026-10-22 the whole section
+# again, from the first line, after every contact); a line that fails with nothing hit is
+# only logged: the behaviour tree records it failed and goes on to the next line, and the
+# watchdog's old resend of the whole section on every such failure left a boat at 0 of
+# 12 lines after five minutes (2026-10-22) (a blind reverse with nothing hit backed a boat
+# into the piers by the starting line, run 10 of 2026-10-21); at most recover_max (6)
 # times per hand-over; then, with teleport_when_stuck, the boat is sent back to its start
 # (the simulator's per-boat reset, the keeper's topic) and handed over again after the
 # idle time, as it is when a section ends with every line failed (run 6 of 2026-10-21:
 # 'section ... complete (7 lines, 7 failed)' with the boat on the beach for good); the
-# boat keeper (400 m outside the area) is the backstop. With costmap_yaml (the launch
-# passes the nav2 map it built, with the origin it was built at) the lines are also
-# clipped to the map's free cells with map_clearance_m to spare: the depth clip is
-# one-dimensional along the line, the map's obstacles are grown in two, and on run 5 of
-# 2026-10-21 a line end 27 m from the nearest shallow cell passed the depth clip and sat
-# on an occupied cell, where the planner refused every plan. 60 m (was 20): the follower
-# runs a line to its end at 20 m/s and the next transit is planned from wherever the
-# boat coasts to, so the end wants two boat lengths of free water beyond the map's
-# caution band (which is itself 30 m).
+# boat keeper (400 m outside the area) is the backstop. costmap_yaml (the launch passes
+# the nav2 map it built, with the origin it was built at) is the map whose free cells
+# map_clearance_m from an obstacle the cuts count as surveyable, and that the map clip
+# (clip_lines_to_map, off) cut the lines back to: the depth clip is one-dimensional along
+# the line, the map's obstacles are grown in two, and on run 5 of 2026-10-21 a line end
+# 27 m from the nearest shallow cell passed the depth clip and sat on an occupied cell,
+# where the planner refused every plan. The clearance went 20 -> 60 -> 120 m as the
+# follower ran line ends into the shore at 20 m/s (the next transit is planned from
+# wherever the boat coasts to: two boat lengths beyond the map's 30 m caution band, then
+# the ~100 m a boat with a current under it coasted, run 7).
 # section_index/section_count, boat, map_frame and grid_file come from the launch (the boats
 # that run, in roster order; the resolved mbes_grid_file).
 /**/demo_watchdog:
@@ -199,12 +226,17 @@
     section_layout: grid
     grid_cells: [2, 0, 3, 1]
     line_spacing: 60.0
-    edge_margin: 40.0
+    edge_margin: 0.0
     min_line_length: 30.0
     survey_speed_knots: 19.4
-    min_depth_m: 2.0
+    clip_lines_to_water: false
+    clip_lines_to_map: false
+    weight_cells_by_water: true
+    trim_line_ends_to_map: true
+    min_depth_m: 1.0
     shore_margin_m: 50.0
     map_clearance_m: 120.0
+    line_end_clearance_m: 40.0
     recover_reverse_s: 6.0
     recover_max: 6
     contact_window_s: 10.0

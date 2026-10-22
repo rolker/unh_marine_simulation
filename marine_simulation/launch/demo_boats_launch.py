@@ -452,7 +452,8 @@ def _frame_parameters(boat: Boat, **names: str) -> List[ScopedSetParameter]:
 
 def watchdog_parameters(boat: Boat, section_index: int, section_count: int,
                         overrides: dict, grid_file: str = '', costmap_yaml: str = '',
-                        map_origin: Tuple[float, float] = None) -> dict:
+                        map_origin: Tuple[float, float] = None,
+                        costmap_min_depth: float = None) -> dict:
     """
     Return the parameters of one boat's watchdog that the launch decides.
 
@@ -465,7 +466,10 @@ def watchdog_parameters(boat: Boat, section_index: int, section_count: int,
     ``costmap_yaml`` is the nav2 map both costmaps plan on (``demo_costmap``, built at
     ``map_origin``): the watchdog clips its lines to that map's free cells too, since the
     depth clip is one-dimensional and a line end can pass it yet sit on an obstacle the
-    planner refuses (run 5, 2026-10-21); empty, no map clip.
+    planner refuses (run 5, 2026-10-21); empty, no map clip. ``costmap_min_depth`` is the
+    depth threshold that map was built with: it becomes the watchdog's ``min_depth_m``, so the
+    grid's cuts weigh (and the depth clip, when on, keeps) the water the map calls free and no
+    other (until 2026-10-22 the watchdog's 2 m stood apart from the map's own value).
     """
     params = {'boat': boat.name, 'map_frame': boat.frame('map'),
               'section_index': section_index, 'section_count': section_count}
@@ -479,6 +483,8 @@ def watchdog_parameters(boat: Boat, section_index: int, section_count: int,
         params['costmap_yaml'] = costmap_yaml
         params['costmap_origin_latitude'] = float(map_origin[0])
         params['costmap_origin_longitude'] = float(map_origin[1])
+    if costmap_min_depth is not None:
+        params['min_depth_m'] = float(costmap_min_depth)
     return params
 
 
@@ -626,7 +632,8 @@ def boat_actions(
                                             settings['watchdog_overrides'],
                                             settings['mbes_grid_file'],
                                             settings.get('costmap_yaml', ''),
-                                            settings.get('map_origin'))]))
+                                            settings.get('map_origin'),
+                                            settings.get('costmap_min_depth'))]))
 
     if joystick is not None:
         actions.append(Node(
@@ -891,7 +898,8 @@ def launch_setup(context, *args, **kwargs):
             enc_footprints=demo_costmap.ENC_FOOTPRINTS)
         # with AIS one file per boat (its own contacts topic and MMSI), else one for all
         nav_params = nav_parameter_files(boats, nav_dir, map_yaml, enable_ais)
-        settings['costmap_yaml'] = map_yaml      # the watchdogs clip their lines to it
+        settings['costmap_yaml'] = map_yaml      # the watchdogs weigh (and trim) by it
+        settings['costmap_min_depth'] = costmap_min_depth   # ... and by its depth threshold
 
     actions = [
         SetParametersFromFile(PathJoinSubstitution([
@@ -959,7 +967,9 @@ def generate_launch_description():
                 'With enable_nav: water shallower than this (metres, MLLW depth of the truth '
                 'grid, no tide) is an obstacle in both nav2 costmaps of every boat, through a '
                 'static layer fed from the truth grid (marine_simulation.demo_costmap). The '
-                'hull grounds at 0.4 m; 2 m leaves the grid noise and the trim.'),
+                'hull draws 0.4 m and the lowest tide is 0.35 m below MLLW: 1 m keeps a '
+                'quarter metre under the keel. The watchdogs weigh their cuts by the same '
+                'depth.'),
         declare('costmap_margin', TextSubstitution(text=repr(demo_costmap.DEFAULT_MARGIN_M)),
                 'With enable_nav: how far (metres) the obstacles of the static costmap layer '
                 'are grown around the land and the shallows: half the 35 m hull plus turn '

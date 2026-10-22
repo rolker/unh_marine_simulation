@@ -71,6 +71,10 @@
   <exec_depend>ais_layer</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>marine_ais_msgs</exec_depend>
+  <!-- FollowPath on the survey lines (demo_nav.nav2_params): the avoidance controller and
+       the crabbing follower it wraps -->
+  <exec_depend>marine_nav_avoidance_controller</exec_depend>
+  <exec_depend>marine_nav_crabbing_path_follower</exec_depend>
 
   <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>ament_lint_auto</test_depend>

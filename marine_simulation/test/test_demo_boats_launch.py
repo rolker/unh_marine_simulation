@@ -890,7 +890,7 @@ def _setup_context(tmp_path, **overrides):
         'enable_ais': 'true',
         'line_spacing': '',
         'charted_objects': 'false',
-        'target_file': str(TARGET), 'costmap_min_depth': '2.0', 'costmap_margin': '30.0',
+        'target_file': str(TARGET), 'costmap_min_depth': '1.0', 'costmap_margin': '30.0',
     }
     values.update(overrides)
     context = LaunchContext()
@@ -1103,20 +1103,25 @@ def test_the_guard_with_nav_expects_mission_manager_and_leaves_nav2_to_nav2(rost
 # -- the joystick watchdog --------------------------------------------------------------------
 
 watchdog_maps = []
+watchdog_depths = []
 
 
 @pytest.fixture
 def watchdogs(monkeypatch):
     watchdog_maps.clear()
+    watchdog_depths.clear()
     """Record the watchdog parameters the launch asks for: (boat, index, count, overrides)."""
     calls = []
     calls_maps = watchdog_maps
     real = demo.watchdog_parameters
 
-    def record(boat, index, count, overrides, grid_file='', costmap_yaml='', map_origin=None):
+    def record(boat, index, count, overrides, grid_file='', costmap_yaml='', map_origin=None,
+               costmap_min_depth=None):
         calls.append((boat.name, index, count, dict(overrides), grid_file))
         calls_maps.append((boat.name, costmap_yaml, map_origin))
-        return real(boat, index, count, overrides, grid_file, costmap_yaml, map_origin)
+        watchdog_depths.append(costmap_min_depth)
+        return real(boat, index, count, overrides, grid_file, costmap_yaml, map_origin,
+                    costmap_min_depth)
 
     monkeypatch.setattr(demo, 'watchdog_parameters', record)
     return calls
@@ -1173,9 +1178,29 @@ def test_the_watchdog_parameters_name_the_boat_its_frame_and_its_place(roster):
                                         (43.07, -70.7))
     assert (with_map['costmap_yaml'], with_map['costmap_origin_latitude'],
             with_map['costmap_origin_longitude']) == ('/s/nav/costmap-a.yaml', 43.07, -70.7)
-    assert 'grid_file' not in with_map
+    assert 'grid_file' not in with_map and 'min_depth_m' not in with_map
     with pytest.raises(ValueError, match='origin'):
         demo.watchdog_parameters(boat, 1, 3, {}, '', '/s/nav/costmap-a.yaml')
+    # the map's depth threshold becomes the watchdog's: the cuts weigh the water it calls free
+    with_depth = demo.watchdog_parameters(boat, 1, 3, {}, '', '/s/nav/costmap-a.yaml',
+                                          (43.07, -70.7), 1)
+    assert with_depth['min_depth_m'] == 1.0 and isinstance(with_depth['min_depth_m'], float)
+
+
+def test_the_watchdog_weighs_by_the_depth_the_costmap_map_was_built_with(
+        tmp_path, no_host_checks, nav_state, included, watchdogs):
+    demo.launch_setup(_setup_context(tmp_path, enable_nav='true'))
+    assert set(watchdog_depths) == {1.0}
+    watchdog_depths.clear()
+    demo.launch_setup(_setup_context(tmp_path, enable_nav='true', costmap_min_depth='1.5'))
+    assert set(watchdog_depths) == {1.5}
+
+
+def test_the_costmaps_depth_threshold_defaults_to_the_draft_at_the_lowest_tide():
+    # 1.0 m (demo_costmap derives it); the map server launch declares the same default
+    declared = {e.name: e for e in demo.generate_launch_description().entities
+                if hasattr(e, 'default_value')}
+    assert declared['costmap_min_depth'].default_value[0].text == '1.0'
 
 
 def test_the_watchdog_clips_its_lines_to_the_sonars_grid(
@@ -1207,9 +1232,22 @@ def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
     known = set(watchdog_core.Params.__dataclass_fields__) | {
         'line_spacing', 'edge_margin', 'min_line_length', 'survey_speed_knots',
         'line_heading_deg', 'min_depth_m', 'shore_margin_m', 'map_clearance_m',
-        'section_layout', 'grid_cells'}
-    assert params['min_depth_m'] == 2.0 and params['shore_margin_m'] == 50.0
+        'section_layout', 'grid_cells', 'clip_lines_to_water', 'clip_lines_to_map',
+        'weight_cells_by_water', 'trim_line_ends_to_map', 'line_end_clearance_m'}
+    # the costmap map's threshold (the launch passes its costmap_min_depth; this is the value
+    # a watchdog started by hand gets): 2.0 until 2026-10-22
+    from marine_simulation import demo_costmap
+    assert params['min_depth_m'] == demo_costmap.DEFAULT_MIN_DEPTH_M == 1.0
+    assert params['shore_margin_m'] == 50.0
     assert params['map_clearance_m'] == 120.0      # a 20 m/s boat plus current coasts ~100 m
+    # the lines run edge to edge (the navigator avoids the land they cross); the grid's
+    # cuts still share out surveyable water
+    assert params['edge_margin'] == 0.0
+    assert params['clip_lines_to_water'] is False and params['clip_lines_to_map'] is False
+    assert params['weight_cells_by_water'] is True
+    # ... but their ends come off the map's obstacles, one hull length plus clear: the
+    # avoidance controller cannot move a line's ends (2026-10-22)
+    assert params['trim_line_ends_to_map'] is True and params['line_end_clearance_m'] == 40.0
     # six tries of six seconds: a 35 m hull at ~2.7 m/s2 astern backs off some 50 m each
     assert params['recover_reverse_s'] == 6.0 and params['recover_max'] == 6
     assert params['contact_window_s'] == 10.0        # a failed line reverses only after a hit
