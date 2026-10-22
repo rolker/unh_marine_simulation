@@ -16,6 +16,7 @@ find_package(marine_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 
 add_executable(${PROJECT_NAME} src/asv_helm_node.cpp)
+target_include_directories(${PROJECT_NAME} PRIVATE include)
 
 ament_target_dependencies(${PROJECT_NAME} geometry_msgs nav_msgs marine_autonomy marine_interfaces rclcpp)
 
@@ -24,5 +25,11 @@ install(TARGETS ${PROJECT_NAME}
 )
 
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_throttle_floor test/test_throttle_floor.cpp)
+  target_include_directories(test_throttle_floor PRIVATE include)
+endif()
 
 ament_package()
