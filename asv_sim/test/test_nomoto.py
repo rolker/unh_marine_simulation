@@ -25,6 +25,7 @@ import rclpy
 import rclpy.node
 from rclpy.parameter import Parameter
 from rclpy.time import Time
+import yaml
 
 CONFIG = pathlib.Path(__file__).resolve().parents[1] / 'config'
 
@@ -136,9 +137,22 @@ def test_the_parameters_default_to_off(node):
     assert m.nomoto_max_time_constant == 0.0
 
 
-@pytest.mark.parametrize('config', sorted(p.name for p in CONFIG.glob('*.yaml')))
-def test_no_shipped_model_opts_in(config):
+@pytest.mark.parametrize('config', sorted(
+    p.name for p in CONFIG.glob('*.yaml') if p.name != 'demo.yaml'))
+def test_only_the_demo_opts_in(config):
     assert 'nomoto' not in (CONFIG / config).read_text()
+
+
+def test_the_demo_opts_in_with_a_time_constant_of_1_to_2_s_at_10_m_s():
+    params = yaml.safe_load((CONFIG / 'demo.yaml').read_text())['asv_sim']['ros__parameters']
+    length = params['models.demo.nomoto_length']
+    floor = params['models.demo.nomoto_min_speed']
+    cap = params['models.demo.nomoto_max_time_constant']
+    assert length > 0.0 and floor > 0.0 and cap >= 0.0
+    tau = length / max(10.0, floor)
+    if cap > 0.0:
+        tau = min(tau, cap)
+    assert 1.0 <= tau <= 2.0
 
 
 # Recorded before the Nomoto model existed (float.hex of latitude, longitude,

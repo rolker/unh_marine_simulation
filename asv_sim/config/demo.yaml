@@ -17,9 +17,10 @@
 # the speed (peak acceleration is max_power / max_speed / mass), the full-rpm
 # wash 1.5 times the top speed (max_rpm / prop_pitch) so a stopped prop brakes
 # at about 0.8 of the peak acceleration at top speed (it fades with speed
-# squared, so the stick pulled back is the real brake), a fast rpm slew and a
-# 30 deg/s rudder slew (the turning lag: the boat turns as fast as its rudder
-# has moved), and a boat that touches the shore stops dead
+# squared, so the stick pulled back is the real brake), a fast rpm slew, a
+# 30 deg/s rudder slew and a short, speed-scaled yaw lag (Nomoto: the turn
+# builds up in about 1 s at 10 m/s once the rudder is over), and a boat that
+# touches the shore stops dead
 # (collision.stop_on_terrain) instead of sliding along it.
 # Every key here is a declared Model parameter, so it can be changed live with
 #   ros2 param set /asv_sim models.demo.<name> <value>
@@ -71,7 +72,7 @@ asv_sim:
     models.demo.drag_exponent:          1.0
     models.demo.mass:                   2000.0
     models.demo.max_rudder_angle:       33.0
-    models.demo.max_rudder_change_rate: 30.0      # 1.1 s to full rudder: the turning lag
+    models.demo.max_rudder_change_rate: 30.0      # 1.1 s to full rudder (the yaw lag is nomoto_* below)
     # The prop yaw rate is rudder_coefficient * water speed over the rudder
     # * sin(rudder) / rudder_distance: a fixed radius (15 m with 0.25), so the
     # rate of the BOW grows with the speed (about 140 deg/s at 35 m/s with full
@@ -79,6 +80,25 @@ asv_sim:
     # PATH is limited instead, by the sideslip below.
     models.demo.rudder_coefficient:     0.25
     models.demo.rudder_distance:        2.0
+
+    # Yaw inertia (first-order Nomoto model): the rate above is the STEADY
+    # rate; the boat reaches it with the time constant T = nomoto_length /
+    # max(water speed over the rudder, nomoto_min_speed), capped at
+    # nomoto_max_time_constant. A real hull's T scales with length over speed
+    # (T * U / L is O(1) for ships); 10 m on this 35 m hull (T U / L = 0.29)
+    # keeps the arcade feel. Offline (demo drive, steady straight run at the
+    # throttle that holds it, a small rudder step, no noise, 30 Hz), the time
+    # to 63 % of the new rate: 2.0 s at 3 m/s (2.8 without the cap: the water
+    # over the rudder is the 3.55 m/s of the prop wash there), 1.0 s at
+    # 10 m/s, 0.50 at 20 and 0.30 at 35. The steady turn (radius, rate) is
+    # unchanged. The cap also stops a boat that coasts to rest mid-turn from
+    # spinning on for up to nomoto_length / nomoto_min_speed = 10 s. The
+    # yaw-rate noise is not fed into the lagged state. The lag costs the
+    # open-loop heading control phase margin at high speed (the loop gain grows
+    # with the speed): see the asv_sim README, "Yaw". 0 = no lag. All live.
+    models.demo.nomoto_length:            10.0
+    models.demo.nomoto_min_speed:         1.0
+    models.demo.nomoto_max_time_constant: 2.0
 
     # Sideslip (skidding to shed g). The hull's side force is at most
     # max_lateral_acceleration, so the path curves at most that / speed: about
