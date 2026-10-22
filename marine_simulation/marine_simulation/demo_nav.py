@@ -116,6 +116,36 @@ STATIC_LAYER_MAP_TOPIC = STATIC_MAP_TOPIC
 # a gradient off the margin without closing the river.
 INFLATION_LAYER = 'inflation_layer'
 INFLATION_RADIUS_M = 40.0
+# The other boats, as AIS targets (``ais_core``, ``scripts/demo_ais.py``): ``AIS_LAYER``
+# (``ais_layer::AISLayer``) in both costmaps, between the static layer and inflation as on
+# bizzyboat (bizzyboat_project11/config/nav2_overlay.yaml), whose field values these are:
+# contact_cost 252 (MAX_NON_OBSTACLE, not lethal: strongly repulsive, but a boat that finds
+# itself inside another's envelope can still plan out, and the inflation layer, which grows
+# only lethal cells, leaves it alone), envelope_edge_cost 1 (a gradient to the envelope's
+# edge rather than a cliff), unknown_speed 1.0 and max_envelope 40.0 (the reachable-set halo
+# of a contact without a velocity bounded to what still tells the planner something). The
+# rest is the demo's: the feed is ours and reports every 2 s, so a contact that stops
+# reporting is gone (max_age_class_a, 90 s by default) and its dead-reckoned corridor capped
+# (max_prediction_time, 120 s by default) at 30 s: at 90 s a boat at 10 m/s would paint a
+# 900 m corridor of 252 across the survey for a minute and a half after its feed stopped.
+# max_samples (hulls painted along the corridor, 64 by default) 16: consecutive hulls are at
+# most 120 m / 16 = 7.5 m apart at 40 m/s and a 3 s old report, inside the 15 m beam, so
+# the corridor stays closed, at a quarter of the painting on the 0.5 m local costmap.
+# ``ignore_mmsis`` is the boat's own MMSI, belt and braces: the AIS node never sends a boat
+# its own report. The topic and the MMSI differ per boat, so with AIS each boat gets a
+# parameter file of its own (``write_params(..., ais=...)``).
+AIS_LAYER = 'ais_layer'
+AIS_LAYER_PARAMETERS = {
+    'plugin': 'ais_layer::AISLayer',
+    'enabled': True,
+    'contact_cost': 252,
+    'envelope_edge_cost': 1,
+    'unknown_speed': 1.0,
+    'max_envelope': 40.0,
+    'max_age_class_a': 30.0,
+    'max_prediction_time': 30.0,
+    'max_samples': 16,
+}
 MAP_SERVER_PACKAGE = 'nav2_map_server'
 MAP_SERVER_EXECUTABLE = 'map_server'
 STATIC_LAYER_PARAMETERS = {
@@ -247,7 +277,18 @@ def nav_exclude_regex(names: Sequence[str]) -> str:
     return '^/(%s)/(%s)$' % (boats, nodes)
 
 
-def nav2_params(source: dict, map_yaml: str = '') -> dict:
+def ais_layer_parameters(topic: str, own_mmsi: int) -> dict:
+    """Return the ``AIS_LAYER`` block of one boat: its contacts topic and its own MMSI."""
+    if not isinstance(topic, str) or not topic.startswith('/'):
+        # relative, it would resolve under the costmap node's namespace (see STATIC_LAYER)
+        raise ValueError('the AIS contacts topic must be absolute, got %r' % (topic,))
+    if isinstance(own_mmsi, bool) or not isinstance(own_mmsi, int) \
+            or not 0 < own_mmsi < 2 ** 32:
+        raise ValueError('an MMSI is a positive 32 bit number, got %r' % (own_mmsi,))
+    return dict(AIS_LAYER_PARAMETERS, topic=topic, ignore_mmsis=[own_mmsi])
+
+
+def nav2_params(source: dict, map_yaml: str = '', ais: tuple = None) -> dict:
     """
     Return Ben's nav2 parameters with the demo's delta applied (``source`` is not changed).
 
@@ -255,7 +296,9 @@ def nav2_params(source: dict, map_yaml: str = '') -> dict:
     and, with ``map_yaml``, replaced in both by ``STATIC_LAYER`` in its place, reading the
     one shared map server's ``STATIC_MAP_TOPIC`` (``demo_nav_map_launch.py`` starts it from
     the same file ``demo_costmap`` writes; ``map_yaml`` only decides whether the layer is
-    there); the global costmap is
+    there); with ``ais``, ``(contacts topic, own MMSI)`` of one boat, ``AIS_LAYER`` is put
+    in both costmaps just before the inflation layer (``ais_layer_parameters``); the global
+    costmap is
     ``GLOBAL_COSTMAP_SIZE_M`` square at ``GLOBAL_COSTMAP_RESOLUTION_M`` instead of 5000 m at
     1 m, the ``GridBased`` planner is ``PLANNER_PLUGIN``, and the speed chain is the demo's
     (``FOLLOW_PATH_DELTA``, ``FOLLOW_PATH_PID_DELTA``, ``XY_GOAL_TOLERANCE_M``,
@@ -264,6 +307,7 @@ def nav2_params(source: dict, map_yaml: str = '') -> dict:
     change cannot make it a silent no-op.
     """
     params = copy.deepcopy(source)
+    ais_block = ais_layer_parameters(*ais) if ais is not None else None
     for costmap in ('local_costmap', 'global_costmap'):
         try:
             node = params[costmap][costmap]['ros__parameters']
@@ -290,6 +334,16 @@ def nav2_params(source: dict, map_yaml: str = '') -> dict:
         else:
             node['plugins'] = [p for p in plugins if p != CHART_LAYER]
         del node[CHART_LAYER]
+        if ais_block is not None:
+            if AIS_LAYER in plugins or AIS_LAYER in node:
+                raise ValueError('the %s of the nav2 parameters already has an %s; the demo '
+                                 'adds its own' % (costmap, AIS_LAYER))
+            if INFLATION_LAYER not in node['plugins']:
+                raise ValueError('the %s of the nav2 parameters has no %s to put the %s '
+                                 'before' % (costmap, INFLATION_LAYER, AIS_LAYER))
+            at = node['plugins'].index(INFLATION_LAYER)
+            node['plugins'].insert(at, AIS_LAYER)
+            node[AIS_LAYER] = copy.deepcopy(ais_block)
     if 'map_server' in params:
         raise ValueError('the nav2 parameters have a map_server block; the demo runs one '
                          'shared map server outside the stack (demo_nav_map_launch.py)')
@@ -347,21 +401,27 @@ def source_path() -> str:
     return os.path.join(get_package_share_directory(SOURCE_PACKAGE), 'config', SOURCE_FILE)
 
 
-def write_params(directory: str, source_file: str = None, map_yaml: str = '') -> str:
+def write_params(directory: str, source_file: str = None, map_yaml: str = '',
+                 ais: tuple = None, label: str = '') -> str:
     """
     Write the demo's nav2 parameters under ``directory`` and return the file's path.
 
     ``map_yaml`` is the static costmap map (``demo_costmap.write_occupancy_map``); empty
-    leaves both costmaps without it. The name carries a hash of the content, so a start
+    leaves both costmaps without it. ``ais`` is one boat's ``(contacts topic, own MMSI)``
+    (``nav2_params``), and ``label`` (the boat's name) goes into the file name so the
+    per-boat files are told apart. The name carries a hash of the content, so a start
     with the same inputs reuses the file and two demos never overwrite each other's.
     """
+    if label and not re.fullmatch(r'[A-Za-z0-9_]+', label):
+        raise ValueError('a parameter file label is letters, digits and _, got %r' % label)
     with open(source_file or source_path()) as f:
         source = yaml.safe_load(f)
-    text = yaml.safe_dump(nav2_params(source, map_yaml), default_flow_style=False,
+    text = yaml.safe_dump(nav2_params(source, map_yaml, ais), default_flow_style=False,
                           sort_keys=False)
     digest = hashlib.sha256(text.encode()).hexdigest()[:12]
     os.makedirs(directory, exist_ok=True)
-    path = os.path.join(directory, 'nav2_params-%s.yaml' % digest)
+    path = os.path.join(directory, 'nav2_params-%s%s.yaml'
+                        % (label + '-' if label else '', digest))
     try:
         with open(path) as f:
             if f.read() == text:

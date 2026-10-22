@@ -478,3 +478,127 @@ def test_the_preload_has_the_shim_first_and_keeps_the_rest_once():
     assert demo_nav.preload(shim, shim + ' /a.so') == shim + ' /a.so'
     assert demo_nav.zmq_shim_path('/prefix') == '/prefix/lib/marine_simulation/' + \
         demo_nav.ZMQ_SHIM_LIBRARY
+
+
+# -- the AIS layer (the other boats, marine_simulation.ais_core) ---------------------------
+
+AIS = ('/bluefin/ais/contacts', 900000001)
+
+
+@pytest.mark.parametrize('map_yaml, plugins', [
+    ('/m.yaml', ['static_layer', 'ais_layer', 'inflation_layer']),
+    ('', ['ais_layer', 'inflation_layer']),
+])
+def test_with_ais_both_costmaps_get_the_layer_just_before_inflation(map_yaml, plugins):
+    out = demo_nav.nav2_params(SOURCE, map_yaml, AIS)
+    for costmap in ('local_costmap', 'global_costmap'):
+        node = out[costmap][costmap]['ros__parameters']
+        assert node['plugins'] == plugins
+        layer = node['ais_layer']
+        assert layer['plugin'] == 'ais_layer::AISLayer' and layer['enabled'] is True
+        assert layer['topic'] == '/bluefin/ais/contacts'
+        assert layer['ignore_mmsis'] == [900000001]
+
+
+def test_the_ais_layer_is_the_same_in_both_costmaps():
+    out = demo_nav.nav2_params(SOURCE, '/m.yaml', AIS)
+    local = out['local_costmap']['local_costmap']['ros__parameters']['ais_layer']
+    global_ = out['global_costmap']['global_costmap']['ros__parameters']['ais_layer']
+    assert local == global_
+
+
+def test_the_ais_layer_takes_bizzyboats_field_values_and_bounds_its_cost():
+    layer = demo_nav.nav2_params(SOURCE, '', AIS)['global_costmap']['global_costmap'][
+        'ros__parameters']['ais_layer']
+    assert (layer['contact_cost'], layer['envelope_edge_cost']) == (252, 1)
+    assert (layer['unknown_speed'], layer['max_envelope']) == (1.0, 40.0)
+    assert (layer['max_age_class_a'], layer['max_prediction_time']) == (30.0, 30.0)
+    assert layer['max_samples'] == 16
+    # the corridor of a 40 m/s boat 3 s after its report stays closed: hulls < a beam apart
+    assert 40.0 * 3.0 / layer['max_samples'] < 15.0
+
+
+BIZZYBOAT = pathlib.Path(__file__).resolve().parents[5] / 'platforms_ws' / 'src' / \
+    'unh_echoboats_project11' / 'bizzyboat_project11' / 'config' / 'nav2_overlay.yaml'
+
+
+@pytest.mark.skipif(not BIZZYBOAT.is_file(), reason='bizzyboat_project11 is not checked out')
+def test_the_field_values_are_still_bizzyboats():
+    field = yaml.safe_load(BIZZYBOAT.read_text())
+    for costmap in ('local_costmap', 'global_costmap'):
+        theirs = field[costmap][costmap]['ros__parameters']['ais_layer']
+        for key in ('plugin', 'contact_cost', 'envelope_edge_cost', 'unknown_speed',
+                    'max_envelope'):
+            assert demo_nav.AIS_LAYER_PARAMETERS[key] == theirs[key], (costmap, key)
+
+
+def test_without_ais_no_layer_is_written():
+    out = demo_nav.nav2_params(SOURCE, '/m.yaml')
+    for costmap in ('local_costmap', 'global_costmap'):
+        node = out[costmap][costmap]['ros__parameters']
+        assert 'ais_layer' not in node and 'ais_layer' not in node['plugins']
+
+
+def test_everything_outside_the_ais_layer_is_the_same_with_it():
+    without = demo_nav.nav2_params(SOURCE, '/m.yaml')
+    out = demo_nav.nav2_params(SOURCE, '/m.yaml', AIS)
+    for costmap in ('local_costmap', 'global_costmap'):
+        node = out[costmap][costmap]['ros__parameters']
+        node['plugins'].remove('ais_layer')
+        del node['ais_layer']
+    assert out == without
+
+
+@pytest.mark.parametrize('ais, match', [
+    (('bluefin/ais/contacts', 1), 'absolute'),
+    (('/b/ais/contacts', 0), 'MMSI'),
+    (('/b/ais/contacts', 2 ** 32), 'MMSI'),
+    (('/b/ais/contacts', True), 'MMSI'),
+])
+def test_a_bad_ais_topic_or_mmsi_is_refused(ais, match):
+    with pytest.raises(ValueError, match=match):
+        demo_nav.nav2_params(SOURCE, '', ais)
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda s: s['local_costmap']['local_costmap']['ros__parameters'].update(ais_layer={}),
+    lambda s: s['global_costmap']['global_costmap']['ros__parameters']['plugins'].append(
+        'ais_layer'),
+    lambda s: s['global_costmap']['global_costmap']['ros__parameters']['plugins'].remove(
+        'inflation_layer'),
+])
+def test_a_source_the_ais_layer_does_not_fit_is_refused(mutate):
+    source = copy.deepcopy(SOURCE)
+    mutate(source)
+    with pytest.raises(ValueError, match='ais_layer'):
+        demo_nav.nav2_params(source, '', AIS)
+
+
+def test_the_shipped_ben_file_takes_the_ais_layer():
+    with open(demo_nav.source_path()) as f:
+        out = demo_nav.nav2_params(yaml.safe_load(f), '/m.yaml', AIS)
+    for costmap in ('local_costmap', 'global_costmap'):
+        assert out[costmap][costmap]['ros__parameters']['plugins'] == [
+            'static_layer', 'ais_layer', 'inflation_layer']
+
+
+def test_write_params_writes_one_file_per_boat_with_ais(tmp_path):
+    source = tmp_path / 'source.yaml'
+    source.write_text(yaml.safe_dump(SOURCE))
+    one = demo_nav.write_params(str(tmp_path / 'out'), str(source), '/m.yaml',
+                                ais=('/a/ais/contacts', 900000001), label='a')
+    two = demo_nav.write_params(str(tmp_path / 'out'), str(source), '/m.yaml',
+                                ais=('/b/ais/contacts', 900000002), label='b')
+    assert one != two
+    assert pathlib.Path(one).name.startswith('nav2_params-a-')
+    layer = yaml.safe_load(open(two))['local_costmap']['local_costmap']['ros__parameters'][
+        'ais_layer']
+    assert (layer['topic'], layer['ignore_mmsis']) == ('/b/ais/contacts', [900000002])
+
+
+@pytest.mark.parametrize('label', ['a/b', '../x', 'a b'])
+def test_a_label_that_is_not_a_plain_name_is_refused(tmp_path, label):
+    source = tmp_path / 'source.yaml'
+    source.write_text(yaml.safe_dump(SOURCE))
+    with pytest.raises(ValueError, match='label'):
+        demo_nav.write_params(str(tmp_path), str(source), label=label)
