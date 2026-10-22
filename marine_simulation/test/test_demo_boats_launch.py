@@ -41,7 +41,8 @@ import pathlib
 
 from launch import LaunchContext, LaunchDescription, LaunchService
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, GroupAction, OpaqueFunction
-from launch_ros.actions import SetParameter, SetRemap
+from launch.utilities import perform_substitutions
+from launch_ros.actions import SetParameter, SetParametersFromFile, SetRemap
 import numpy as np
 from osgeo import gdal
 from osgeo import osr
@@ -1104,24 +1105,27 @@ def test_the_guard_with_nav_expects_mission_manager_and_leaves_nav2_to_nav2(rost
 
 watchdog_maps = []
 watchdog_depths = []
+watchdog_axes = []
 
 
 @pytest.fixture
 def watchdogs(monkeypatch):
     watchdog_maps.clear()
     watchdog_depths.clear()
+    watchdog_axes.clear()
     """Record the watchdog parameters the launch asks for: (boat, index, count, overrides)."""
     calls = []
     calls_maps = watchdog_maps
     real = demo.watchdog_parameters
 
     def record(boat, index, count, overrides, grid_file='', costmap_yaml='', map_origin=None,
-               costmap_min_depth=None):
+               costmap_min_depth=None, activity_axes=()):
         calls.append((boat.name, index, count, dict(overrides), grid_file))
         calls_maps.append((boat.name, costmap_yaml, map_origin))
         watchdog_depths.append(costmap_min_depth)
+        watchdog_axes.append(list(activity_axes))
         return real(boat, index, count, overrides, grid_file, costmap_yaml, map_origin,
-                    costmap_min_depth)
+                    costmap_min_depth, activity_axes)
 
     monkeypatch.setattr(demo, 'watchdog_parameters', record)
     return calls
@@ -1220,6 +1224,45 @@ def test_the_watchdog_clips_its_lines_to_the_costmap_map_too(
     watchdog_maps.clear()
     demo.launch_setup(_setup_context(tmp_path, enable_nav='true', enable_watchdog='false'))
     assert watchdog_maps == []
+
+
+def test_the_watchdog_counts_only_the_axes_joy_to_helm_drives_with(
+        tmp_path, no_host_checks, nav_state, included, watchdogs, roster):
+    # an xpad trigger reads 0.0 until first pressed and rests at +1.0 after: counted, it held
+    # beluga in manual for good (2026-10-22). The launch derives the axes from the same file
+    # it loads into every boat, so joy_to_helm and the watchdog cannot disagree.
+    assert pathlib.Path(demo.PARAMS_FILE) == PARAMS
+    joy = yaml.safe_load(PARAMS.read_text())['/**/joy_to_helm']['ros__parameters']
+    expected = sorted(set(joy['throttle_axes']) | set(joy['rudder_axes']))
+    assert joy['slow_mode_axis'] == -1
+    assert demo.joy_to_helm_axes(str(PARAMS)) == expected == [0, 1, 3, 4]
+    demo.launch_setup(_setup_context(tmp_path, enable_nav='true'))
+    assert watchdog_axes == [expected] * len(roster)
+    params = demo.watchdog_parameters(roster[0], 0, 1, {}, activity_axes=expected)
+    assert params['activity_axes'] == [0, 1, 3, 4]
+    assert 'activity_axes' not in demo.watchdog_parameters(roster[0], 0, 1, {})
+
+
+def test_every_boat_loads_the_parameter_file_the_axes_come_from(tmp_path, no_host_checks):
+    actions = demo.launch_setup(_setup_context(tmp_path))
+    files = [a for a in actions if isinstance(a, SetParametersFromFile)]
+    assert len(files) == 1
+    assert perform_substitutions(LaunchContext(), files[0]._input_file) == demo.PARAMS_FILE
+
+
+@pytest.mark.parametrize('values, expected', [
+    ({'throttle_axes': [1, 4], 'rudder_axes': [3, 0], 'slow_mode_axis': -1}, [0, 1, 3, 4]),
+    ({'throttle_axes': [1], 'rudder_axes': [3]}, [1, 2, 3]),        # slow mode defaults to 2
+    ({'slow_mode_axis': -1}, [1, 3]),                               # the single-axis fallback
+    ({'throttle_axis': 4, 'rudder_axis': 0, 'slow_mode_axis': 5}, [0, 4, 5]),
+    ({'throttle_axes': [], 'rudder_axis': 2, 'slow_mode_axis': 2}, [1, 2]),
+    ({'slow_mode_axes': [5, 2], 'slow_mode_axis': -1}, [1, 2, 3, 5]),
+    ({'slow_mode_axis': -1, 'allow_differential_drive': True}, [1, 3, 4]),
+])
+def test_joy_to_helm_axes_follows_the_nodes_fallbacks(tmp_path, values, expected):
+    path = tmp_path / 'params.yaml'
+    path.write_text(yaml.safe_dump({'/**/joy_to_helm': {'ros__parameters': values}}))
+    assert demo.joy_to_helm_axes(str(path)) == expected
 
 
 def test_the_demo_values_of_the_watchdog_are_in_the_params_file():

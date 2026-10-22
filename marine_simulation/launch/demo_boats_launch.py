@@ -124,6 +124,11 @@ BUILD_COMMAND = demo_costmap.BUILD_COMMAND
 # stick needs the joystick driver to repeat faster than that (2 Hz) with margin.
 MIN_AUTOREPEAT_HZ = 2.0
 
+# config/demo_params.yaml next to this launch file (installed: share/marine_simulation/launch
+# and share/marine_simulation/config), the node parameters of every boat
+PARAMS_FILE = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'demo_params.yaml'))
+
 
 class ScopedSetParameter(SetParameter):
     """
@@ -450,10 +455,39 @@ def _frame_parameters(boat: Boat, **names: str) -> List[ScopedSetParameter]:
             for param, suffix in names.items()]
 
 
+def joy_to_helm_axes(params_file: str) -> List[int]:
+    """
+    Return the pad axes joy_to_helm drives with, as the parameter file sets them.
+
+    The ``/**/joy_to_helm`` entry of ``params_file`` (``config/demo_params.yaml``, the file the
+    boats load), read as joy_to_helm reads it: for throttle, slow mode and rudder the
+    ``<function>_axes`` list, or while that is empty the scalar ``<function>_axis`` (node
+    defaults 1, 2 and 3; -1 is none), and with ``allow_differential_drive`` the
+    ``left_thrust_axis`` and ``right_thrust_axis`` too (defaults 1 and 4). These are the
+    watchdog's ``activity_axes``: only a driving input takes a boat back from the survey, so
+    an xpad trigger, which reads 0.0 until it is first pressed and rests at +1.0 after, cannot
+    hold a boat in manual (2026-10-22). Sorted, each once. (A ``ros2 param set`` of
+    joy_to_helm's axes on a running boat does not reach its watchdog.)
+    """
+    with open(params_file) as f:
+        entry = (yaml.safe_load(f) or {}).get('/**/joy_to_helm') or {}
+    values = entry.get('ros__parameters') or {}
+    scalars = [('throttle', 1), ('slow_mode', 2), ('rudder', 3)]
+    axes = set()
+    for function, default in scalars:
+        listed = [int(a) for a in (values.get(function + '_axes') or [])]
+        axes.update(listed or [int(values.get(function + '_axis', default))])
+    if values.get('allow_differential_drive', False):
+        axes.add(int(values.get('left_thrust_axis', 1)))
+        axes.add(int(values.get('right_thrust_axis', 4)))
+    return sorted(a for a in axes if a >= 0)
+
+
 def watchdog_parameters(boat: Boat, section_index: int, section_count: int,
                         overrides: dict, grid_file: str = '', costmap_yaml: str = '',
                         map_origin: Tuple[float, float] = None,
-                        costmap_min_depth: float = None) -> dict:
+                        costmap_min_depth: float = None,
+                        activity_axes: Sequence[int] = ()) -> dict:
     """
     Return the parameters of one boat's watchdog that the launch decides.
 
@@ -470,6 +504,8 @@ def watchdog_parameters(boat: Boat, section_index: int, section_count: int,
     depth threshold that map was built with: it becomes the watchdog's ``min_depth_m``, so the
     grid's cuts weigh (and the depth clip, when on, keeps) the water the map calls free and no
     other (until 2026-10-22 the watchdog's 2 m stood apart from the map's own value).
+    ``activity_axes`` are the pad axes that count as somebody at the pad
+    (``joy_to_helm_axes``: the ones joy_to_helm drives with); empty, not passed (every axis).
     """
     params = {'boat': boat.name, 'map_frame': boat.frame('map'),
               'section_index': section_index, 'section_count': section_count}
@@ -485,6 +521,8 @@ def watchdog_parameters(boat: Boat, section_index: int, section_count: int,
         params['costmap_origin_longitude'] = float(map_origin[1])
     if costmap_min_depth is not None:
         params['min_depth_m'] = float(costmap_min_depth)
+    if activity_axes:
+        params['activity_axes'] = [int(a) for a in activity_axes]
     return params
 
 
@@ -633,7 +671,8 @@ def boat_actions(
                                             settings['mbes_grid_file'],
                                             settings.get('costmap_yaml', ''),
                                             settings.get('map_origin'),
-                                            settings.get('costmap_min_depth'))]))
+                                            settings.get('costmap_min_depth'),
+                                            settings.get('activity_axes', ()))]))
 
     if joystick is not None:
         actions.append(Node(
@@ -818,6 +857,8 @@ def launch_setup(context, *args, **kwargs):
     map_origin = demo_cube.centre(demo_cube.target_bounds(arg('target_file')))
     costmap_min_depth = parse_float(arg('costmap_min_depth'), 'costmap_min_depth')
     costmap_margin = parse_float(arg('costmap_margin'), 'costmap_margin', low=0.0)
+    # the one parameter file every boat loads, and the watchdogs read joy_to_helm's axes from
+    params_file = PARAMS_FILE
     settings = {
         'map_origin': map_origin,
         'ping_interval': parse_float(arg('ping_interval'), 'ping_interval', positive=True),
@@ -847,6 +888,8 @@ def launch_setup(context, *args, **kwargs):
                 arg('missing_pad_grace'), 'missing_pad_grace', positive=True),
             'line_spacing': optional_float(arg('line_spacing'), 'line_spacing', positive=True),
         },
+        # only the axes joy_to_helm drives with are activity for the watchdog (not the triggers)
+        'activity_axes': joy_to_helm_axes(params_file),
     }
     tide_speed_factor = parse_tide_speed_factor(arg('tide_speed_factor'))
     enc_dir = ''
@@ -902,8 +945,7 @@ def launch_setup(context, *args, **kwargs):
         settings['costmap_min_depth'] = costmap_min_depth   # ... and by its depth threshold
 
     actions = [
-        SetParametersFromFile(PathJoinSubstitution([
-            FindPackageShare('marine_simulation'), 'config', 'demo_params.yaml'])),
+        SetParametersFromFile(params_file),
         Node(
             package='asv_sim', executable='asv_sim', name='asv_sim', emulate_tty=True,
             parameters=[

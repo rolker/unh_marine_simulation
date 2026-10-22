@@ -658,3 +658,28 @@ def test_the_demos_lines_reach_the_polygons_edges(node):
         return best
     ends = [p for line in _plan_points(command) for p in line]
     assert ends and max(edge_distance(p) for p in ends) < 1.0
+
+
+@pytest.mark.parametrize('params, axes', [
+    ((), ()),                                               # not set: every axis counts
+    (('activity_axes:=[0, 1, 3, 4]',), (0, 1, 3, 4)),       # what the boats launch passes
+    (('activity_axes:=[-1]',), ()),                         # the declared "empty"
+])
+def test_the_activity_axes_reach_the_core(monkeypatch, params, axes):
+    module = _watchdog_with(monkeypatch, 'demo_watchdog_axes', *params)
+    try:
+        watchdog = module.DemoWatchdog()
+        assert watchdog.core.p.activity_axes == axes
+        assert watchdog.core.p.rest_relearn_s == 3.0
+        watchdog.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_the_demo_file_relearns_a_still_pad_well_inside_the_idle_time():
+    values = _demo_watchdog_values()
+    # a drifted stick heals in 3 s, so the 10 s idle time still hands the boat over; only an
+    # axis within 0.2 of centre is relearned, so a stick held at a deflection stays activity
+    assert values['rest_relearn_s'] == 3.0 < values['idle_timeout']
+    assert values['rest_relearn_bound'] == 0.2 > values['activity_threshold']
+    assert 'activity_axes' not in values            # the launch derives them from joy_to_helm
