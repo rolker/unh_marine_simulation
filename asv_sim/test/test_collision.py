@@ -536,9 +536,11 @@ def test_a_turn_that_swings_the_hull_onto_land_is_put_back(mdl, world):
     lat, lon = a.latitude, a.longitude
     a.heading = math.pi / 2     # the bow would now be over land
     a.yaw_rate = 0.3
+    a.nomoto_yaw_rate = 0.3     # the prop drive's lagged rate (Nomoto)
     rig.collisions.resolve(a, lat, lon, ns(1.0), 0.05, last_heading=0.0)
     assert a.heading == pytest.approx(0.0)
     assert a.yaw_rate == 0.0
+    assert a.nomoto_yaw_rate == 0.0
     assert [e['kind'] for e in rig.events] == [collision.KIND_TERRAIN]
 
 
@@ -693,8 +695,10 @@ def test_a_boat_sliding_along_the_shore_keeps_its_heading_and_yaw_rate(
     a.heading = 0.01
     a.speed = 1.0
     a.yaw_rate = 0.2
+    a.nomoto_yaw_rate = 0.2
     rig.collisions.resolve(a, prev[0], prev[1], ns(1.0), 0.05,
                            last_heading=6.28)
     assert rig.events, 'the test must make contact'
     assert a.heading == 0.01
     assert a.yaw_rate == 0.2
+    assert a.nomoto_yaw_rate == 0.2

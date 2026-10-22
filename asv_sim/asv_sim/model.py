@@ -192,6 +192,38 @@ class Model:
                 'Only acts while max_lateral_acceleration > 0.',
                 floating_point_range=[FloatingPointRange(
                     from_value=0.0, to_value=100.0, step=0.0)]))
+        # Yaw of the prop drive: a first-order Nomoto model, T * dr/dt + r =
+        # the rudder law's rate, with T = nomoto_length / max(water speed over
+        # the rudder, nomoto_min_speed), capped at nomoto_max_time_constant.
+        # nomoto_length 0 = off: the rate is the rudder law's at once, every
+        # existing model unchanged. The jet drive has its own moment model.
+        node.declare_parameter(
+            self.ns('nomoto_length'), 0.0,
+            ParameterDescriptor(
+                description='Prop drive yaw lag (Nomoto model) in metres: the '
+                'yaw rate follows the rudder law with the time constant T = '
+                'nomoto_length / max(water speed over the rudder, '
+                'nomoto_min_speed), so it settles faster the faster the boat '
+                'goes; the steady turn is unchanged. 0 = no lag (the '
+                'historical behaviour: the rate is reached as soon as the '
+                'rudder is). Ignored by the jet drive.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=1000.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('nomoto_min_speed'), 1.0,
+            ParameterDescriptor(
+                description='Floor in m/s on the speed in the Nomoto time '
+                'constant, so T stays bounded (nomoto_length / this) at '
+                'rest. Must be > 0.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.01, to_value=1000.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('nomoto_max_time_constant'), 0.0,
+            ParameterDescriptor(
+                description='Longest Nomoto time constant in seconds; 0 = '
+                'no cap (nomoto_length / nomoto_min_speed is the longest).',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=600.0, step=0.0)]))
         node.declare_parameter(
             self.ns('yaw_inertia_coefficient'), 1.0,
             ParameterDescriptor(
@@ -305,7 +337,8 @@ class Model:
                     successful=False,
                     reason='models.{}: {} must be a finite number, got '
                     '{!r}'.format(self.name, key, v))
-        for key in ('max_lateral_acceleration', 'drift_drag_coefficient'):
+        for key in ('max_lateral_acceleration', 'drift_drag_coefficient',
+                    'nomoto_length', 'nomoto_max_time_constant'):
             v = values.get(self.ns(key))
             if v is not None and not (
                     isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -314,6 +347,14 @@ class Model:
                     successful=False,
                     reason='models.{}: {} must be a finite number >= 0, got '
                     '{!r}'.format(self.name, key, v))
+        v = values.get(self.ns('nomoto_min_speed'))
+        if v is not None and not (
+                isinstance(v, (int, float)) and not isinstance(v, bool)
+                and math.isfinite(v) and v > 0.0):
+            return SetParametersResult(
+                successful=False,
+                reason='models.{}: nomoto_min_speed must be a finite number '
+                '> 0, got {!r}'.format(self.name, v))
         n = values.get(self.ns('drag_exponent'), 3.0)
         if not (isinstance(n, (int, float)) and not isinstance(n, bool)
                 and math.isfinite(n) and 1.0 <= n <= 4.0):
@@ -388,7 +429,9 @@ class Model:
             for key in ('heel_factor', 'heel_sign', 'heel_time_constant',
                         'max_heel', 'trim_factor', 'running_trim_deg',
                         'trim_time_constant', 'max_trim',
-                        'max_lateral_acceleration', 'drift_drag_coefficient'):
+                        'max_lateral_acceleration', 'drift_drag_coefficient',
+                        'nomoto_length', 'nomoto_min_speed',
+                        'nomoto_max_time_constant'):
                 if param.name == self.ns(key):
                     setattr(self, key, float(param.value))
             if param.name == self.ns('thrust_noise'):

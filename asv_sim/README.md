@@ -165,6 +165,90 @@ full rudder from a steady straight run, at the throttle that held it: from
 (60 at the peak), having lost 14 m/s in the first 1.5 s. Without sideslip all
 three keep their speed on a 15 m radius (140 deg/s at 35 m/s).
 
+## Yaw: the prop drive's Nomoto model
+
+The prop drive's yaw rate comes from a rudder law: the water over the rudder
+(`rudder_speed`, the larger of the prop wash's square root and the surge)
+gives
+
+    r_ss = rudder_coefficient * rudder_speed * sin(rudder_angle) / rudder_distance
+
+a fixed turning radius whatever the speed. Without the Nomoto model (the
+default) the boat has exactly that rate as soon as the rudder has its angle:
+no yaw inertia, the only lag is the rudder slew (`max_rudder_change_rate`).
+With `nomoto_length` > 0 the rate is a first-order state (Nomoto's
+first-order ship-steering model):
+
+    T * dr/dt + r = r_ss,    T = nomoto_length / max(|rudder_speed|, nomoto_min_speed)
+
+capped at `nomoto_max_time_constant` when that is > 0. `T` scales with length
+over speed, as in ship manoeuvring theory (`T * U / L` is of order 1 for
+ships), so a fast boat settles into its turn sooner. The steady turn is
+`r_ss`: radius and rate are unchanged, only the build-up and the unwinding
+take time. Each integration sub-step is exact for its held inputs,
+`r += (r_ss - r) * (1 - exp(-dt / T))` (`Dynamics._nomoto`), so the rate
+moves toward `r_ss` and never past it, at any step length. The heading, the
+sideslip's kinematics, the heel and the IMU all use that rate.
+
+The yaw-rate noise (`yaw_rate_noise`, per step) is added to the rate the
+heading integrates and the IMU publishes, **not** to the state: a lagged
+state would sum per-step noise into a random walk of the rate itself (a
+centred rudder wandering through 190 deg in 30 s). With a centred rudder the
+state stays exactly 0 and the heading wanders exactly as without the lag
+(within 11.4 deg over 30 s at 10 m/s, 20 seeds). The state (`nomoto_yaw_rate`)
+is zeroed by a reset, `set_pose` and an excursion recovery, and by a contact
+that puts a turn back or stops the boat dead (`collision.stop_on_terrain`);
+sliding along an obstacle keeps it. Switching the model on live starts from
+the current rate, switching it off returns to `r_ss` at once. A model with
+the lag adds the diagnostics `yaw_rate_steady` (rad/s, `r_ss`) and
+`nomoto_time_constant` (s). The jet drive has its own moment model and
+ignores these keys.
+
+| Key | Default | Range | Meaning |
+|-----|---------|-------|---------|
+| `nomoto_length` | `0.0` m | 0 to 1000 | Length in the time constant; 0 = no lag (the historical model, unchanged) |
+| `nomoto_min_speed` | `1.0` m/s | 0.01 to 1000 (> 0) | Floor on the speed in `T`, so `T` stays bounded at rest |
+| `nomoto_max_time_constant` | `0.0` s | 0 to 600 | Longest `T`; 0 = no cap |
+
+All three are validated (finite; length and cap >= 0, the floor > 0) and
+live. Only the demo (`demo.yaml`) sets them: 10 m on its 35 m hull
+(`T * U / L` = 0.29, an arcade-quick hull), the 1 m/s floor and a 2 s cap.
+The cap keeps a boat that coasts to rest mid-turn from spinning on for up to
+`nomoto_length / nomoto_min_speed` = 10 s. Offline, the time to 63 % of the
+new rate after a small rudder step from a steady straight run (demo drive,
+no noise, 30 Hz):
+
+| Speed | Water over the rudder | T | 63 % time |
+|-------|-----------------------|---|-----------|
+| 3 m/s | 3.55 m/s (the wash) | 2.0 s (2.8 uncapped) | 2.0 s |
+| 10 m/s | 10 m/s | 1.0 s | 1.0 s |
+| 20 m/s | 20 m/s | 0.50 s | 0.50 s |
+| 35 m/s | 35 m/s | 0.29 s | 0.30 s |
+
+**With the sideslip** the two compose: the bow rate is the lagged one, the
+skid acts on the velocity after the heading turns. In a hard turn from
+35 m/s the skid takes the surge, and with it the water over the rudder,
+away; the lagged rate trails the falling `r_ss`, so the bow swings on a
+little longer and the peak drift is larger (73 deg against 60, full rudder
+at the throttle that held 35 m/s), still bounded, and the hull grips again
+once the rudder is centred.
+
+**With an open-loop heading controller** (asv_helm's `rudder = -yaw_rate_cmd
+/ max_yaw_speed` behind a proportional heading loop) the lag costs phase
+margin. The plant's gain from rudder to rate grows with the speed (the rudder
+law) while `T` falls with it, so their product, and the phase the lag takes
+at crossover, is about the same at every speed; it is the speed-scaled gain
+plus the loop's sampling and latency that bring a full-rudder limit cycle
+at high speed, and the lag brings it at lower speed than without. Offline
+(5 Hz loop, gain 1, command limit and `max_yaw_speed` 0.52, throttle held,
+heading steps of 10 to 180 deg, no path-following outer loop): with 0.15 s
+of measurement latency the loop settles at every speed up to 40 m/s without
+the lag, and limit-cycles from 30 m/s with 10 m; with 0.3 s it limit-cycles
+from 30 m/s without the lag (the kind seen in the demo) and from 20 m/s with
+it. At 10 m/s and below it settles in every case. A smaller
+`nomoto_length`, or a heading gain that falls with the speed, moves the
+onset back up.
+
 ## Attitude: waves, heel and trim
 
 Roll and pitch are REP-103 about the boat's own axes: roll positive lifts the
@@ -228,8 +312,8 @@ so a hard turn's roll is what degrades the data, and smooth driving does not.
   the rest of a longer gap is dropped, with a warning that the platform fell
   behind (logged at most once every 5 s). Noise is applied in every sub-step,
   as it would be for the same number of ordinary updates.
-- If a state value (speed, sway, yaw rate, position, heading, rpm, rudder angle)
-  is not finite after an update, or the arithmetic fails, the platform is
+- If a state value (speed, sway, yaw rate and its Nomoto state, position,
+  heading, rpm, rudder angle) is not finite after an update, or the arithmetic fails, the platform is
   logged at ERROR level by name, reset to rest (sway and drift included) at
   its last finite position and the node carries on. The node does not exit on a numerical excursion.
 
@@ -265,7 +349,8 @@ step and a boat cannot tunnel through a shore or another hull.
   move anywhere that is not shallower, so it can always get out. A boat in
   the void can only move through the void or into water, never onto land or
   a shoal, and a warning names it once. A turn that would swing the hull
-  onto land is put back (heading restored, yaw rate zeroed). Between a boat
+  onto land is put back (heading restored, yaw rate and the prop drive's
+  Nomoto state zeroed). Between a boat
   and the shore the shore wins: the boat is kept out of the land and may
   overlap the other boat for that step. The datum
   caveat of the demo grid (CCOM does not state it; it is treated as MLLW, as

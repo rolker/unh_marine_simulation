@@ -115,6 +115,10 @@ class Dynamics(object):
         self.drift = 0.0
         self.lateral_acceleration = 0.0
         self.yaw_rate = 0.0
+        # The prop drive's Nomoto yaw-rate state (model nomoto_length > 0),
+        # rad/s, noise-free: the noise is added to the published and
+        # integrated yaw_rate only, never fed back into this state.
+        self.nomoto_yaw_rate = 0.0
         self.heel = 0.0
         self.trim = 0.0
         self.longitude = math.radians(lon)
@@ -371,8 +375,9 @@ class Dynamics(object):
 
     def _require_finite(self):
         """Raise _Excursion for the first state value that is not finite."""
-        for name in ('speed', 'sway', 'yaw_rate', 'latitude', 'longitude',
-                     'heading', 'rpm', 'rudder_angle', 'a'):
+        for name in ('speed', 'sway', 'yaw_rate', 'nomoto_yaw_rate',
+                     'latitude', 'longitude', 'heading', 'rpm',
+                     'rudder_angle', 'a'):
             value = getattr(self, name)
             if not math.isfinite(value):
                 raise _Excursion(name, value)
@@ -398,6 +403,7 @@ class Dynamics(object):
         self.drift = 0.0
         self.lateral_acceleration = 0.0
         self.yaw_rate = 0.0
+        self.nomoto_yaw_rate = 0.0
         self.a = 0.0
         self.sog = 0.0
         if not math.isfinite(self.cog):
@@ -516,6 +522,50 @@ class Dynamics(object):
         self.speed, self.sway = u, v
         self.drift = drift
         self.lateral_acceleration = lateral
+
+    def _nomoto(self, steady, rudder_speed, delta_t, diagnostics):
+        """Advance the prop drive's Nomoto yaw-rate state; return the rate.
+
+        First-order Nomoto model, ``T * dr/dt + r = steady``, with
+        ``steady`` the rudder law's rate (``rudder_coefficient * rudder_speed
+        * sin(rudder) / rudder_distance``, so a steady turn is the
+        historical one) and the time constant ``T = nomoto_length /
+        max(|rudder_speed|, nomoto_min_speed)``, capped at
+        ``nomoto_max_time_constant`` when that is > 0. It is the L / U
+        scaling of ship manoeuvring theory: a faster boat settles into its
+        turn sooner.
+
+        Integrated exactly for the sub-step (``steady`` and ``T`` held over
+        it): ``r += (steady - r) * (1 - exp(-dt / T))``. The factor is in
+        [0, 1) for any step length, so the rate moves toward ``steady`` and
+        never past it. ``delta_t`` None (no time passes) leaves the state
+        unchanged.
+
+        Only the noise-free state is kept here; ``_step`` adds the yaw-rate
+        noise to the returned rate afterwards, so the noise reaches the
+        published rate and the heading but never accumulates in the state.
+        """
+        m = self.model
+        speed = max(abs(rudder_speed), m.nomoto_min_speed)
+        if not speed > 0.0:
+            # A floor of 0 (or worse) slipped past the validation: no lag
+            # rather than a division by zero.
+            tau = 0.0
+        else:
+            tau = m.nomoto_length / speed
+            cap = m.nomoto_max_time_constant
+            if cap > 0.0:
+                tau = min(tau, cap)
+        if delta_t is not None:
+            if tau > 0.0:
+                self.nomoto_yaw_rate += (
+                    (steady - self.nomoto_yaw_rate)
+                    * -math.expm1(-delta_t / tau))
+            else:
+                self.nomoto_yaw_rate = steady
+        diagnostics['yaw_rate_steady'] = steady
+        diagnostics['nomoto_time_constant'] = tau
+        return self.nomoto_yaw_rate
 
     def _step(self, throttle, reverse, rudder, delta_t, apply_noise,
               diagnostics):
@@ -650,6 +700,14 @@ class Dynamics(object):
             self.yaw_rate = (self.model.rudder_coefficient
                              * rudder_speed_yaw
                              / self.model.rudder_distance)
+            if self.model.nomoto_length > 0.0:
+                self.yaw_rate = self._nomoto(self.yaw_rate, rudder_speed,
+                                             delta_t, diagnostics)
+            else:
+                # No lag: the rate is the rudder law's at once (the
+                # historical model). The state follows it, so switching the
+                # lag on live starts from the rate the boat has.
+                self.nomoto_yaw_rate = self.yaw_rate
 
         if self.model.propulsion_type == 'jet':
             yaw_thrust = thrust * math.sin(rudder_rads)
@@ -694,6 +752,11 @@ class Dynamics(object):
                     / (1.0 + delta_t * damping / moment_of_inertia))
 
         if apply_noise:
+            # A per-step disturbance of the rate the heading integrates and
+            # the IMU publishes. With the prop drive's Nomoto lag it is NOT
+            # fed back into nomoto_yaw_rate (the next step starts from the
+            # noise-free state): a lagged state would sum the noise into a
+            # random walk of the rate itself.
             self.yaw_rate += random.gauss(
                 0.0, self.model.yaw_rate_noise)
 
