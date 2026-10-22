@@ -203,3 +203,11 @@ def test_the_old_gains_did_wind_up_after_a_standby_which_is_why_max_dt_is_set():
     assert peak(replay(old, 20.0, 20.0, standby=4.0)) > 22.0
     gains = _gains()
     assert gains['max_dt'] <= 4.0 < 5.0, 'a recovery standby must reset the loop'
+
+
+def test_the_throttle_floor_fades_out_well_below_the_survey_speed():
+    # half throttle at full rudder at any speed fed a 22-38 m/s runaway (2026-10-22); the
+    # demo prop steers on its own speed above a couple of metres a second
+    helm = yaml.safe_load(PARAMS.read_text())['/**/asv_helm']['ros__parameters']
+    assert helm['min_throttle_rudder_factor'] == 0.5
+    assert 0.0 < helm['steerage_speed'] <= 0.25 * 10.0      # well under the 10 m/s survey

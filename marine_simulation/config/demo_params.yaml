@@ -46,10 +46,18 @@
 # load, i.e. 40 m/s: run 6 of 2026-10-21, a boat into the shore at 33 m/s. At 40.0 the
 # fallback is throttle 0.5, the steady throttle for 20 m/s with linear drag. (helm_manager's
 # max_speed stays 20: in dual mode it only clamps nav2's twist.)
+# While the rudder is over, asv_helm floors the throttle at min_throttle_rudder_factor *
+# |rudder| so the boat can steer (a jet turns only with thrust, a prop near a stop only on
+# its wash). steerage_speed 2 m/s fades that floor out with the odometry surge: the demo
+# prop steers on its own speed above it (water over the rudder is max(sqrt(wash), speed),
+# asv_sim dynamics.py), and the unfaded floor forced half throttle at full rudder at any
+# speed, which fed the 22-38 m/s runaway of 2026-10-22. Read at configure (restart).
 /**/asv_helm:
   ros__parameters:
     max_speed: 40.0
     max_yaw_speed: 0.52
+    min_throttle_rudder_factor: 0.5
+    steerage_speed: 2.0
     pid:
       kp: 0.1
       ki: 0.03
