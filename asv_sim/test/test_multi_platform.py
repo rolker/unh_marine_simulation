@@ -18,12 +18,14 @@ import math
 import pathlib
 import time
 
+from asv_sim import collision
 from asv_sim.asv_sim_node import AsvSim
 from asv_sim_msgs.msg import Collision
 from asv_sim_msgs.srv import SetPose
 import pytest
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
+from rclpy.parameter import Parameter
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Bool
 from std_msgs.msg import Float32
@@ -419,6 +421,53 @@ def test_a_boat_can_back_out_through_the_node(quiet_rig):
     _drive_both(rig, 6.0, -1.0, -1.0)
     after = _metres(rig.fresh_fix('alpha'), rig.fresh_fix('bravo'))
     assert after > before + 3.0
+
+
+def _set(rig, name, value):
+    return rig.sim.set_parameters([Parameter(name, value=value)])[0]
+
+
+def test_the_bounce_settings_are_declared_live_and_validated(tmp_path):
+    r = Rig(tmp_path, {'collision.boat_restitution': 0.5,
+                       'collision.object_restitution': 0.2})
+    try:
+        collisions = r.sim.collisions
+        for key in ('boat_restitution', 'object_restitution', 'max_spin_rate',
+                    'bounce_min_speed'):
+            assert r.sim.has_parameter('collision.' + key), key
+        assert (collisions.boat_restitution, collisions.object_restitution) == (0.5, 0.2)
+        assert _set(r, 'collision.boat_restitution', 0.25).successful
+        assert collisions.boat_restitution == 0.25
+        assert _set(r, 'collision.max_spin_rate', 30.0).successful
+        assert collisions.max_spin_rate == 30.0
+        for name, value in (('collision.boat_restitution', 1.5),
+                            ('collision.boat_restitution', -0.1),
+                            ('collision.object_restitution', float('nan')),
+                            ('collision.boat_restitution', 'high'),
+                            ('collision.max_spin_rate', -1.0),
+                            ('collision.bounce_min_speed', float('inf'))):
+            assert not _set(r, name, value).successful, (name, value)
+        # a refused value leaves the resolver as it was
+        assert collisions.boat_restitution == 0.25
+        assert collisions.object_restitution == 0.2
+        assert collisions.max_spin_rate == 30.0
+    finally:
+        r.close()
+
+
+def test_the_contact_settings_default_to_the_historical_contact():
+    rclpy.init()
+    try:
+        sim = AsvSim()
+        try:
+            for key in collision.SETTINGS:
+                assert sim.has_parameter('collision.' + key), key
+            assert sim.collisions.boat_restitution == 0.0
+            assert sim.collisions.object_restitution == 0.0
+        finally:
+            sim.destroy_node()
+    finally:
+        rclpy.shutdown()
 
 
 def test_collision_boats_false_lets_boats_pass(tmp_path):
