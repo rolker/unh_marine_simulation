@@ -257,8 +257,12 @@ class BoatSource:
                 depth, normal = hit
                 lat, lon = move_en(
                     lat, lon, normal[0] * depth, normal[1] * depth)
-                velocity = (other.speed * math.sin(other.heading),
-                            other.speed * math.cos(other.heading))
+                # Surge along the bow plus sway to starboard (a skid).
+                sway = getattr(other, 'sway', 0.0)
+                velocity = (other.speed * math.sin(other.heading)
+                            + sway * math.cos(other.heading),
+                            other.speed * math.cos(other.heading)
+                            - sway * math.sin(other.heading))
                 contacts[other.name] = Contact(
                     KIND_BOAT, other.name, normal, velocity, math.nan)
                 moved = True
@@ -513,8 +517,9 @@ class Collisions:
                 last_heading=None):
         """Correct ``dyn`` after a sub-step that took it from ``last``.
 
-        Position, heading (only to put a turn into land back), speed and
-        acceleration of ``dyn`` are changed in place; nothing else is. A
+        Position, heading (only to put a turn into land back), speed, sway
+        (a skid's sideways velocity) and acceleration of ``dyn`` are changed
+        in place; nothing else is. A
         long hop is checked in pieces no longer than a fraction of the beam.
         """
         if not self.sources or not delta_t:
@@ -573,9 +578,12 @@ class Collisions:
 
         attempted = (east / delta_t, north / delta_t)
         forward = (math.sin(heading), math.cos(heading))
+        starboard = (math.cos(heading), -math.sin(heading))
         speed0 = dyn.speed
+        sway0 = getattr(dyn, 'sway', 0.0)
         closings = []
         keep = 1.0
+        keep_sway = 1.0
         for contact in contacts.values():
             normal = contact.normal
             relative = (attempted[0] - contact.other_velocity[0],
@@ -588,13 +596,21 @@ class Collisions:
                 # boat as the wall it faces does, and the many hops and
                 # passes of one grind along a buoy do not compound.
                 keep = min(keep, 1.0 - along * along)
+            # The same rule for a skid's sway (0 without sideslip): the part
+            # of it into the contact is lost, sliding along is kept.
+            across = starboard[0] * normal[0] + starboard[1] * normal[1]
+            if sway0 * across < 0.0:
+                keep_sway = min(keep_sway, 1.0 - across * across)
         if self.stop_on_terrain and any(
                 c.kind == KIND_TERRAIN for c in contacts.values()):
             # The shore is a wall, not a rail: the arcade demo wants the
             # boat to stop where it hits, whatever the angle. Thrust still
             # acts next step, so backing off or turning away is free.
             keep = 0.0
+            keep_sway = 0.0
         dyn.speed = speed0 * keep
+        if sway0 != 0.0:
+            dyn.sway = sway0 * keep_sway
         if reverted:
             dyn.yaw_rate = 0.0
         dyn.latitude, dyn.longitude, dyn.heading = lat, lon, heading

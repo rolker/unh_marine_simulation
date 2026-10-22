@@ -168,6 +168,30 @@ class Model:
                 'target is clamped to.',
                 floating_point_range=[FloatingPointRange(
                     from_value=0.0, to_value=60.0, step=0.0)]))
+        # Sideslip: a hull turns by running at a drift angle, and its side
+        # force is limited, so a turn harder than that limit skids (the bow
+        # turns, the path cannot follow, the drift costs speed). Both 0 = off:
+        # the velocity stays on the heading, every existing model unchanged.
+        node.declare_parameter(
+            self.ns('max_lateral_acceleration'), 0.0,
+            ParameterDescriptor(
+                description='Largest hull side force per unit mass in m/s^2: '
+                'the path curves at most this / speed radians per second. A '
+                'turn of the bow faster than that becomes drift (sway), which '
+                'the hull takes back at the same rate when the turn eases. '
+                '0 = no sideslip (the velocity is always along the heading, '
+                'the historical behaviour).',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=1000.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('drift_drag_coefficient'), 0.0,
+            ParameterDescriptor(
+                description='Drag of a drifting hull, in 1/s: an extra '
+                'deceleration of drift_drag_coefficient * |sin(drift)| * '
+                'speed along the velocity, so a skid sheds speed. 0 = none. '
+                'Only acts while max_lateral_acceleration > 0.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=100.0, step=0.0)]))
         node.declare_parameter(
             self.ns('yaw_inertia_coefficient'), 1.0,
             ParameterDescriptor(
@@ -281,6 +305,15 @@ class Model:
                     successful=False,
                     reason='models.{}: {} must be a finite number, got '
                     '{!r}'.format(self.name, key, v))
+        for key in ('max_lateral_acceleration', 'drift_drag_coefficient'):
+            v = values.get(self.ns(key))
+            if v is not None and not (
+                    isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and math.isfinite(v) and v >= 0.0):
+                return SetParametersResult(
+                    successful=False,
+                    reason='models.{}: {} must be a finite number >= 0, got '
+                    '{!r}'.format(self.name, key, v))
         n = values.get(self.ns('drag_exponent'), 3.0)
         if not (isinstance(n, (int, float)) and not isinstance(n, bool)
                 and math.isfinite(n) and 1.0 <= n <= 4.0):
@@ -354,7 +387,8 @@ class Model:
                 self.yaw_inertia_coefficient = param.value
             for key in ('heel_factor', 'heel_sign', 'heel_time_constant',
                         'max_heel', 'trim_factor', 'running_trim_deg',
-                        'trim_time_constant', 'max_trim'):
+                        'trim_time_constant', 'max_trim',
+                        'max_lateral_acceleration', 'drift_drag_coefficient'):
                 if param.name == self.ns(key):
                     setattr(self, key, float(param.value))
             if param.name == self.ns('thrust_noise'):

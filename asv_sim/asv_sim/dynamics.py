@@ -105,6 +105,15 @@ class Dynamics(object):
         self.rudder_angle = 0.0
         self.bucket_position = 0.0
         self.speed = 0.0
+        # Sideslip (model max_lateral_acceleration > 0): the water-relative
+        # velocity is (speed, sway) in the boat's own axes, speed the surge
+        # along the bow and sway positive to STARBOARD; drift is the angle of
+        # that velocity off the hull axis in radians and lateral_acceleration
+        # the hull side force per unit mass (m/s^2, positive to starboard).
+        # All three stay 0 while the model has no sideslip.
+        self.sway = 0.0
+        self.drift = 0.0
+        self.lateral_acceleration = 0.0
         self.yaw_rate = 0.0
         self.heel = 0.0
         self.trim = 0.0
@@ -249,11 +258,16 @@ class Dynamics(object):
     def _update_heel_and_trim(self, delta_t, diagnostics):
         """Advance the heel and trim states toward their targets.
 
-        Heel: ``heel_sign * heel_factor * atan2(speed * yaw_rate, g)``, the
+        Heel: ``heel_sign * heel_factor * atan2(lateral, g)``, the
         apparent-gravity angle of the lateral acceleration, clamped to
         ``max_heel``. A positive yaw rate is a turn to starboard, and a
         positive roll is starboard side down, so ``heel_sign`` +1 leans the
-        boat into the turn and -1 outward.
+        boat into the turn and -1 outward. ``lateral`` is ``speed *
+        yaw_rate`` (a hull that never slips: the course turns with the
+        heading) unless the model has sideslip, where it is the hull side
+        force the boat actually developed (``lateral_acceleration``, at most
+        ``max_lateral_acceleration``): a skidding boat turns its bow faster
+        than its path, and only the path's curvature presses it sideways.
 
         Trim: ``-(trim_factor * atan2(a, g) + running_trim * (v/vmax)^2)``,
         clamped to ``max_trim``; the minus sign because pitch is positive
@@ -262,8 +276,12 @@ class Dynamics(object):
         m = self.model
         heel_target = 0.0
         if m.heel_factor > 0.0:
+            if m.max_lateral_acceleration > 0.0:
+                lateral = self.lateral_acceleration
+            else:
+                lateral = self.speed * self.yaw_rate
             heel_target = (m.heel_sign * m.heel_factor
-                           * math.atan2(self.speed * self.yaw_rate, G))
+                           * math.atan2(lateral, G))
             cap = math.radians(m.max_heel)
             heel_target = max(-cap, min(cap, heel_target))
         trim_target = 0.0
@@ -353,7 +371,7 @@ class Dynamics(object):
 
     def _require_finite(self):
         """Raise _Excursion for the first state value that is not finite."""
-        for name in ('speed', 'yaw_rate', 'latitude', 'longitude',
+        for name in ('speed', 'sway', 'yaw_rate', 'latitude', 'longitude',
                      'heading', 'rpm', 'rudder_angle', 'a'):
             value = getattr(self, name)
             if not math.isfinite(value):
@@ -376,6 +394,9 @@ class Dynamics(object):
         if not math.isfinite(self.rudder_angle):
             self.rudder_angle = 0.0
         self.speed = 0.0
+        self.sway = 0.0
+        self.drift = 0.0
+        self.lateral_acceleration = 0.0
         self.yaw_rate = 0.0
         self.a = 0.0
         self.sog = 0.0
@@ -426,6 +447,75 @@ class Dynamics(object):
             if step <= 1e-15 * v:
                 break
         return math.copysign(v, rhs)
+
+    def _skid(self, turn, delta_t):
+        """Advance the sway state over one sub-step (model with sideslip).
+
+        The water-relative velocity is the vector (``speed``, ``sway``) in
+        the boat's axes. Three parts, each exact or implicit, so no step
+        length makes them unstable:
+
+        1. Kinematics. The hull turned by ``turn`` radians under a velocity
+           that, left alone, keeps its direction in the world: in the boat's
+           axes the vector rotates by ``-turn``. A rotation, so the speed is
+           unchanged.
+        2. Hull side force. It rotates the velocity back toward the hull
+           axis (the bow, or the stern for a boat going astern), by at most
+           ``max_lateral_acceleration * dt / |V|``: the path can curve no
+           tighter than that acceleration allows. Within the limit the
+           velocity is put back on the axis exactly (no drift: the hull
+           grips); beyond it the rest stays as drift, which the next steps
+           take back at that same rate once the turn eases. A rotation too:
+           the side force bends the path, it does not slow the boat.
+        3. Drift drag. A hull moving at a drift angle pushes water
+           sideways, which costs ``drift_drag_coefficient * |sin(drift)| *
+           |V|`` (that is ``k * |sway|``) of deceleration along the
+           velocity, on top of the surge drag (integrated implicitly: the
+           velocity is divided by ``1 + dt * k * |sin(drift)|``, so it
+           shrinks and never reverses).
+
+        ``drift`` is the velocity's angle off the hull axis, positive to
+        starboard (a turn to starboard skids to port: negative), and
+        ``lateral_acceleration`` the side force per unit mass along the
+        boat's y axis, never more than ``max_lateral_acceleration``.
+
+        Thrust and the surge drag then act on ``speed`` along the bow as
+        they always did (``_step``); with a drift, thrust along the bow also
+        pulls the path toward the heading.
+        """
+        m = self.model
+        u, v = self.speed, self.sway
+        cos_t, sin_t = math.cos(turn), math.sin(turn)
+        u, v = u * cos_t + v * sin_t, v * cos_t - u * sin_t
+        magnitude = math.hypot(u, v)
+        lateral = 0.0
+        drift = 0.0
+        if magnitude > 0.0:
+            # Angle of the velocity off the bow, positive to starboard, and
+            # off the nearer hull direction (bow or stern): |drift| <= pi/2.
+            angle = math.atan2(v, u)
+            axis = 0.0 if u >= 0.0 else math.copysign(math.pi, angle)
+            drift = angle - axis
+            limit = m.max_lateral_acceleration * delta_t / magnitude
+            sway_before = v
+            if abs(drift) <= limit:
+                u = magnitude if axis == 0.0 else -magnitude
+                v = 0.0
+                drift = 0.0
+            else:
+                rotation = -math.copysign(limit, drift)
+                cos_r, sin_r = math.cos(rotation), math.sin(rotation)
+                u, v = u * cos_r - v * sin_r, u * sin_r + v * cos_r
+                drift += rotation
+            # The side force is what moved the sway (the boat's y axis).
+            lateral = (v - sway_before) / delta_t
+            k = m.drift_drag_coefficient
+            if k > 0.0 and drift != 0.0:
+                shrink = 1.0 + delta_t * k * abs(math.sin(drift))
+                u, v = u / shrink, v / shrink
+        self.speed, self.sway = u, v
+        self.drift = drift
+        self.lateral_acceleration = lateral
 
     def _step(self, throttle, reverse, rudder, delta_t, apply_noise,
               diagnostics):
@@ -610,11 +700,27 @@ class Dynamics(object):
         diagnostics['yaw_rate'] = self.yaw_rate
 
         heading0 = self.heading
+        speed_start = self.speed
         if delta_t is not None:
-            self.heading += self.yaw_rate * delta_t
+            turn = self.yaw_rate * delta_t
+            self.heading += turn
             self.heading = math.fmod(self.heading, math.radians(360))
             if self.heading < 0:
                 self.heading += math.radians(360)
+
+        if not self.model.max_lateral_acceleration > 0.0:
+            # No sideslip: the velocity is along the heading, as it always
+            # was (also what a live switch-off leaves: the sway is dropped).
+            self.sway = 0.0
+            self.drift = 0.0
+        else:
+            if delta_t is not None:
+                self._skid(turn, delta_t)
+            # Only for a model with sideslip: no new diagnostics topics for
+            # the others.
+            diagnostics['sway'] = self.sway
+            diagnostics['drift_angle'] = math.degrees(self.drift)
+            diagnostics['lateral_acceleration'] = self.lateral_acceleration
 
         # Drag increases with a power of the speed (drag_exponent, 3 by
         # default: cubic), and keeps the sign of the speed (a boat moving
@@ -656,7 +762,9 @@ class Dynamics(object):
             self.speed = self._implicit_drag_speed(
                 speed0 + delta_t * thrust_fwd / self.model.mass,
                 delta_t * drag_coefficient / self.model.mass, exponent)
-            self.a = (self.speed - speed0) / delta_t
+            # The surge change of the whole sub-step, the skid's included
+            # (speed_start is speed0 when the model has no sideslip).
+            self.a = (self.speed - speed_start) / delta_t
 
         self._require_finite()
 
@@ -664,9 +772,17 @@ class Dynamics(object):
         if delta_t is not None:
             last_lat = self.latitude
             last_long = self.longitude
-            delta = self.speed * delta_t
-            self.longitude, self.latitude = geodesic.direct(
-                self.longitude, self.latitude, self.heading, delta)
+            if self.sway == 0.0:
+                delta = self.speed * delta_t
+                self.longitude, self.latitude = geodesic.direct(
+                    self.longitude, self.latitude, self.heading, delta)
+            else:
+                # Skidding: the boat moves along its velocity, which points
+                # atan2(sway, speed) to starboard of the bow.
+                self.longitude, self.latitude = geodesic.direct(
+                    self.longitude, self.latitude,
+                    self.heading + math.atan2(self.sway, self.speed),
+                    math.hypot(self.speed, self.sway) * delta_t)
             # apply currents if applicable
             if self.environment is not None:
                 if self._current_takes_time:

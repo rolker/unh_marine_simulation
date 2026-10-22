@@ -74,17 +74,49 @@ asv_sim:
     models.demo.max_rudder_change_rate: 30.0      # 1.1 s to full rudder: the turning lag
     # The prop yaw rate is rudder_coefficient * water speed over the rudder
     # * sin(rudder) / rudder_distance: a fixed radius (15 m with 0.25), so the
-    # rate grows with the speed (about 150 deg/s at 40 m/s with full rudder).
-    # It is not capped for the prop drive (max_turn_rate only shapes the jet
-    # drive); how to limit the turn rate at speed is still open.
+    # rate of the BOW grows with the speed (about 140 deg/s at 35 m/s with full
+    # rudder). It is not capped (max_turn_rate only shapes the jet drive): the
+    # PATH is limited instead, by the sideslip below.
     models.demo.rudder_coefficient:     0.25
     models.demo.rudder_distance:        2.0
 
+    # Sideslip (skidding to shed g). The hull's side force is at most
+    # max_lateral_acceleration, so the path curves at most that / speed: about
+    # 29 deg/s at 10 m/s, 14 at 20 and 8 at 35 (the bow still turns as the
+    # rudder asks). The difference becomes drift: the boat slides sideways,
+    # sway shows in odom, and the drift costs drift_drag_coefficient * |sway|
+    # of deceleration along the velocity, so a boat yanked into a hard turn
+    # sheds speed until it can make the turn. 5 m/s^2 is about half a g, a
+    # hard turn for a planing hull; 1.0 per second makes sideways motion
+    # four times as draggy as forward (the linear surge drag is max_force /
+    # max_speed / mass = 0.25 per second). Offline, 5 s of full rudder from a
+    # steady straight run at the throttle that held it (no noise, 30 Hz):
+    #   from 10 m/s: 8.1 m/s, drift 0 (7.6 deg briefly), course 32 deg/s,
+    #     radius 15 m: the hull grips once the first second's skid is over;
+    #   from 20 m/s: 9.6 m/s, drift 15 deg (42 at its peak), course 35 deg/s,
+    #     radius 16 m;
+    #   from 35 m/s: 13.5 m/s, drift 34 deg (60 at its peak), course 43 deg/s,
+    #     radius 18 m: 35 -> 21 m/s in the first 1.5 s;
+    #   at full throttle instead, all three end at 15 m/s, drift 38 deg,
+    #     radius 19 m.
+    # A drifting boat's path curves tighter than 5 m/s^2 alone gives (43 deg/s
+    # at 13.5 m/s is 10 m/s^2): the thrust acts along the bow, and part of it
+    # pulls a drifting path round. The hull side force itself, which the heel
+    # follows, never exceeds the limit.
+    # (Without sideslip all three keep their speed and turn on a 15 m radius:
+    # 140 deg/s at 35 m/s.) The steady skid at full rudder is the rudder law's:
+    # the bow rate grows with the surge, the path's with 1 / speed, so the
+    # speed falls until they meet. Both 0 = no sideslip. Both live.
+    models.demo.max_lateral_acceleration: 5.0
+    models.demo.drift_drag_coefficient:   1.0
+
     # Attitude from the driving. Heel in a turn is heel_factor times the
-    # apparent-gravity angle atan(speed * yaw_rate / g), lagged by
+    # apparent-gravity angle atan(lateral acceleration / g), lagged by
     # heel_time_constant and clamped to max_heel; heel_sign +1 leans INTO the
-    # turn. At the 30 deg/s turn cap: 14 deg at 10 m/s (14 deg
-    # unclamped), 25 deg at 30 m/s (clamped from 29), 25 deg at 100.
+    # turn. With the sideslip above the lateral acceleration is the hull side
+    # force (at most 5 m/s^2), not speed * yaw_rate: a skidding boat turns
+    # its bow faster than its path, and only the path presses it sideways. So
+    # the heel is at most 0.5 * atan(5 / 9.8) = 13.5 deg, at any speed.
     # Trim is trim_factor times atan(surge acceleration / g) bow up (bow down
     # when braking), about 4.6 deg under the 10 m/s2 launch (0.1 x atan(10 / 9.8)), plus running_trim_deg
     # bow up at top speed (scaled by the speed squared), lagged and clamped
