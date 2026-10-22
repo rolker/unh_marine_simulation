@@ -139,6 +139,16 @@
   ros__parameters:
     draft_dir: ""
     prior_store_dir: ""
+    # Soundings are taken best effort (as detections_to_pointcloud publishes them); the
+    # queue was the node's old 5 deep, 0.14 s of the four boats' ~35 clouds/s, and the same
+    # thread serialised the 5 MB grid, so pings were silently lost as the grid grew
+    # (2026-10-22). 200 is ~5 s of all four boats; the grid is now built and sent on a
+    # worker thread (publish_thread), and the ingest report (missing by publisher seq,
+    # queue wait, stalls, per boat) is logged every ingest_report_interval s. All three are
+    # read at configure (a restart).
+    soundings_queue_depth: 200
+    publish_thread: true
+    ingest_report_interval: 10.0
 
 # demo_watchdog: who drives a boat. The pad's while somebody touches it; when nobody has for
 # idle_timeout seconds, or there is no pad (missing_pad_grace seconds after start), the boat

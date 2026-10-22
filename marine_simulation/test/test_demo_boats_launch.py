@@ -837,6 +837,14 @@ def test_cube_never_reloads_from_disk():
     assert 'bizzyboat' not in LAUNCH.read_text()
 
 
+def test_the_cube_takes_every_boats_soundings_without_dropping_them():
+    # a 5-deep queue on the thread that also serialised the 5 MB grid lost pings (2026-10-22)
+    params = yaml.safe_load(PARAMS.read_text())['/**/cube_bathymetry']['ros__parameters']
+    assert params['soundings_queue_depth'] >= 4 * 10 * 5      # 4 boats x 10 Hz x 5 s
+    assert params['publish_thread'] is True
+    assert params['ingest_report_interval'] > 0.0
+
+
 def test_every_boat_feeds_the_one_cube_and_runs_no_cube_of_its_own(
         tmp_path, no_host_checks, included, roster):
     actions = demo.launch_setup(_setup_context(tmp_path))
