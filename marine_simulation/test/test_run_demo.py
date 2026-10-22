@@ -31,8 +31,10 @@
 
 import os
 import pathlib
+import signal
 import stat
 import subprocess
+import time
 
 import pytest
 
@@ -475,3 +477,107 @@ def test_nothing_about_the_server_is_exported_to_the_callers_shell(machine):
     text = SCRIPT.read_text()
     assert 'export ROS_DISCOVERY_SERVER' not in text.replace('#   export', '')
     assert 'ROS_SUPER_CLIENT=TRUE' in text
+
+
+# -- the console log ---------------------------------------------------------------------------
+
+def _console(machine):
+    return machine / '.local' / 'state' / 'marine_simulation_demo' / 'console'
+
+
+def _logs(machine):
+    return sorted(_console(machine).glob('run-*.log'))
+
+
+def test_everything_printed_goes_to_the_terminal_and_to_a_console_log(machine):
+    _files(machine, 'joysticks.yaml')
+    _script(machine / 'loud_manager.sh',
+            '#!/bin/sh\necho "to stdout"\necho "to stderr" >&2\nexit 4\n')
+    result = _run(machine, DEMO_MANAGER=str(machine / 'loud_manager.sh'))
+    assert result.returncode == 4                       # the manager's, not tee's
+    (log,) = _logs(machine)
+    assert result.stdout.splitlines()[0] == 'Console log: %s' % log
+    assert 'to stdout' in result.stdout and 'to stdout' not in result.stderr
+    assert 'to stderr' in result.stderr and 'to stderr' not in result.stdout
+    text = log.read_text()
+    for line in ('Console log: %s' % log, 'Starting the demo', 'to stdout', 'to stderr'):
+        assert line in text
+
+
+def test_a_did_not_start_message_is_in_the_console_log_too(machine):
+    result = _run(machine)
+    assert result.returncode == 1
+    (log,) = _logs(machine)
+    assert 'DID NOT START' in log.read_text() and 'DID NOT START' in result.stderr
+
+
+def test_only_the_newest_console_logs_are_kept(machine):
+    _files(machine, 'joysticks.yaml')
+    _console(machine).mkdir(parents=True)
+    for day in range(1, 26):
+        (_console(machine) / ('run-202601%02d-120000-1.log' % day)).write_text('old\n')
+    keep = _console(machine) / 'notes.txt'          # not a log of ours: never touched
+    keep.write_text('x')
+    assert _run(machine).returncode == 0
+    logs = _logs(machine)
+    assert len(logs) == 20
+    assert logs[0].name == 'run-20260107-120000-1.log'
+    assert 'Starting the demo' in logs[-1].read_text()
+    assert keep.exists()
+
+
+def test_a_console_log_that_cannot_be_written_does_not_stop_the_demo(machine):
+    _files(machine, 'joysticks.yaml')
+    state = machine / '.local' / 'state' / 'marine_simulation_demo'
+    state.mkdir(parents=True)
+    (state / 'console').write_text('a file where the directory should be')
+    result = _run(machine)
+    assert result.returncode == 0, result.stderr
+    assert 'cannot write the console log' in result.stderr
+    assert 'Console log:' not in result.stdout and _record(machine)
+
+
+INTERRUPTIBLE = ('#!/bin/bash\n'
+                 'trap \'echo "manager: got $1"; echo "manager: stopping" >&2; exit 5\' INT\n'
+                 'trap \'echo "manager: got TERM"; exit 6\' TERM\n'
+                 'echo "manager: running"\n'
+                 'while :; do sleep 0.1; done\n')
+
+
+def _start_interruptible(machine, *args):
+    _files(machine, 'joysticks.yaml')
+    _script(machine / 'interruptible.sh', INTERRUPTIBLE)
+    env = _env(machine, DEMO_MANAGER=str(machine / 'interruptible.sh'))
+    proc = subprocess.Popen(['bash', str(SCRIPT), *args], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        logs = _logs(machine)
+        if logs and 'manager: running' in logs[0].read_text():
+            return proc
+        time.sleep(0.05)
+    proc.kill()
+    raise AssertionError('the manager never started: %s' % (proc.communicate(),))
+
+
+@pytest.mark.parametrize('hold', [False, True], ids=['plain', 'hold'])
+def test_ctrl_c_still_reaches_the_manager_and_its_exit_status_is_the_scripts(machine, hold):
+    """ctrl-c goes to the whole foreground process group: the tees must outlive it."""
+    proc = _start_interruptible(machine, *(['--hold'] if hold else []))
+    os.killpg(proc.pid, signal.SIGINT)
+    out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 5
+    assert 'manager: got' in out and 'manager: stopping' in err
+    text = _logs(machine)[0].read_text()
+    assert 'manager: got' in text and 'manager: stopping' in text   # written after the ctrl-c
+    if hold:
+        assert err.rstrip().endswith('Press ENTER to close this window.')
+
+
+def test_a_signal_to_the_scripts_pid_reaches_the_manager_itself(machine):
+    proc = _start_interruptible(machine)
+    os.kill(proc.pid, signal.SIGTERM)                # the manager is exec'd: same pid
+    out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 6 and 'manager: got TERM' in out
+    assert 'manager: got TERM' in _logs(machine)[0].read_text()

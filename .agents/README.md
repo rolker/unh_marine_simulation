@@ -48,7 +48,7 @@ unh_marine_simulation/
 │   ├── config/                        #   portsmouth.yaml, isles_of_shoals.yaml, ...
 │   └── launch/                        #   harbor_launch.py, isles_of_shoals_launch.py, ...
 ├── launch_manager_proto/              # Launch/lifecycle manager prototype (generic, issue #97)
-│   ├── launch_manager_proto/          #   lifecycle_core, lifecycle_rclpy, config, manager_core, manager, cli
+│   ├── launch_manager_proto/          #   lifecycle_core, lifecycle_rclpy, config, manager_core, manager, cli, reaper
 │   └── test/                          #   fakes + fake lifecycle node, core/config/process tests
 └── marine_simulation/                 # Scenario launch files
     ├── marine_simulation/             #   installed Python package: roster.py (boats), demo_nav.py (the nav2 parameter delta and the nav2 node names), survey_sections.py (the target area split into one band per boat and the section's CAMP mission), watchdog_core.py (the joystick watchdog's state machine, no ROS), ais_core.py (the simulated AIS reports between the boats, no ROS), demo_perspective.py (the rqt perspective and how rqt starts on it), demo_support.py (CAMP settings, demo lock, scorer parameters, CAMP/placement/publisher actions)

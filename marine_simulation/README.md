@@ -1336,8 +1336,15 @@ buoys, beacons, rocks, wrecks of the S-57 cells in `asv_sim/enc`) block the boat
   then has to exit by itself; since 2026-10-21 an exit guard ends it within 20 s of every
   group being stopped (45 s after a signal or once the launch loop has ended), printing every
   thread's stack first and exiting 3, so the lock (an `flock`, released with the process) is
-  never held by a hung manager. A second SIGINT or SIGTERM to the manager ends it at once.
-  `kill -USR1 <manager pid>` prints the stacks of a manager that is still running.
+  never held by a hung manager. A second SIGTERM to the manager ends it at once. Since
+  2026-10-22 a manager whose own thread is stuck (seen: 28 minutes inside Fast DDS after the
+  nav2 containers were killed) is ended too: within about 30 s of the stall during a stop
+  (exit 3), or 30 s after no Python could run at all (exit 1, faulthandler's
+  `Timeout (0:00:30)!` dump), and whatever its groups left running is stopped by its reaper.
+  `kill -USR1 <manager pid>` prints the stacks of a manager that is still running. Everything
+  `run_demo.sh` and the manager print is also in
+  `~/.local/state/marine_simulation_demo/console/run-*.log` (the last 20 runs; the path is
+  the first line printed).
 
 ### Known limits
 
