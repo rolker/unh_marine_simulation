@@ -11,6 +11,7 @@ Runs under plain pytest (``colcon test``); no launch_test runner needed.
 """
 
 import math
+import random
 
 from asv_sim import dynamics
 from asv_sim import model
@@ -136,3 +137,28 @@ def test_a_good_time_constant_is_applied_live(node, prop):
         'models.prop.yaw_time_constant', Parameter.Type.DOUBLE, 0.7)])[0]
     assert result.successful
     assert prop.yaw_time_constant == 0.7
+
+
+def heading_swings(m, seed, seconds=30.0, rate=30.0):
+    """Return the heading change (deg) of a run at full throttle, rudder centred."""
+    random.seed(seed)
+    d = dynamics.Dynamics(m, name='boat')
+    d.update(0.0, 0.0, ns(0.0), apply_noise=False)
+    total, previous = 0.0, d.heading
+    for i in range(1, int(seconds * rate)):
+        d.update(1.0, 0.0, ns(i / rate), apply_noise=True)
+        total += (d.heading - previous + math.pi) % (2.0 * math.pi) - math.pi
+        previous = d.heading
+    return math.degrees(total)
+
+
+def test_yaw_noise_does_not_build_up_under_the_lag(prop):
+    # The noise used to go on the lagged rate and decay only by dt / (tau + dt)
+    # a step: a centred rudder wandered up to 190 deg in 30 s (demo, 2026-10-22).
+    prop.max_turn_rate = 30.0
+    prop.yaw_time_constant = 0.0
+    instant = [abs(heading_swings(prop, seed)) for seed in range(10)]
+    prop.yaw_time_constant = 0.5
+    lagged = [abs(heading_swings(prop, seed)) for seed in range(10)]
+    assert max(lagged) < 15.0
+    assert max(lagged) <= max(instant) + 1e-9 or max(lagged) < 5.0

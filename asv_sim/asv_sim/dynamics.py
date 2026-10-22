@@ -569,6 +569,15 @@ class Dynamics(object):
                       / self.model.rudder_distance)
             cap = math.radians(self.model.max_turn_rate)
             target = max(-cap, min(cap, target))
+            # The yaw noise goes on the rate asked for, so the lag filters
+            # it. Added to the lagged rate itself it was never taken back:
+            # each step's draw decays only by dt / (tau + dt), the yaw rate
+            # became a random walk of about 16 deg/s spread, and a boat with
+            # the rudder centred wandered up to 190 deg in 30 s, one way for
+            # seconds at a time (read as a turning bias in the demo,
+            # 2026-10-22). With no lag this is the historical noise.
+            if apply_noise:
+                target += random.gauss(0.0, self.model.yaw_rate_noise)
             tau = self.model.yaw_time_constant
             if delta_t is None or tau <= 0.0:
                 self.yaw_rate = target
@@ -618,7 +627,7 @@ class Dynamics(object):
                      + delta_t * thrust_torque / moment_of_inertia)
                     / (1.0 + delta_t * damping / moment_of_inertia))
 
-        if apply_noise:
+        if apply_noise and self.model.propulsion_type != 'prop':
             self.yaw_rate += random.gauss(
                 0.0, self.model.yaw_rate_noise)
 
