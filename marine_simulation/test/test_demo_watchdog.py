@@ -216,6 +216,9 @@ def test_the_demos_lines_are_unclipped_and_its_cuts_weighted_by_water():
     values = _demo_watchdog_values()
     assert values['clip_lines_to_water'] is False and values['clip_lines_to_map'] is False
     assert values['weight_cells_by_water'] is True
+    # only their ends are trimmed off the map's obstacles, 40 m clear (a 35 m hull's turn)
+    assert values['trim_line_ends_to_map'] is True
+    assert values['line_end_clearance_m'] == 40.0
 
 
 def test_a_switch_that_is_not_a_bool_is_refused_at_start(monkeypatch):
@@ -524,6 +527,8 @@ def test_with_the_demo_switches_the_grid_gets_the_files_for_its_cuts_only(node, 
     sentinel_depth, sentinel_map = (lambda lat, lon: 30.0), (lambda lat, lon: True)
     node.grid_file, node.costmap_yaml = '/some/grid.tif', '/some/map.yaml'
     node.depth_at, node.navigable_at = sentinel_depth, sentinel_map      # "loaded"
+    sentinel_trim = (lambda lat, lon: True)
+    node.trim_navigable_at = sentinel_trim
     node.section_layout = 'grid'
     node.section_count, node.cell_index = 4, 0
     node.on_area(area('a', BIGGER, 1))
@@ -531,14 +536,18 @@ def test_with_the_demo_switches_the_grid_gets_the_files_for_its_cuts_only(node, 
     assert seen['depth_at'] is sentinel_depth and seen['navigable_at'] is sentinel_map
     assert seen['clip_to_depth'] is False and seen['clip_to_navigable'] is False
     assert seen['weight_cells'] is True
+    assert seen['trim_ends_at'] is sentinel_trim     # ... and the map trims the line ends
     assert 'edge to edge' in node.describe_lines()
     assert 'share out water 1 m deep and map cells 120 m clear' in node.describe_lines()
+    assert 'ends trimmed to the free cells of /some/map.yaml with 40 m to spare' \
+        in node.describe_lines()
 
 
 def test_a_file_nothing_uses_is_not_loaded(node, monkeypatch):
     seen = _spy_plan(node, monkeypatch)
     node.grid_file, node.costmap_yaml = '/nonexistent/grid.tif', '/nonexistent/map.yaml'
     node.costmap_origin = (43.07, -70.7)
+    node.section_switches['trim_line_ends_to_map'] = False     # (the trim reads the map)
     assert node.section_layout == 'bands'           # bands have no cuts to weigh
     node.on_area(area('a', BIGGER, 1))
     node.make_mission(1)                            # no attempt to read the missing files
@@ -550,6 +559,83 @@ def test_a_file_nothing_uses_is_not_loaded(node, monkeypatch):
     node.section_switches['weight_cells_by_water'] = True
     with pytest.raises(ValueError, match='grid_file'):
         node.make_mission(3)                        # now it is needed, and unreadable
+    node.section_layout = 'bands'
+    node.section_switches['trim_line_ends_to_map'] = True
+    with pytest.raises(ValueError, match='costmap_yaml'):
+        node.make_mission(4)                        # the trim needs the map: no section
+    assert node.trim_navigable_at is None
+
+
+def test_without_a_costmap_yaml_the_line_ends_are_not_trimmed(node, monkeypatch):
+    seen = _spy_plan(node, monkeypatch)
+    assert node.section_switches['trim_line_ends_to_map'] is True
+    assert node.load_trim_map() is None
+    node.on_area(area('a', BIGGER, 1))
+    node.make_mission(1)
+    assert seen['trim_ends_at'] is None
+    assert 'ends not trimmed (no costmap_yaml)' in node.describe_lines()
+
+
+def _trim_map(tmp_path):
+    """
+    Write a costmap map around a 600 x 400 m area: occupied east of x 200 and from 0 to 30.
+
+    Returns ``(yaml path, origin, area ring, plane)``; the map is in the local frame at the
+    origin, as demo_costmap writes it (the area's plane differs by well under a metre).
+    """
+    import numpy as np
+    from marine_simulation import demo_costmap
+    from marine_simulation import survey_sections as ss
+    origin = (43.05, -70.72)
+    plane = ss.LocalPlane(*origin)
+    ring = [plane.to_latlon(x, y) for x, y in ((-300.0, -200.0), (300.0, -200.0),
+                                               (300.0, 200.0), (-300.0, 200.0))]
+    resolution, rows, cols = 2.5, 240, 320                  # x -400..400, y -300..300
+    xs = -400.0 + (np.arange(cols) + 0.5) * resolution
+    occupied = np.zeros((rows, cols), dtype=bool)
+    occupied[:, (xs >= 200.0) | ((xs >= 0.0) & (xs <= 30.0))] = True
+    (tmp_path / 'm.pgm').write_bytes(demo_costmap.pgm_bytes(occupied))
+    (tmp_path / 'm.yaml').write_text(
+        demo_costmap.map_yaml_text('m.pgm', resolution, (-400.0, -300.0), 'test'))
+    return str(tmp_path / 'm.yaml'), origin, ring, plane
+
+
+def test_the_line_ends_are_trimmed_off_the_map_and_a_mid_line_obstacle_kept(node, tmp_path):
+    yaml_path, origin, ring, plane = _trim_map(tmp_path)
+    node.costmap_yaml, node.costmap_origin = yaml_path, origin
+    node.section_settings['line_heading_deg'] = 90.0
+    node.section_settings['line_spacing'] = 100.0
+    node.on_area(area('a', ring, 1))
+    command, _, lines = node.make_mission(1)
+    assert len(lines) == 4
+    for start, end in _plan_points(command):
+        xs = sorted((plane.to_xy(*start)[0], plane.to_xy(*end)[0]))
+        assert xs[0] == pytest.approx(-300.0, abs=0.5)      # the free west end stays
+        # the east end comes back 40 m off the obstacle (a cell and the planes' scale)
+        assert 200.0 - 40.0 - 4.0 <= xs[1] <= 200.0 - 40.0 + 1.0
+        assert node.trim_navigable_at(*start) and node.trim_navigable_at(*end)
+    # one line per position: the obstacle from 0 to 30 m is crossed, not cut out
+    assert all(len(line) == 1 for line in node.section.lines)
+
+
+def test_the_map_is_read_once_for_the_cuts_and_the_trim(node, tmp_path, monkeypatch):
+    from marine_simulation import demo_costmap
+    yaml_path, origin, ring, plane = _trim_map(tmp_path)
+    node.costmap_yaml, node.costmap_origin = yaml_path, origin
+    reads = []
+    real = demo_costmap.read_map
+    monkeypatch.setattr(demo_costmap, 'read_map', lambda path: reads.append(path) or real(path))
+    node.section_layout = 'grid'                    # the cuts weigh by the map as well
+    node.section_count, node.cell_index = 4, 0
+    node.section_settings['map_clearance_m'] = 10.0
+    node.on_area(area('a', ring, 1))
+    try:
+        node.make_mission(1)
+    except ValueError:
+        pass                                        # a cell may be left with no line
+    assert reads == [yaml_path]
+    assert node.navigable_at is not None and node.trim_navigable_at is not None
+    assert node.navigable_at is not node.trim_navigable_at
 
 
 def test_the_demos_lines_reach_the_polygons_edges(node):

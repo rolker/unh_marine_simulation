@@ -70,10 +70,12 @@ read, built at ``costmap_origin_latitude``/``longitude``: its free cells ``map_c
 from an obstacle are surveyable). What they are used for is three switches:
 ``weight_cells_by_water`` (with ``grid``: the cuts share out surveyable water rather than the
 polygon), ``clip_lines_to_water`` (each line cut back to its longest run of such water, with
-``shore_margin_m`` to spare) and ``clip_lines_to_map`` (and again to the map's free cells). The
-demo weighs the cuts and clips nothing: its lines run from edge to edge of the area
-(``edge_margin`` 0), and the navigator keeps the boat off the land they cross. A file nothing
-uses is not loaded.
+``shore_margin_m`` to spare) and ``clip_lines_to_map`` (and again to the map's free cells), and
+a fourth for the map alone: ``trim_line_ends_to_map`` (each line's two ends cut back off the
+map's obstacles to free cells ``line_end_clearance_m`` clear, the rest of the line kept whole).
+The demo weighs the cuts, trims the ends and clips nothing: its lines run from edge to edge of
+the area (``edge_margin`` 0) less the ends on the flats and the shore, and the navigator keeps
+the boat off the land and shallows they still cross. A file nothing uses is not loaded.
 """
 
 import dataclasses
@@ -122,15 +124,24 @@ SECTION_DEFAULTS = {
     # and let a line end sit on an occupied cell, run 5 of 2026-10-21; 120 m: a 20 m/s boat
     # with a current under it coasted about 100 m past a line end, run 7)
     'map_clearance_m': 120.0,
+    # with costmap_yaml and trim_line_ends_to_map, a line's ends are cut back to the first and
+    # last free cells of the map this far from any occupied or caution cell (a disc, beyond
+    # the map's 30 m caution band): room to turn at the end of a 35 m hull, one hull length
+    # plus. Only the ends: an obstacle mid-line stays for the avoidance controller.
+    'line_end_clearance_m': 40.0,
 }
 # What the files above are used for. The demo's lines are the polygon's chords (no clip),
 # and the grid's cuts still share out surveyable water, so each boat gets a fair share of
 # what can be surveyed rather than of the polygon, which takes in land (an equal share of
-# the polygon left the fourth boat one 105 m line, 2026-10-22).
+# the polygon left the fourth boat one 105 m line, 2026-10-22). Their ends are trimmed off
+# the map's obstacles (trim_line_ends_to_map): the avoidance controller's corridor is pinned
+# to a line's ends, so an end on an obstacle cannot be avoided and a start on one fails
+# NavFn's transit (2026-10-22).
 SECTION_SWITCHES = {
     'clip_lines_to_water': False,
     'clip_lines_to_map': False,
     'weight_cells_by_water': True,
+    'trim_line_ends_to_map': True,
 }
 
 
@@ -201,6 +212,8 @@ class DemoWatchdog(Node):
             raise ValueError('costmap_yaml needs costmap_origin_latitude and '
                              'costmap_origin_longitude (the origin the map was built at)')
         self.navigable_at = None        # loaded at the first plan (the map's dilation)
+        self.trim_navigable_at = None   # the same map, line_end_clearance_m to spare
+        self._map = None                # read_map's answer, shared by the two
         self.areas = survey_sections.AreaBook()
         self.section = None             # the section last planned whole (a resume cuts it)
         self._area_type = SurveyArea
@@ -296,6 +309,10 @@ class DemoWatchdog(Node):
         text = 'lines clipped to %s' % ' and '.join(clips) if clips else \
             'lines from edge to edge of the area (edge_margin %g m, no water or map clip)' \
             % s['edge_margin']
+        if w['trim_line_ends_to_map']:
+            text += ('; their ends trimmed to the free cells of %s with %g m to spare'
+                     % (self.costmap_yaml, s['line_end_clearance_m'])
+                     if self.costmap_yaml else '; ends not trimmed (no costmap_yaml)')
         if self.weights_cells():
             judges = [j for j, f in (('water %g m deep' % s['min_depth_m'], self.grid_file),
                                      ('map cells %g m clear' % s['map_clearance_m'],
@@ -339,16 +356,39 @@ class DemoWatchdog(Node):
                                          or self.weights_cells()):
             return None
         if self.navigable_at is None:
-            try:
-                from marine_simulation import demo_costmap
-                clearance = demo_costmap.MapClearance.from_yaml(
-                    self.costmap_yaml, self.costmap_origin[0], self.costmap_origin[1],
-                    self.section_settings['map_clearance_m'])
-            except Exception as error:
-                raise ValueError('cannot read costmap_yaml %s: %s: %s'
-                                 % (self.costmap_yaml, type(error).__name__, error)) from None
-            self.navigable_at = clearance.navigable_at
+            self.navigable_at = self._clearance(self.section_settings['map_clearance_m'])
         return self.navigable_at
+
+    def load_trim_map(self):
+        """
+        Return the ``navigable_at`` the line ends are trimmed by (``None``: no trim).
+
+        The same map as ``load_map``, read once, with ``line_end_clearance_m`` to spare
+        instead of ``map_clearance_m``. Only with ``trim_line_ends_to_map`` and a
+        ``costmap_yaml``; an unreadable map is a ``ValueError`` (no section): untrimmed, a line
+        end on an obstacle is one the navigator cannot avoid.
+        """
+        if not self.costmap_yaml or not self.section_switches['trim_line_ends_to_map']:
+            return None
+        if self.trim_navigable_at is None:
+            self.trim_navigable_at = self._clearance(
+                self.section_settings['line_end_clearance_m'])
+        return self.trim_navigable_at
+
+    def _clearance(self, clearance_m):
+        """Return ``navigable_at`` of ``costmap_yaml`` with ``clearance_m`` to spare."""
+        try:
+            from marine_simulation import demo_costmap
+            if self._map is None:
+                self._map = demo_costmap.read_map(self.costmap_yaml)
+            occupied, unknown, resolution, origin_xy = self._map
+            clearance = demo_costmap.MapClearance(
+                occupied, unknown, resolution, origin_xy, self.costmap_origin[0],
+                self.costmap_origin[1], clearance_m)
+        except Exception as error:
+            raise ValueError('cannot read costmap_yaml %s: %s: %s'
+                             % (self.costmap_yaml, type(error).__name__, error)) from None
+        return clearance.navigable_at
 
     def _make_mission(self, generation, nonce):
         first = self.areas.first()
@@ -358,6 +398,7 @@ class DemoWatchdog(Node):
         heading = None if math.isnan(s['line_heading_deg']) else s['line_heading_deg']
         depth_at = self.load_depth()
         navigable_at = self.load_map()
+        trim_ends_at = self.load_trim_map()
         try:
             section = survey_sections.plan_section(
                 first[1], self.cell_index, self.section_count, s['line_spacing'],
@@ -366,7 +407,8 @@ class DemoWatchdog(Node):
                 self.section_layout,
                 clip_to_depth=self.section_switches['clip_lines_to_water'],
                 clip_to_navigable=self.section_switches['clip_lines_to_map'],
-                weight_cells=self.section_switches['weight_cells_by_water'])
+                weight_cells=self.section_switches['weight_cells_by_water'],
+                trim_ends_at=trim_ends_at)
         except survey_sections.SectionError as error:
             raise ValueError(str(error)) from None
         self.section = section

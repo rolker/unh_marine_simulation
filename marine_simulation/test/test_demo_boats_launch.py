@@ -1233,7 +1233,7 @@ def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
         'line_spacing', 'edge_margin', 'min_line_length', 'survey_speed_knots',
         'line_heading_deg', 'min_depth_m', 'shore_margin_m', 'map_clearance_m',
         'section_layout', 'grid_cells', 'clip_lines_to_water', 'clip_lines_to_map',
-        'weight_cells_by_water'}
+        'weight_cells_by_water', 'trim_line_ends_to_map', 'line_end_clearance_m'}
     # the costmap map's threshold (the launch passes its costmap_min_depth; this is the value
     # a watchdog started by hand gets): 2.0 until 2026-10-22
     from marine_simulation import demo_costmap
@@ -1245,6 +1245,9 @@ def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
     assert params['edge_margin'] == 0.0
     assert params['clip_lines_to_water'] is False and params['clip_lines_to_map'] is False
     assert params['weight_cells_by_water'] is True
+    # ... but their ends come off the map's obstacles, one hull length plus clear: the
+    # avoidance controller cannot move a line's ends (2026-10-22)
+    assert params['trim_line_ends_to_map'] is True and params['line_end_clearance_m'] == 40.0
     # six tries of six seconds: a 35 m hull at ~2.7 m/s2 astern backs off some 50 m each
     assert params['recover_reverse_s'] == 6.0 and params['recover_max'] == 6
     assert params['contact_window_s'] == 10.0        # a failed line reverses only after a hit

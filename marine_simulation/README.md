@@ -870,8 +870,21 @@ real boats run, from the real launch files:
   occupied or caution cell: every one of the third boat's 11 lines (cell 3) has 350 to 840 m
   of land and shallows at one end, and three of the fourth boat's 11 lie on them entirely. The fix belongs to the navigator: the decorator should
   end the path short of a wall it cannot pass rather than hand the nominal line through,
-  and the line be counted done there; until then `clip_lines_to_map: true` on the watchdog
-  trims the lines to the map's water again.
+  and the line be counted done there. Until then the watchdog trims the line ENDS off the
+  map's obstacles (`trim_line_ends_to_map`, 2026-10-22, with the depth threshold lowered to
+  1 m the same day, which freed the 0 to 2 m water the lines spend 17 % of their length in):
+  each end comes back to the first free cell `line_end_clearance_m` (40 m) clear of any
+  occupied or caution cell, so at least 70 m from the nearest occupied one, and the rest of
+  the line stays whole. Measured on the shipped target with the demo map at 1 m (truth grid,
+  charted objects, the demo origin, the roster's `grid_cells`): 43 lines, 29.6 km before the
+  trim, 41 lines and 19.6 km after (bluefin 9 lines, 4.9 to 4.6 km, 4 starts and 4 ends cut
+  by 2 to 62 m; clownfish 12, 5.2 to 4.9 km, 2 starts and 3 ends by 4 to 86 m; urchin 11,
+  12.4 to 5.3 km, 5 starts and 6 ends by 360 to 870 m of flats and shore; beluga 9 of 11,
+  7.1 to 4.8 km, 3 starts and 2 ends by 46 to 670 m, and two lines of 465 and 155 m that lie
+  wholly within the clearance dropped). What is left is all 2 m deep or more but 36 m of 1 to
+  2 m, and no line crosses an occupied or caution cell between its ends: there is no mid-line
+  obstacle for the avoider to go around. A mid-line obstacle would stay in the line (the old
+  `clip_lines_to_map`, the longest free run, would split or shorten the line there).
 
   The speed chain allows 20 m/s; the survey itself runs at 10 m/s (`SURVEY_SPEED_MPS`,
   `survey_speed_knots`), derived not measured: the shipped target is about 29.6 km of lines,
@@ -1080,8 +1093,17 @@ area unless `line_heading_deg` says otherwise, pulled in from the boundary by `e
 demo's lines are the polygon's full chords** (`edge_margin` 0, `clip_lines_to_water` and
 `clip_lines_to_map` false, since 2026-10-22): they cross whatever land and shallows the
 polygon takes in, and keeping the boat off them is the navigator's job, not the line
-planner's. The grid's cuts still share out surveyable water (`weight_cells_by_water`, below),
-so each boat gets a fair share of what can be surveyed.
+planner's, except at their ENDS: `trim_line_ends_to_map` (on, `line_end_clearance_m` 40 m, the
+same day) cuts each segment's leading and trailing stretches on the costmap map's obstacles
+back to its first and last free cell 40 m clear of any occupied or caution cell (a disc, by
+`demo_costmap.MapClearance`, so the boat turns on free water a hull length plus from the
+caution band), and keeps everything between whole, an obstacle mid-line included
+(`survey_sections.trim_ends_to_map`; every segment of a concave line at its own ends, a
+segment wholly on obstacles dropped). The avoidance controller's corridor is pinned to the
+line's ends, so an end on an obstacle is one it cannot avoid (the nav section, "Lines that run
+onto land"), and NavFn refuses a transit to a start on one. The grid's cuts still share out
+surveyable water (`weight_cells_by_water`, below), so each boat gets a fair share of what can
+be surveyed.
 
 What the files are for, and the clips the demo has switched off (kept, with their tests, for a
 demo that wants them back). The watchdog is handed the sonars' bathymetry grid (`grid_file`,
@@ -1092,7 +1114,9 @@ launch passes; 2 m until 2026-10-22) that lies in a free map cell at least
 `map_clearance_m` (120 m, a disc) from any occupied or caution cell (`demo_costmap.MapClearance`);
 `weight_cells_by_water` cuts the grid by it. `clip_lines_to_water` cuts each line back to its
 longest run of such water with `shore_margin_m` (50 m) to spare along the line at both ends,
-sampled every 2 m, and `clip_lines_to_map` once more to the map's free cells; a file that
+sampled every 2 m, and `clip_lines_to_map` once more to the map's free cells;
+`trim_line_ends_to_map` trims only the line ends to that map, with `line_end_clearance_m`
+(40 m) instead (above; the map is read once for both clearances); a file that
 neither the switches nor the layout use is not loaded. Their history: the polygon's edges lie
 on the shore, and on 2026-10-21, with no clip and no land in the costmaps, all four boats drove
 their line ends onto the beach at 13 to 22 m/s and stuck there, so the depth clip and a 40 m
@@ -1111,8 +1135,9 @@ on 2026-10-21, outside nav2's planning window), and
 sends them as a CAMP `SurveyPattern` (one `TrackLine` per segment; a concave outline gives
 several segments on one line) at `survey_speed_knots` (19.4, that is 9.98 m/s, set on 2026-10-22 after eleven nav-on runs at 20 m/s in which every remaining failure scaled with speed; 38.9 came to 20.012 m/s, which the follower's hard 20.0 m/s bound rejected on the first live run, leaving its own default): the plan
 `mission_manager` reads from `marine/mission_manager/command`, so a real boat would run the same
-thing. The shipped target (1.78 km2) at 60 m is about 29.6 km of lines, 7.4 km per boat over
-four boats, about 6 minutes at 20 m/s plus the turns (derived, not measured); a finished section
+thing. The shipped target (1.78 km2) at 60 m is about 29.6 km of lines edge to edge, 19.6 km once
+their ends are trimmed (4.6 to 5.3 km per boat, measured on the plan: "Lines that run onto
+land" in the nav section), about 8 minutes per boat at 10 m/s plus the turns (derived, not measured); a finished section
 repeats after `repeat_delay` (10 s; `on_complete: hold`
 stays). Every send has its own label (`<boat>_<nonce>_s<n>`, the nonce being the start time of
 that watchdog process), so feedback of an earlier send, or of the process before a respawn, is
