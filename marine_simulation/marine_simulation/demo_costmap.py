@@ -49,7 +49,8 @@ or backed into the band during a recovery was stuck there for good (run 6 of 202
 'Failed to create plan with tolerance of: 1.5', dozens per boat). The band is now a cost
 the planner pays but can leave: the map's yaml says ``mode: scale`` and the static layer
 ``trinary_costmap: false`` (see ``CAUTION`` below for the arithmetic). The survey
-planner still keeps its lines out of the band (``MapClearance`` treats it as blocked).
+planner counts the band as no surveyable water (``MapClearance`` treats it as blocked), for
+the grid's cuts and for its map clip (off in the demo: its lines run edge to edge).
 
 The map is expressed in the boats' shared ``<boat>/map`` frame: the demo anchors every
 boat's ``mru_transform`` map origin at one point (the target area's centre, the same point
@@ -158,7 +159,7 @@ def resolve_grid(requested: str, env, demo_grid: str = DEMO_GRID,
     demo grid when it exists, then the packaged chart grid. Returns ``(path, message)``.
     The boats launch (the sonars, the collision terrain, the costmap map) and the map
     server launch (the same costmap map, served) must agree on the file, or the map the
-    planners read is not the one the lines were clipped to.
+    planners read is not the one the survey planner weighed its cuts (or clipped its lines) by.
     """
     if requested:
         path = os.path.expanduser(requested)
@@ -458,7 +459,7 @@ def write_occupancy_map(grid_file: str, directory: str, origin_lat: float, origi
     return yaml_path
 
 
-# -- reading the map back: the clearance the survey planner clips its lines to ----------------
+# -- reading the map back: the clearance the survey planner weighs (and may clip) by ----------
 
 DEFAULT_CLEARANCE_M = 20.0
 
@@ -471,8 +472,8 @@ def read_map(yaml_path: str):
     image's thresholds (``negate``, ``occupied_thresh``, ``free_thresh``): above the
     occupied threshold is occupied, between the two is ``unknown``, which is what nav2's
     trinary mode makes of it and, in the ``scale`` mode this module writes, the CAUTION
-    band (a cost the planner may cross; the survey planner keeps its lines out of it, so
-    ``MapClearance`` blocks both). ``origin_xy`` is the lower-left corner in the map
+    band (a cost the planner may cross; the survey planner counts it as no surveyable water,
+    so ``MapClearance`` blocks both). ``origin_xy`` is the lower-left corner in the map
     frame. Raises ``ValueError`` for a file that is not such a map.
     """
     try:

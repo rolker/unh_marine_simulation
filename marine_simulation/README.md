@@ -844,8 +844,9 @@ real boats run, from the real launch files:
   (a higher mission speed is refused by its parameter set); raising it is a change to
   `unh_marine_navigation`. The turn-around: at the model's 30 deg/s cap the radius is speed /
   0.52 rad/s, 38 m at 20 m/s (a 76 m U-turn, wider than the 60 m to the next line) and 11 m at
-  the slowed 6 m/s, which fits; `edge_margin` 40 m is the run-out that keeps the slowed turn
-  inside the area. None of this has run live yet: the nav-on rehearsal is where the follower's
+  the slowed 6 m/s, which fits. The lines now run to the area's edge (`edge_margin` 0, it was
+  the 40 m run-out that kept the slowed turn inside the area), so the turn-around is outside
+  it, on water NavFn plans the transit through. None of this has run live yet: the nav-on rehearsal is where the follower's
   line tracking at 20 m/s, the slow-down into the turns and the hand-over are judged.
 
 The boats start in `manual` as before; nothing in the demo sets `autonomous` yet. To drive one by
@@ -994,8 +995,10 @@ around AIS traffic.
 
 With `enable_nav`, each boat also runs `demo_watchdog.py` (switch it off with
 `enable_watchdog:=false` on the boats launch, `--no-watchdog` on `demo_manager.py`; it does
-nothing without nav). The other boats reach it only through the planner (the AIS layer above):
-its lines are clipped to the static map, not to the boats. It decides who drives the boat:
+nothing without nav). Neither the land nor the other boats are its business: its lines run from
+edge to edge of the area, and the navigator keeps the boat off both (the avoidance controller
+on the survey lines, NavFn on the transits, the static and AIS layers above). It decides who
+drives the boat:
 
 - While somebody touches the boat's pad, the boat stays in `manual`.
 - When nobody has for `idle_timeout` (10 s in the demo; the watchdog's own default, what a
@@ -1030,20 +1033,34 @@ are boats that run. Inside its section a boat runs parallel lines `line_spacing`
 apart (60 m: the 150 degree swath is about 96 m wide in 13 m of water and 45 m in 6 m, so the
 lines overlap in the channel and leave gaps on the shallow edges), along the long side of the
 area unless `line_heading_deg` says otherwise, pulled in from the boundary by `edge_margin`
-(40 m, the run-out for the turn-around at speed, see the nav section; measured square to the
-edge, so the clearance is the margin at an oblique boundary too), then clipped to the water
-of the sonars' bathymetry grid (`grid_file`, the resolved `mbes_grid_file`): each line keeps
-its longest run of water at least `min_depth_m` deep (2 m) with `shore_margin_m` (50 m) of such
-water to spare along the line at both ends, sampled every 2 m, because the polygon's edges lie
-on the shore and on 2026-10-21 all four boats drove their line ends onto the beach at 13 to
-22 m/s and stuck there; without a grid the polygon is trusted. With nav the lines are clipped
-once more, to the costmap map nav2 plans on (`costmap_yaml`, the file the boats launch built,
-with `costmap_origin_latitude`/`longitude`): every 2 m sample must lie in a free cell at
-least `map_clearance_m` (120 m, a disc: a 20 m/s boat with a 5 m/s current under it coasts about 100 m past a line end before the next path arrives, seen on the east shore in nav run 7) from any occupied or caution cell, the longest such run
-of each line kept (`demo_costmap.MapClearance`). The depth clip is one-dimensional along the
-line while the map's obstacles are grown in two dimensions, so on run 5 a line end 27 m from
-the nearest shallow cell passed the depth clip and sat on an occupied cell, where NavFn
-refused every plan and the boat ran the line into the obstacle regardless. The lines are run alternating
+(measured square to the edge, so the clearance is the margin at an oblique boundary too). **The
+demo's lines are the polygon's full chords** (`edge_margin` 0, `clip_lines_to_water` and
+`clip_lines_to_map` false, since 2026-10-22): they cross whatever land and shallows the
+polygon takes in, and keeping the boat off them is the navigator's job, not the line
+planner's. The grid's cuts still share out surveyable water (`weight_cells_by_water`, below),
+so each boat gets a fair share of what can be surveyed.
+
+What the files are for, and the clips the demo has switched off (kept, with their tests, for a
+demo that wants them back). The watchdog is handed the sonars' bathymetry grid (`grid_file`,
+the resolved `mbes_grid_file`) and, with nav, the costmap map nav2 plans on (`costmap_yaml`, the
+file the boats launch built, with `costmap_origin_latitude`/`longitude`). Surveyable water is
+water at least `min_depth_m` deep (2 m) that lies in a free map cell at least
+`map_clearance_m` (120 m, a disc) from any occupied or caution cell (`demo_costmap.MapClearance`);
+`weight_cells_by_water` cuts the grid by it. `clip_lines_to_water` cuts each line back to its
+longest run of such water with `shore_margin_m` (50 m) to spare along the line at both ends,
+sampled every 2 m, and `clip_lines_to_map` once more to the map's free cells; a file that
+neither the switches nor the layout use is not loaded. Their history: the polygon's edges lie
+on the shore, and on 2026-10-21, with no clip and no land in the costmaps, all four boats drove
+their line ends onto the beach at 13 to 22 m/s and stuck there, so the depth clip and a 40 m
+`edge_margin` (the run-out for the turn-around at speed) came in; the depth clip is
+one-dimensional along the line while the map's obstacles are grown in two dimensions, so on
+run 5 a line end 27 m from the nearest shallow cell passed it and sat on an occupied cell,
+where NavFn refused every plan and the boat ran the line into the obstacle regardless, so the
+map clip came in, its clearance growing to 120 m (a 20 m/s boat with a 5 m/s current under it
+coasted about 100 m past a line end before the next path arrived, seen on the east shore in
+nav run 7). The costmaps now carry the land, the survey speed is 10 m/s and the avoidance
+controller runs on the lines (the nav section), so the demo hands the shore back to the
+navigator. The lines are run alternating
 direction, from the end of the band nearer the boat and beginning at the line end nearer the boat (the
 watchdog reads the boat's nav fix; a fixed first corner put two boats' first goal 1.65 km away
 on 2026-10-21, outside nav2's planning window), and

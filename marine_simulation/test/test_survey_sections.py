@@ -683,6 +683,55 @@ def test_grid_cells_share_out_water_not_the_polygon():
                for s in plain for ring_area in [2000.0 * 2000.0 / 4.0])
 
 
+def test_with_the_clips_off_the_lines_are_the_chords_and_the_cuts_still_weigh_water():
+    # the demo: lines from edge to edge, the cells still a fair share of the water
+    ring = square(side=2000.0)
+    plane = ss.LocalPlane(43.0, -70.7)
+
+    def depth_at(lat, lon):
+        return 10.0 if plane.to_xy(lat, lon)[0] < 1000.0 / 3.0 else -5.0
+
+    def navigable_at(lat, lon):
+        return plane.to_xy(lat, lon)[0] < 1000.0 / 3.0
+
+    for i in range(4):
+        clipped = ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, None, depth_at, 2.0, 0.0,
+                                  navigable_at, 'grid')
+        chords = ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, None, depth_at, 2.0, 0.0,
+                                 navigable_at, 'grid', clip_to_depth=False,
+                                 clip_to_navigable=False)
+        plain = ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, None, depth_at, 2.0, 0.0,
+                                navigable_at, 'grid', clip_to_depth=False,
+                                clip_to_navigable=False, weight_cells=False)
+        # the same weighted cell, so the same lines' positions; unclipped they are longer
+        assert chords.area_m2 == pytest.approx(clipped.area_m2)
+        assert chords.band == pytest.approx(clipped.band)
+        assert len(chords.segments()) >= len(clipped.segments())
+        unweighted = ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, layout='grid')
+        assert plain.area_m2 == pytest.approx(unweighted.area_m2)
+        assert plain.segments() == unweighted.segments()
+        # unclipped, the lines run over the land third too: never shorter in all
+        assert sum(length_m(plane, a, b) for a, b in chords.segments()) >= \
+            sum(length_m(plane, a, b) for a, b in clipped.segments()) - 1e-6
+    # and the weighting did change the cuts: the land third went to fewer cells' share
+    weighted = [ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, None, depth_at, 2.0, 0.0,
+                                None, 'grid', clip_to_depth=False).area_m2 for i in range(4)]
+    assert max(weighted) > 1.2 * min(weighted)
+
+
+def test_with_the_clips_off_a_band_reaches_land_the_clip_would_cut():
+    plane, area = _slab()
+    shore = _depth_by_x(plane, lambda x: 10.0 if x < 600.0 else -1.0)
+    section = ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, min_length=10.0,
+                              heading_deg=90.0, depth_at=shore, min_depth_m=2.0,
+                              shore_margin_m=50.0, clip_to_depth=False)
+    for lo, hi in _x_spans(section, plane):
+        assert (lo, hi) == (pytest.approx(0.0, abs=0.5), pytest.approx(800.0, abs=0.5))
+    with pytest.raises(ss.SectionError, match='too small'):    # no "navigable water" hint
+        ss.plan_section(area, 0, 1, 100.0, edge_margin=0.0, min_length=1000.0,
+                        heading_deg=90.0, depth_at=shore, clip_to_depth=False)
+
+
 def test_surveyable_length_counts_only_the_usable_samples():
     ring = [(0.0, 0.0), (100.0, 0.0), (100.0, 10.0), (0.0, 10.0)]
     assert ss.surveyable_length(ring, 5.0, lambda u, v: True) == pytest.approx(100.0)

@@ -188,7 +188,7 @@ def _demo_watchdog_values():
 def test_the_demo_file_sizes_the_survey_for_60_m_lines_at_20_m_per_s():
     values = _demo_watchdog_values()
     assert values['line_spacing'] == 60.0
-    assert values['edge_margin'] == 40.0            # run-out for the slowed turn-around
+    assert values['edge_margin'] == 0.0             # edge to edge: the navigator avoids land
     speed = values['survey_speed_knots'] * 0.514444
     assert speed == pytest.approx(10.0, abs=0.05)
     # the crabbing path follower refuses FollowPath.default_speed above 20.0 exactly (seen
@@ -208,6 +208,23 @@ def test_the_scripts_section_defaults_are_the_demo_files():
         if key == 'line_heading_deg':
             continue                                # NaN in the script, absent in the file
         assert values[key] == default, key
+    for key, default in module.SECTION_SWITCHES.items():
+        assert values[key] is default, key
+
+
+def test_the_demos_lines_are_unclipped_and_its_cuts_weighted_by_water():
+    values = _demo_watchdog_values()
+    assert values['clip_lines_to_water'] is False and values['clip_lines_to_map'] is False
+    assert values['weight_cells_by_water'] is True
+
+
+def test_a_switch_that_is_not_a_bool_is_refused_at_start(monkeypatch):
+    module = _watchdog_with(monkeypatch, 'demo_watchdog_switch', 'clip_lines_to_map:=1')
+    try:
+        with pytest.raises(Exception):
+            module.DemoWatchdog()
+    finally:
+        rclpy.try_shutdown()
 
 
 def test_the_boats_position_reaches_the_section_planner(node, monkeypatch):
@@ -251,6 +268,7 @@ def test_without_a_grid_file_the_planner_gets_no_depths(node, monkeypatch):
 
 def test_an_unreadable_grid_file_means_no_section_not_a_crash(node):
     node.grid_file = '/nonexistent/grid.tif'
+    node.section_switches['clip_lines_to_water'] = True
     node.on_area(area('a', BIGGER, 1))
     with pytest.raises(ValueError, match='grid_file'):
         node.make_mission(1)
@@ -274,6 +292,7 @@ def _shipped_area():
 def test_the_grid_file_clips_the_shipped_section_to_water(node):
     pytest.importorskip('osgeo')
     node.grid_file = str(TRUTH_GRID)
+    node.section_switches['clip_lines_to_water'] = True      # the demo has it off
     node.section_index, node.section_count = 3, 4
     node.on_area(area('a', _shipped_area(), 1))
     command, set_id, lines = node.make_mission(1)
@@ -354,6 +373,7 @@ def test_without_a_costmap_yaml_the_planner_gets_no_map(node, monkeypatch):
 
 def test_an_unreadable_costmap_yaml_means_no_section_not_a_crash(node):
     node.costmap_yaml = '/nonexistent/costmap.yaml'
+    node.section_switches['clip_lines_to_map'] = True
     node.costmap_origin = (43.07, -70.7)
     node.on_area(area('a', BIGGER, 1))
     with pytest.raises(ValueError, match='costmap_yaml'):
@@ -386,6 +406,7 @@ def test_the_costmap_map_clips_the_lines_through_the_planner(node, monkeypatch, 
         demo_costmap.map_yaml_text('m.pgm', 2.5, (-25.0, -25.0), 'test'))
     node.costmap_yaml = str(tmp_path / 'm.yaml')
     node.costmap_origin = (BIGGER[0][0], BIGGER[0][1])
+    node.section_switches['clip_lines_to_map'] = True        # the demo has it off
     node.on_area(area('a', BIGGER, 1))
     with pytest.raises(ValueError, match='navigable water'):
         node.make_mission(1)
@@ -483,3 +504,70 @@ def test_grid_cells_that_are_not_a_permutation_are_refused(monkeypatch):
             module.DemoWatchdog()
     finally:
         rclpy.try_shutdown()
+
+
+# -- the demo: lines from edge to edge, the grid's cuts weighted by water ---------------------
+
+def _spy_plan(node, monkeypatch):
+    seen = {}
+    real = node.module.survey_sections.plan_section
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs, depth_at=args[8], navigable_at=args[11], layout=args[12])
+        return real(*args, **kwargs)
+    monkeypatch.setattr(node.module.survey_sections, 'plan_section', spy)
+    return seen
+
+
+def test_with_the_demo_switches_the_grid_gets_the_files_for_its_cuts_only(node, monkeypatch):
+    seen = _spy_plan(node, monkeypatch)
+    sentinel_depth, sentinel_map = (lambda lat, lon: 30.0), (lambda lat, lon: True)
+    node.grid_file, node.costmap_yaml = '/some/grid.tif', '/some/map.yaml'
+    node.depth_at, node.navigable_at = sentinel_depth, sentinel_map      # "loaded"
+    node.section_layout = 'grid'
+    node.section_count, node.cell_index = 4, 0
+    node.on_area(area('a', BIGGER, 1))
+    node.make_mission(1)
+    assert seen['depth_at'] is sentinel_depth and seen['navigable_at'] is sentinel_map
+    assert seen['clip_to_depth'] is False and seen['clip_to_navigable'] is False
+    assert seen['weight_cells'] is True
+    assert 'edge to edge' in node.describe_lines()
+    assert 'share out water 2 m deep and map cells 120 m clear' in node.describe_lines()
+
+
+def test_a_file_nothing_uses_is_not_loaded(node, monkeypatch):
+    seen = _spy_plan(node, monkeypatch)
+    node.grid_file, node.costmap_yaml = '/nonexistent/grid.tif', '/nonexistent/map.yaml'
+    node.costmap_origin = (43.07, -70.7)
+    assert node.section_layout == 'bands'           # bands have no cuts to weigh
+    node.on_area(area('a', BIGGER, 1))
+    node.make_mission(1)                            # no attempt to read the missing files
+    assert seen['depth_at'] is None and seen['navigable_at'] is None
+    node.section_layout = 'grid'
+    node.section_switches['weight_cells_by_water'] = False
+    node.make_mission(2)
+    assert seen['depth_at'] is None and seen['navigable_at'] is None
+    node.section_switches['weight_cells_by_water'] = True
+    with pytest.raises(ValueError, match='grid_file'):
+        node.make_mission(3)                        # now it is needed, and unreadable
+
+
+def test_the_demos_lines_reach_the_polygons_edges(node):
+    node.on_area(area('a', BIGGER, 1))
+    node.section_settings['edge_margin'] = 0.0
+    command, _, _ = node.make_mission(1)
+    from marine_simulation import survey_sections as ss
+    plane = ss.LocalPlane(43.1, -70.55)
+    xy = [plane.to_xy(*p) for p in BIGGER]
+
+    def edge_distance(point):
+        x, y = plane.to_xy(*point)
+        best = float('inf')
+        for i, (x1, y1) in enumerate(xy):
+            x2, y2 = xy[(i + 1) % len(xy)]
+            dx, dy = x2 - x1, y2 - y1
+            t = max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)))
+            best = min(best, ((x - x1 - t * dx) ** 2 + (y - y1 - t * dy) ** 2) ** 0.5)
+        return best
+    ends = [p for line in _plan_points(command) for p in line]
+    assert ends and max(edge_distance(p) for p in ends) < 1.0

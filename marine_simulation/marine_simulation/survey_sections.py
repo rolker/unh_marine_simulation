@@ -573,7 +573,8 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
                  depth_at: Optional[Depth] = None, min_depth_m: float = 0.0,
                  shore_margin_m: float = 0.0,
                  navigable_at: Optional[Navigable] = None,
-                 layout: str = 'bands') -> Section:
+                 layout: str = 'bands', clip_to_depth: bool = True,
+                 clip_to_navigable: bool = True, weight_cells: bool = True) -> Section:
     """
     Return section ``index`` (0-based) of ``count`` of the ``area`` (a ring of (lat, lon)).
 
@@ -581,18 +582,22 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
     the area's smallest bounding box. ``layout`` ``bands`` (the default) cuts the area across the
     lines into ``count`` bands of equal area; ``grid`` cuts it into a checkerboard of ``count``
     cells of equal area (``grid_cell``; of equal surveyable water when ``depth_at`` or
-    ``navigable_at`` is given) whose lines turn a quarter from cell to cell, the heading being
-    that of the even cells. ``start`` is where the boat is (lat, lon): the lines are
-    then run from the end of the band nearer the boat, the first line beginning at the end
-    nearer the boat, alternating from there (``nearest_first``); ``None`` keeps the fixed
-    order. ``depth_at(lat, lon)`` (metres, positive down, ``None`` off the grid) clips every
-    line to its longest run of water at least ``min_depth_m`` deep with ``shore_margin_m``
-    of such water to spare along the line at both ends (``clip_to_water``); ``None`` trusts
-    the polygon. ``navigable_at(lat, lon)`` (``demo_costmap.MapClearance.navigable_at``: the
-    costmap map nav2 plans on, with a clearance from its obstacles) clips every line again
-    to its longest run of navigable samples (``clip_to_map``), after the depth clip when
-    both are given; ``None`` skips it. Raises ``SectionError`` for a bad request or an area
-    that leaves this section no line.
+    ``navigable_at`` is given and ``weight_cells`` is true) whose lines turn a quarter from
+    cell to cell, the heading being that of the even cells. ``start`` is where the boat is
+    (lat, lon): the lines are then run from the end of the band nearer the boat, the first
+    line beginning at the end nearer the boat, alternating from there (``nearest_first``);
+    ``None`` keeps the fixed order. ``depth_at(lat, lon)`` (metres, positive down, ``None``
+    off the grid) clips every line to its longest run of water at least ``min_depth_m``
+    deep with ``shore_margin_m`` of such water to spare along the line at both ends
+    (``clip_to_water``), unless ``clip_to_depth`` is false; ``None`` trusts the polygon.
+    ``navigable_at(lat, lon)`` (``demo_costmap.MapClearance.navigable_at``: the costmap map
+    nav2 plans on, with a clearance from its obstacles) clips every line again to its longest
+    run of navigable samples (``clip_to_map``), after the depth clip when both are given,
+    unless ``clip_to_navigable`` is false; ``None`` skips it. With both clips off the lines are the
+    polygon's chords less ``edge_margin`` (with ``edge_margin`` 0, edge to edge), and
+    ``depth_at``/``navigable_at`` only weight the grid's cuts: avoiding the land the lines
+    then cross is the navigator's business. Raises ``SectionError`` for a bad request or an
+    area that leaves this section no line.
     """
     if count > MAX_BOATS:
         raise SectionError('%d sections; the limit is %d' % (count, MAX_BOATS))
@@ -645,7 +650,8 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
                 if depth is None or not depth >= min_depth_m:
                     return False
             return navigable_at is None or bool(navigable_at(lat, lon))
-        usable = water if depth_at is not None or navigable_at is not None else None
+        usable = water if weight_cells and (depth_at is not None or navigable_at is not None) \
+            else None
         cell, turns = grid_cell(rotated, index, count, step, usable)
         band_area = polygon_area(cell)
         if turns:
@@ -655,10 +661,12 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
         rotated = cell
         v_low, v_high = min(p[1] for p in cell), max(p[1] for p in cell)
     raw = band_lines(rotated, v_low, v_high, spacing, edge_margin, min_length)
-    if raw and depth_at is not None:
+    clips = (clip_to_depth and depth_at is not None,
+             clip_to_navigable and navigable_at is not None)
+    if raw and clips[0]:
         raw = clip_to_water(raw, lambda u, v: plane.to_latlon(*rotate((u, v), angle)),
                             depth_at, min_depth_m, shore_margin_m, min_length)
-    if raw and navigable_at is not None:
+    if raw and clips[1]:
         raw = clip_to_map(raw, lambda u, v: plane.to_latlon(*rotate((u, v), angle)),
                           navigable_at, min_length)
     if raw and start is not None:
@@ -667,8 +675,7 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
         raise SectionError('section %d of %d has no line: the area is too small for a spacing '
                            'of %g m and a minimum line length of %g m%s'
                            % (index + 1, count, spacing, min_length,
-                              ', or has no navigable water'
-                              if depth_at is not None or navigable_at is not None else ''))
+                              ', or has no navigable water' if any(clips) else ''))
     lines = []
     for line in raw:
         out = []

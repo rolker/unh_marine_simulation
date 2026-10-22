@@ -208,9 +208,10 @@ PLANNER_PLUGIN = 'nav2_navfn_planner::NavfnPlanner'
 #     which is every turn-around (the lines are 60 m apart). At the model's 30 deg/s cap the
 #     turn radius is speed / 0.52 rad/s: 38 m at 20 m/s (a U-turn of 76 m, wider than the
 #     60 m to the next line, so the boat would overshoot and S-turn back) and 11 m at 6 m/s,
-#     which fits. The 40 m edge_margin of the section planner (demo_watchdog) is the run-out
-#     that keeps that slowed turn inside the target area; nav2 plans the transit between the
-#     end of one line and the start of the next (NavFn, a straight path), the follower turns.
+#     which fits. The section planner's lines run to the edge of the target area
+#     (demo_watchdog edge_margin 0; it was a 40 m run-out that kept the slowed turn inside the
+#     area), so the turn is outside it; nav2 plans the transit between the end of one line
+#     and the start of the next (NavFn, around the land), the follower turns.
 #   FollowPath.max_yaw_rate pi -> 0.52 rad/s: the heading loop's clamp, the model's cap.
 #   FollowPath.pid.gain_ref_speed 0.0 (off) -> 2.75: Ben's cross-track gains were tuned at
 #     2.75 m/s; the schedule scales the crab angle by 2.75 / speed, so the same metre of
