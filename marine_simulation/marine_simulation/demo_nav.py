@@ -248,6 +248,23 @@ FOLLOW_PATH_DELTA = {
 }
 FOLLOW_PATH_PID_DELTA = {'gain_ref_speed': 2.75}
 XY_GOAL_TOLERANCE_M = 10.0
+# Survey lines end at an end gate (marine_nav_crabbing_path_follower::EndGateGoalChecker):
+# crossing the line through the line's end, square to it, within END_GATE_CORRIDOR_M of the
+# line counts as the line done, as well as the XY_GOAL_TOLERANCE_M radius. With the radius
+# alone, a boat that reached the end of a line more than 10 m to one side (the current under
+# a 35 m hull at 10 m/s) was past the end and never "at" it, and sat on a zero command
+# (2026-10-22). 30 m is half the 60 m line spacing: closer than that, the line is covered;
+# farther, the follower's stall detection ends the goal and the line is retried, then failed.
+# Transits keep the radius (general_goal_checker), since a transit has no line to gate.
+GENERAL_GOAL_CHECKER = 'general_goal_checker'
+END_GATE_GOAL_CHECKER = 'end_gate_goal_checker'
+END_GATE_CORRIDOR_M = 30.0
+END_GATE_PARAMETERS = {
+    'plugin': 'marine_nav_crabbing_path_follower::EndGateGoalChecker',
+    'corridor_half_width': END_GATE_CORRIDOR_M,
+    'xy_goal_tolerance': XY_GOAL_TOLERANCE_M,
+}
+NAVIGATOR = 'run_tasks'
 VELOCITY_SMOOTHER_DELTA = {
     'max_velocity': [SPEED_CHAIN_MPS, 0.0, MAX_YAW_RATE_RADS],
     'min_velocity': [-2.0, 0.0, -MAX_YAW_RATE_RADS],
@@ -302,7 +319,10 @@ def nav2_params(source: dict, map_yaml: str = '', ais: tuple = None) -> dict:
     ``GLOBAL_COSTMAP_SIZE_M`` square at ``GLOBAL_COSTMAP_RESOLUTION_M`` instead of 5000 m at
     1 m, the ``GridBased`` planner is ``PLANNER_PLUGIN``, and the speed chain is the demo's
     (``FOLLOW_PATH_DELTA``, ``FOLLOW_PATH_PID_DELTA``, ``XY_GOAL_TOLERANCE_M``,
-    ``VELOCITY_SMOOTHER_DELTA``; the reasoning is in the comment above them). Raises
+    ``VELOCITY_SMOOTHER_DELTA``; the reasoning is in the comment above them), and survey lines
+    end at the end gate (``END_GATE_PARAMETERS``) while transits keep the general goal
+    checker: both ids are set on the navigator, since with two goal checkers loaded an empty
+    id aborts the FollowPath goal. Raises
     ``ValueError`` when the source does not have the shape the delta needs, so a platform
     change cannot make it a silent no-op.
     """
@@ -384,6 +404,27 @@ def nav2_params(source: dict, map_yaml: str = '', ais: tuple = None) -> dict:
         raise ValueError('the nav2 parameters have a FollowPath.pid that is not a mapping')
     follow['pid'].update(FOLLOW_PATH_PID_DELTA)
     checker['xy_goal_tolerance'] = XY_GOAL_TOLERANCE_M
+    checkers = controller.get('goal_checker_plugins')
+    if not isinstance(checkers, list) or GENERAL_GOAL_CHECKER not in checkers:
+        raise ValueError('the nav2 parameters have no controller_server goal_checker_plugins '
+                         'list with %s' % GENERAL_GOAL_CHECKER)
+    if END_GATE_GOAL_CHECKER in checkers or END_GATE_GOAL_CHECKER in controller:
+        raise ValueError('the nav2 parameters already have a %s; the demo adds its own'
+                         % END_GATE_GOAL_CHECKER)
+    controller['goal_checker_plugins'] = list(checkers) + [END_GATE_GOAL_CHECKER]
+    controller[END_GATE_GOAL_CHECKER] = dict(END_GATE_PARAMETERS)
+    try:
+        navigator = params['bt_task_navigator']['ros__parameters']
+        if NAVIGATOR not in navigator.get('navigators', []):
+            raise KeyError('navigators')
+        run_tasks = navigator[NAVIGATOR]
+        if not isinstance(run_tasks, dict):
+            raise KeyError(NAVIGATOR)
+    except (KeyError, TypeError) as error:
+        raise ValueError('the nav2 parameters have no bt_task_navigator %s navigator (%s) '
+                         'to select the goal checkers on' % (NAVIGATOR, error)) from None
+    run_tasks['transit_goal_checker_id'] = GENERAL_GOAL_CHECKER
+    run_tasks['survey_line_goal_checker_id'] = END_GATE_GOAL_CHECKER
     try:
         smoother = params['velocity_smoother']['ros__parameters']
         for key in VELOCITY_SMOOTHER_DELTA:

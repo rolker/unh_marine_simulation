@@ -41,6 +41,9 @@ SOURCE = yaml.safe_load("""
 bt_task_navigator:
   ros__parameters:
     global_frame: <tf_prefix>/map
+    navigators: ["run_tasks"]
+    run_tasks:
+      plugin: "marine_nav_bt_task_navigator::TaskNavigator"
 local_costmap:
   local_costmap:
     ros__parameters:
@@ -68,6 +71,7 @@ planner_server:
 controller_server:
   ros__parameters:
     controller_frequency: 5.0
+    goal_checker_plugins: ["general_goal_checker"]
     general_goal_checker:
       stateful: true
       xy_goal_tolerance: 4.5
@@ -119,6 +123,11 @@ def test_everything_outside_the_delta_is_the_source():
     controller['FollowPath'].update(demo_nav.FOLLOW_PATH_DELTA)
     controller['FollowPath']['pid'].update(demo_nav.FOLLOW_PATH_PID_DELTA)
     controller['general_goal_checker']['xy_goal_tolerance'] = demo_nav.XY_GOAL_TOLERANCE_M
+    controller['goal_checker_plugins'] = ['general_goal_checker', 'end_gate_goal_checker']
+    controller['end_gate_goal_checker'] = demo_nav.END_GATE_PARAMETERS
+    expected['bt_task_navigator']['ros__parameters']['run_tasks'].update(
+        transit_goal_checker_id='general_goal_checker',
+        survey_line_goal_checker_id='end_gate_goal_checker')
     expected['velocity_smoother']['ros__parameters'].update(demo_nav.VELOCITY_SMOOTHER_DELTA)
     assert out == expected
 
@@ -602,3 +611,43 @@ def test_a_label_that_is_not_a_plain_name_is_refused(tmp_path, label):
     source.write_text(yaml.safe_dump(SOURCE))
     with pytest.raises(ValueError, match='label'):
         demo_nav.write_params(str(tmp_path), str(source), label=label)
+
+
+# -- survey lines end at the end gate, transits at the radius --------------------------------
+
+def test_survey_lines_end_at_the_end_gate_and_transits_keep_the_radius():
+    out = demo_nav.nav2_params(SOURCE)
+    controller = out['controller_server']['ros__parameters']
+    assert controller['goal_checker_plugins'] == ['general_goal_checker', 'end_gate_goal_checker']
+    gate = controller['end_gate_goal_checker']
+    assert gate['plugin'] == 'marine_nav_crabbing_path_follower::EndGateGoalChecker'
+    assert gate['xy_goal_tolerance'] == controller['general_goal_checker']['xy_goal_tolerance']
+    run_tasks = out['bt_task_navigator']['ros__parameters']['run_tasks']
+    # with two goal checkers an empty id aborts FollowPath: both are set
+    assert run_tasks['transit_goal_checker_id'] == 'general_goal_checker'
+    assert run_tasks['survey_line_goal_checker_id'] == 'end_gate_goal_checker'
+
+
+def test_the_end_gate_corridor_is_half_the_line_spacing():
+    import pathlib
+    params = yaml.safe_load((pathlib.Path(__file__).resolve().parents[1] / 'config' /
+                             'demo_params.yaml').read_text())
+    spacing = params['/**/demo_watchdog']['ros__parameters']['line_spacing']
+    assert demo_nav.END_GATE_CORRIDOR_M == pytest.approx(spacing / 2.0)
+
+
+@pytest.mark.parametrize('mutate, match', [
+    (lambda p: p['controller_server']['ros__parameters'].pop('goal_checker_plugins'),
+     'goal_checker_plugins'),
+    (lambda p: p['controller_server']['ros__parameters'].update(
+        goal_checker_plugins=['general_goal_checker', 'end_gate_goal_checker']),
+     'already have'),
+    (lambda p: p['bt_task_navigator']['ros__parameters'].pop('run_tasks'), 'run_tasks'),
+    (lambda p: p['bt_task_navigator']['ros__parameters'].update(navigators=['other']),
+     'run_tasks'),
+])
+def test_a_source_the_goal_checker_delta_cannot_apply_to_is_refused(mutate, match):
+    source = copy.deepcopy(SOURCE)
+    mutate(source)
+    with pytest.raises(ValueError, match=match):
+        demo_nav.nav2_params(source)
