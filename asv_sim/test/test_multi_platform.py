@@ -369,8 +369,26 @@ NO_NOISE = {'models.%s.%s_noise' % (m, k): 0.0
             for k in ('thrust', 'yaw_rate', 'drag')}
 
 
+# The demo's boats bounce (collision.boat_restitution); the blocking tests pin
+# the historical rule, restitution 0, which every other configuration keeps.
+BLOCKING = dict(NO_NOISE, **{'collision.boat_restitution': 0.0})
+
+
 @pytest.fixture
 def quiet_rig(tmp_path):
+    r = None
+    try:
+        r = Rig(tmp_path, BLOCKING)
+        r.wait_for_fixes()
+        yield r
+    finally:
+        if r is not None:
+            r.close()
+
+
+@pytest.fixture
+def bumper_rig(tmp_path):
+    """Run the node with the demo's contact settings as they are (bumpers)."""
     r = None
     try:
         r = Rig(tmp_path, NO_NOISE)
@@ -423,8 +441,32 @@ def test_a_boat_can_back_out_through_the_node(quiet_rig):
     assert after > before + 3.0
 
 
+def test_the_demo_boats_bounce_apart_through_the_node(bumper_rig):
+    rig = bumper_rig
+    assert rig.sim.collisions.boat_restitution == pytest.approx(0.7)
+    lat, lon = 43.0700, -70.7100
+    rig.set_pose('alpha', lat, lon, 90.0)
+    rig.set_pose('bravo', *_east_of(lat, lon, 14.0), 270.0)
+    # A short burst at each other, then both sticks released: they meet at
+    # several m/s and the hit throws them apart.
+    _drive_both(rig, 1.2, 1.0, 1.0)
+    _drive_both(rig, 2.0, 0.0, 0.0)
+    gap = _metres(rig.fresh_fix('alpha'), rig.fresh_fix('bravo'))
+    assert gap > 4.0 + 1.0, gap
+    assert rig.sim.collisions.bounces >= 1
+    events = {(e.platform, e.other) for e in rig.collisions}
+    assert events and events <= {('alpha', 'bravo'), ('bravo', 'alpha')}
+    assert all(e.closing_speed > 1.0 for e in rig.collisions)
+
+
 def _set(rig, name, value):
     return rig.sim.set_parameters([Parameter(name, value=value)])[0]
+
+
+def test_the_demo_contact_settings_reach_the_resolver(bumper_rig):
+    demo = yaml.safe_load(DEMO_CONFIG.read_text())['asv_sim']['ros__parameters']
+    for key in collision.SETTINGS:
+        assert getattr(bumper_rig.sim.collisions, key) == demo['collision.' + key], key
 
 
 def test_the_bounce_settings_are_declared_live_and_validated(tmp_path):
