@@ -54,6 +54,10 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_run_demo test/test_run_demo.py)
   ament_add_pytest_test(test_publish_survey_area test/test_publish_survey_area.py)
   ament_add_pytest_test(test_demo_boat_keeper test/test_demo_boat_keeper.py)
+  # these three ran only under plain pytest; two test_demo_cube tests had failed unseen
+  ament_add_pytest_test(test_demo_costmap test/test_demo_costmap.py)
+  ament_add_pytest_test(test_demo_cube test/test_demo_cube.py)
+  ament_add_pytest_test(test_install_demo_shortcut test/test_install_demo_shortcut.py)
 endif()
 
 ament_package()
