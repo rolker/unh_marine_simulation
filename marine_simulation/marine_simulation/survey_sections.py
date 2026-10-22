@@ -64,6 +64,10 @@ CLIP_STEP_M = 2.0
 
 # how the area is shared out (plan_section): parallel bands, or a checkerboard of cells
 LAYOUTS = ('bands', 'grid')
+# the grid's cuts measure surveyable water on lines this far apart, sampled this often along
+# them: coarse, since they only share the work out (the lines themselves clip at CLIP_STEP_M)
+GRID_WEIGHT_STEP_M = 20.0
+GRID_WEIGHT_SAMPLE_M = 10.0
 
 
 class SectionError(ValueError):
@@ -172,14 +176,19 @@ def covered_length(points: Sequence[Point], v: float) -> float:
 
 
 def band_edges(points: Sequence[Point], count: int, step: float,
-               weights: Optional[Sequence[float]] = None) -> List[float]:
+               weights: Optional[Sequence[float]] = None,
+               length_at: Optional[Callable[[float], float]] = None) -> List[float]:
     """
     Return the ``count + 1`` values of ``v`` that cut the polygon into bands of equal area.
 
     The covered length is integrated across ``v`` in steps of ``step`` metres and the cuts are
     interpolated where the running area reaches each equal share. ``weights`` (one per band)
-    makes the shares proportional to them instead.
+    makes the shares proportional to them instead. ``length_at(v)`` replaces the covered
+    length (``surveyable_length``: equal shares of water rather than of area).
     """
+    if length_at is None:
+        def length_at(v):
+            return covered_length(points, v)
     low = min(p[1] for p in points)
     high = max(p[1] for p in points)
     steps = max(1, int(math.ceil((high - low) / step)))
@@ -189,7 +198,7 @@ def band_edges(points: Sequence[Point], count: int, step: float,
     h = (high - low) / steps
     cumulative = [0.0]
     for k in range(steps):
-        cumulative.append(cumulative[-1] + covered_length(points, low + (k + 0.5) * h) * h)
+        cumulative.append(cumulative[-1] + length_at(low + (k + 0.5) * h) * h)
     total = cumulative[-1]
     if total <= 0.0:
         raise SectionError('the area has no extent')
@@ -275,6 +284,26 @@ def clip_band(points: Sequence[Point], v_low: float, v_high: float) -> List[Poin
     return clip(ring, lambda p: p[1] <= v_high, at(v_high)) if ring else []
 
 
+def surveyable_length(points: Sequence[Point], v: float,
+                      usable: Callable[[float, float], bool],
+                      sample: float = GRID_WEIGHT_SAMPLE_M) -> float:
+    """
+    Return how much of the line at ``v`` inside the polygon is ``usable(u, v)``, in metres.
+
+    Each inside segment is sampled at the middles of ``sample``-metre pieces; a usable sample
+    counts for its piece.
+    """
+    xs = crossings(points, v)
+    total = 0.0
+    for i in range(0, len(xs) - 1, 2):
+        span = xs[i + 1] - xs[i]
+        pieces = max(1, int(math.ceil(span / sample)))
+        piece = span / pieces
+        total += piece * sum(1 for k in range(pieces)
+                             if usable(xs[i] + (k + 0.5) * piece, v))
+    return total
+
+
 def grid_rows(count: int) -> List[int]:
     """Return the cells per row of the checkerboard for ``count`` boats (4: ``[2, 2]``)."""
     columns = int(math.ceil(math.sqrt(count)))
@@ -282,18 +311,30 @@ def grid_rows(count: int) -> List[int]:
     return [columns] * (rows - 1) + [count - columns * (rows - 1)]
 
 
-def grid_cell(rotated: Sequence[Point], index: int, count: int,
-              step: float) -> Tuple[List[Point], bool]:
+def grid_cell(rotated: Sequence[Point], index: int, count: int, step: float,
+              usable: Optional[Callable[[float, float], bool]] = None
+              ) -> Tuple[List[Point], bool]:
     """
     Return cell ``index`` of the checkerboard, in the frame of ``rotated``, and whether it turns.
 
     The rows are bands across ``v`` with areas in proportion to their cells, each row is cut
     along ``u`` into cells of equal area, so every cell has the same share; cells count along
-    the rows. A cell whose row and column add up to an odd number runs its lines square to the
-    rest (``True``): neighbours never share a direction.
+    the rows. ``usable(u, v)`` (in the frame of ``rotated``) makes the shares equal shares of
+    usable water instead (``surveyable_length``, measured every ``GRID_WEIGHT_STEP_M``): the
+    area's polygon takes in land and shallows, and an equal share of it left a corner cell a
+    single line (2026-10-22). A cell whose row and column add up to an odd number runs its
+    lines square to the rest (``True``): neighbours never share a direction.
     """
     rows = grid_rows(count)
-    edges = band_edges(rotated, len(rows), step, rows)
+    if usable is not None:
+        step = max(step, GRID_WEIGHT_STEP_M)
+
+    def water(ring, ok):
+        if usable is None:
+            return None
+        return lambda v: surveyable_length(ring, v, ok)
+
+    edges = band_edges(rotated, len(rows), step, rows, water(rotated, usable))
     row = 0
     while index >= sum(rows[:row + 1]):
         row += 1
@@ -303,7 +344,9 @@ def grid_cell(rotated: Sequence[Point], index: int, count: int,
         raise SectionError('row %d of the grid has no extent' % (row + 1))
     # a quarter turn makes u the band axis: (u, v) -> (-v, u)
     turned = [rotate(p, math.pi / 2.0) for p in strip]
-    cuts = band_edges(turned, rows[row], step)
+    cuts = band_edges(turned, rows[row], step, None, water(
+        turned, None if usable is None
+        else lambda u, v: usable(*rotate((u, v), -math.pi / 2.0))))
     cell = clip_band(turned, cuts[column], cuts[column + 1])
     if len(cell) < 3 or polygon_area(cell) <= 0.0:
         raise SectionError('cell %d of the grid has no extent' % (index + 1))
@@ -514,8 +557,9 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
     ``heading_deg`` is the compass heading of the survey lines; ``None`` picks the long side of
     the area's smallest bounding box. ``layout`` ``bands`` (the default) cuts the area across the
     lines into ``count`` bands of equal area; ``grid`` cuts it into a checkerboard of ``count``
-    cells of equal area (``grid_cell``) whose lines turn a quarter from cell to cell, the
-    heading being that of the even cells. ``start`` is where the boat is (lat, lon): the lines are
+    cells of equal area (``grid_cell``; of equal surveyable water when ``depth_at`` or
+    ``navigable_at`` is given) whose lines turn a quarter from cell to cell, the heading being
+    that of the even cells. ``start`` is where the boat is (lat, lon): the lines are
     then run from the end of the band nearer the boat, the first line beginning at the end
     nearer the boat, alternating from there (``nearest_first``); ``None`` keeps the fixed
     order. ``depth_at(lat, lon)`` (metres, positive down, ``None`` off the grid) clips every
@@ -571,7 +615,15 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
         band_area = sum(covered_length(rotated, v_low + (k + 0.5) * (v_high - v_low) / 50.0)
                         for k in range(50)) * (v_high - v_low) / 50.0
     else:
-        cell, turns = grid_cell(rotated, index, count, step)
+        def water(u, v):
+            lat, lon = plane.to_latlon(*rotate((u, v), angle))
+            if depth_at is not None:
+                depth = depth_at(lat, lon)
+                if depth is None or not depth >= min_depth_m:
+                    return False
+            return navigable_at is None or bool(navigable_at(lat, lon))
+        usable = water if depth_at is not None or navigable_at is not None else None
+        cell, turns = grid_cell(rotated, index, count, step, usable)
         band_area = polygon_area(cell)
         if turns:
             # the cell's lines run along the base frame's v: work in the frame turned with them

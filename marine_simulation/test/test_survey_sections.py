@@ -635,3 +635,32 @@ def test_clip_band_keeps_the_part_of_a_ring_between_two_values():
     ring = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
     assert ss.polygon_area(ss.clip_band(ring, 2.0, 5.0)) == pytest.approx(30.0)
     assert ss.clip_band(ring, 20.0, 30.0) == []
+
+
+def test_grid_cells_share_out_water_not_the_polygon():
+    # a 2 km square whose east third is land: an equal split of the polygon gives the east
+    # cells little water; weighted by water, every cell gets about a quarter of it
+    ring = square(side=2000.0)
+    plane = ss.LocalPlane(43.0, -70.7)
+
+    def depth_at(lat, lon):
+        x, _ = plane.to_xy(lat, lon)
+        return 10.0 if x < 1000.0 / 3.0 else -5.0
+
+    def water(section):
+        return sum(length_m(plane, a, b) for a, b in section.segments())
+
+    weighted = [ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, None, depth_at, 2.0, 0.0,
+                                None, 'grid') for i in range(4)]
+    amounts = [water(s) for s in weighted]
+    assert min(amounts) > 0.75 * max(amounts), amounts
+    plain = [ss.plan_section(ring, i, 4, 50.0, 0.0, 10.0, 0.0, layout='grid') for i in range(4)]
+    assert any(s.area_m2 == pytest.approx(ring_area, rel=0.05)
+               for s in plain for ring_area in [2000.0 * 2000.0 / 4.0])
+
+
+def test_surveyable_length_counts_only_the_usable_samples():
+    ring = [(0.0, 0.0), (100.0, 0.0), (100.0, 10.0), (0.0, 10.0)]
+    assert ss.surveyable_length(ring, 5.0, lambda u, v: True) == pytest.approx(100.0)
+    assert ss.surveyable_length(ring, 5.0, lambda u, v: u < 40.0) == pytest.approx(40.0)
+    assert ss.surveyable_length(ring, 50.0, lambda u, v: True) == 0.0
