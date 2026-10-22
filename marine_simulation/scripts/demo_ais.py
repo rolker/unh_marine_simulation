@@ -53,6 +53,7 @@ from geometry_msgs.msg import Point32, TwistWithCovarianceStamped
 from marine_ais_msgs.msg import AISContact
 from marine_simulation import ais_core
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, NavSatFix
@@ -167,8 +168,8 @@ def main(args=None):
     node = DemoAis()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass                    # SIGINT, or the SIGTERM launch sends on shutdown
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
