@@ -118,6 +118,13 @@ BOAT_NODES = (
 # the fused grid it publishes: what CAMP draws and the scorer scores.
 CUBE_NODE = demo_cube.CUBE_NODE_NAME
 GRID_TOPIC = demo_cube.GRID_TOPIC
+# Every boat publishes its soundings to the one fused CUBE's input, by design since the
+# CUBE was fused (2026-10-21), so that absolute topic is shared like /tf.
+SHARED_TOPICS = graph.SHARED_TOPICS | {demo_cube.SOUNDINGS_TOPIC}
+# The drive checks test isolation (one pad moves one boat), so the current, which moves
+# every boat, is switched off on asv_sim while they run and put back after: the demo's
+# tidal current (up to 5 m/s, 2026-10-21) drifted an idle boat 10 to 30 m in a check.
+CALM_WATER = {'environment.current.tidal.enabled': False, 'environment.current.speed': 0.0}
 # With navigation on, every boat also has these (relative to its namespace): mission_manager
 # and the nodes of ben_project11's nav2 bring-up (see marine_simulation.demo_nav).
 NAV_NODES = ('mission_manager', 'lifecycle_manager_navigation') + demo_nav.NAV2_SERVERS \
@@ -556,7 +563,7 @@ class SelfTest:
             self.spin(1.0)
         self.record('every boat publishes its %d frames' % len(BOAT_FRAMES), not missing,
                     'missing: %s' % ', '.join(missing) if missing else '')
-        problems = graph.run_checks(self.sampler, self.boats, tf_seconds)
+        problems = graph.run_checks(self.sampler, self.boats, tf_seconds, SHARED_TOPICS)
         self.record('graph: unique nodes, one TF parent per frame, no cross-boat topics',
                     not problems, '; '.join(problems))
 
@@ -588,10 +595,13 @@ class SelfTest:
         Drive all boats at once; every boat follows only its own pad.
 
         The first boat is left idle while the others run at full throttle, and every
-        other boat also steers, so one boat stays put, some bend and some run straight.
+        other moving boat also steers, so one boat stays put, some bend and some run
+        straight. The idle boat's neighbour in the start row runs straight: steered, it
+        circled into the idle boat, and since the boats bounce (bumper boats, 2026-10-22)
+        the ram knocked the idle boat 15 m, which read as a pad driving the wrong boat.
         """
         throttles = {b: 0.0 if i == 0 else 1.0 for i, b in enumerate(self.boats)}
-        steering = {b: 0.8 if i % 2 else 0.0 for i, b in enumerate(self.boats)}
+        steering = {b: 0.8 if i >= 2 and i % 2 == 0 else 0.0 for i, b in enumerate(self.boats)}
         commands = {b: (throttles[b], steering[b]) for b in self.boats}
         self.reset()
         p0 = self.positions()
@@ -908,6 +918,55 @@ class SelfTest:
                     'area_total %.0f m2' % assessed[-1].area_total if assessed
                     else 'no CoverageAssessment for it')
 
+    def set_asv_sim_parameters(self, values: dict, timeout: float = 10.0) -> dict:
+        """
+        Set ``values`` on /asv_sim and return what they were (to put back), or {} on failure.
+
+        A failure is recorded as a check, so a run whose water could not be calmed says why
+        its drive checks may see the current.
+        """
+        from rcl_interfaces.srv import GetParameters, SetParameters
+        from rclpy.parameter import Parameter, parameter_value_to_python
+        if not values:
+            return {}
+        getter = self.node.create_client(GetParameters, '/asv_sim/get_parameters')
+        setter = self.node.create_client(SetParameters, '/asv_sim/set_parameters')
+        try:
+            if not (getter.wait_for_service(timeout_sec=timeout)
+                    and setter.wait_for_service(timeout_sec=timeout)):
+                self.record('asv_sim parameters set for the drive checks', False,
+                            'no /asv_sim parameter services')
+                return {}
+            names = list(values)
+            future = getter.call_async(GetParameters.Request(names=names))
+            self._wait(future, timeout)
+            if future.result() is None:
+                self.record('asv_sim parameters set for the drive checks', False,
+                            'get_parameters timed out')
+                return {}
+            before = {n: parameter_value_to_python(v)
+                      for n, v in zip(names, future.result().values)}
+            request = SetParameters.Request(
+                parameters=[Parameter(n, value=v).to_parameter_msg() for n, v in values.items()])
+            future = setter.call_async(request)
+            self._wait(future, timeout)
+            ok = future.result() is not None and all(
+                r.successful for r in future.result().results)
+            if not ok:
+                self.record('asv_sim parameters set for the drive checks', False,
+                            'set_parameters failed for %s' % ', '.join(names))
+                return {}
+            return before
+        finally:
+            self.node.destroy_client(getter)
+            self.node.destroy_client(setter)
+
+    def _wait(self, future, timeout):
+        import rclpy
+        deadline = time.monotonic() + timeout
+        while not future.done() and time.monotonic() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.1)
+
     def reset(self):
         from std_msgs.msg import Bool
         for b in self.boats:
@@ -1073,8 +1132,12 @@ def main(argv=None):
                         else:
                             test.check_watchdog_attract(args.nav_seconds)
                     else:
-                        test.check_solo(args.drive_seconds)
-                        test.check_together(args.drive_seconds + 2.0)
+                        saved = test.set_asv_sim_parameters(CALM_WATER)
+                        try:
+                            test.check_solo(args.drive_seconds)
+                            test.check_together(args.drive_seconds + 2.0)
+                        finally:
+                            test.set_asv_sim_parameters(saved)
                         if args.nav:
                             test.check_nav_active('after start')
                             test.check_nav_mission(args.nav_seconds)
