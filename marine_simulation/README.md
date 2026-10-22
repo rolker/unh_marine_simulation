@@ -1072,11 +1072,23 @@ drives the boat:
 
 *Activity* of a Joy message is a button that is pressed or that changed since the previous message
 (a button counts whatever the learned rest state is, so one held while the pad appears takes the
-boat), an axis farther than `activity_threshold` (0.05) from its rest value, or an
-axis that moved more than that since the previous message. Rest is the first message after the
-pad appeared (so trigger rest values need no knowledge, and a pad that is merely plugged in does
-not take a boat); a pad that comes back within a minute keeps the rest state it had, so a stick
-held through a dropout is input, and `joy_linux` repeats an untouched pad at 10 Hz, so message times say
+boat), or a *counted* axis farther than `activity_threshold` (0.05) from its rest value or moved
+more than that since the previous message. The counted axes (`activity_axes`; empty, the
+watchdog's default, counts every axis) are the ones `joy_to_helm` drives with: the boats launch
+reads them from the `joy_to_helm` entry of `config/demo_params.yaml` and passes them, `[0, 1, 3,
+4]`, the two sticks. The triggers do not count: under `joy_linux` an xpad trigger reads 0.0 until
+it is first pressed and rests at +1.0 after, so once a visitor had squeezed one it sat 1.0 from
+the rest learned at start-up and kept its boat in `manual` all day (beluga, 2026-10-22). So a
+trigger press alone does not take a boat back from the survey either: the triggers drive
+nothing, and taking the boat would only stop it. Rest is the first message after the pad appeared
+(so a pad that is merely plugged in does not take a boat), and it heals: once the counted axes
+have been still (within `activity_threshold`) for `rest_relearn_s` (3 s), each of them within
+`rest_relearn_bound` (0.2) of centre takes its current value as its rest, so a worn stick that
+comes back to 0.08 hands over 3 s later than a clean one, while a stick held still farther out
+keeps its old rest and stays activity (a held stick keeps the boat the pad's; a stick held very
+gently, under 0.2, does hand over after 3 s plus `idle_timeout`). A pad that comes back within a
+minute keeps the rest state it had, so a stick held through a dropout is input, and `joy_linux`
+repeats an untouched pad at 10 Hz, so message times say
 nothing; only the content does. The pad's mode buttons stay inert (there is no `command_bridge`);
 `joy_to_helm` still turns the sticks into helm commands while the boat is `manual`.
 
