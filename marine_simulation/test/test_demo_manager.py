@@ -1357,6 +1357,32 @@ def test_main_runs_the_watchdog_by_default(run_manager_spy):
     assert spec.groups['boats'].arguments['enable_watchdog'].default == 'true'
 
 
+def test_ais_is_on_by_default_and_the_option_has_a_no_form():
+    parser = demo_manager.build_parser()
+    assert parser.parse_args([]).ais is True
+    assert parser.parse_args(['--no-ais']).ais is False
+    assert parser.parse_args(['--no-ais', '--ais']).ais is True
+
+
+def test_enable_ais_is_owned_by_the_manager_so_an_extra_one_is_refused(spec):
+    with pytest.raises(ValueError, match='set by the demo'):
+        demo_manager.boats_launch_arguments(
+            spec, ['enable_ais:=false'], ['boats', 'enable_ais'])
+
+
+def test_main_passes_no_ais_to_the_boats_group(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--nav', '--no-ais']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['boats'].arguments['enable_ais'].default == 'false'
+    assert spec.groups['boats'].arguments['enable_watchdog'].default == 'true'
+
+
+def test_main_runs_ais_by_default(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--nav']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['boats'].arguments['enable_ais'].default == 'true'
+
+
 def test_a_missing_fastdds_tool_is_refused_with_the_reason(monkeypatch):
     monkeypatch.setattr(demo_support.shutil, 'which', lambda name: None)
     with pytest.raises(ValueError, match='fastdds tool is not on the PATH'):

@@ -452,7 +452,8 @@ def test_nav2_sits_outside_the_boats_namespace_with_a_longer_bond_timeout(includ
 
 def test_the_nav2_parameter_file_is_written_with_the_demo_delta(
         tmp_path, no_host_checks, nav_state, included):
-    demo.launch_setup(_setup_context(tmp_path, enable_nav='true'))
+    # without AIS one file serves every boat (with it, one per boat: the AIS tests below)
+    demo.launch_setup(_setup_context(tmp_path, enable_nav='true', enable_ais='false'))
     written = sorted(nav_state.glob('nav2_params-*.yaml'))
     assert len(written) == 1
     params = yaml.safe_load(written[0].read_text())
@@ -886,6 +887,7 @@ def _setup_context(tmp_path, **overrides):
         'attitude_latency': '0.1',
         'lifecycle_guard': 'true',
         'enable_watchdog': 'true', 'idle_timeout': '', 'missing_pad_grace': '',
+        'enable_ais': 'true',
         'line_spacing': '',
         'charted_objects': 'false',
         'target_file': str(TARGET), 'costmap_min_depth': '2.0', 'costmap_margin': '30.0',
@@ -955,13 +957,13 @@ def test_every_boats_map_frame_is_anchored_at_the_targets_centre(tmp_path, no_ho
 
 
 def test_with_nav_the_costmap_map_is_built_once_from_the_grid_at_the_shared_origin(
-        tmp_path, no_host_checks, nav_state, monkeypatch, included):
+        tmp_path, no_host_checks, nav_state, monkeypatch, included, roster):
     written = []
     real = demo.demo_nav.write_params
 
-    def record(directory, source_file=None, map_yaml=''):
+    def record(directory, source_file=None, map_yaml='', **kw):
         written.append(map_yaml)
-        return real(directory, source_file, map_yaml)
+        return real(directory, source_file, map_yaml, **kw)
 
     monkeypatch.setattr(demo.demo_nav, 'write_params', record)
     monkeypatch.setattr(demo, 'require_package', lambda *a, **k: None)
@@ -976,7 +978,8 @@ def test_with_nav_the_costmap_map_is_built_once_from_the_grid_at_the_shared_orig
                   'resolution_m': demo.demo_nav.GLOBAL_COSTMAP_RESOLUTION_M,
                   'enc_dir': '',                 # charted_objects is off in this context
                   'enc_footprints': demo.demo_costmap.ENC_FOOTPRINTS}
-    assert written == [os.path.join(str(nav_state), 'costmap-stub.yaml')]
+    # one map, in the parameter file of every boat (one file each: AIS is on by default)
+    assert written == [os.path.join(str(nav_state), 'costmap-stub.yaml')] * len(roster)
 
 
 def test_with_nav_the_costmap_map_gets_the_charted_objects_the_boats_get(
@@ -1444,3 +1447,94 @@ def test_the_composed_nav2_needs_manda_coverage_and_the_container_packages(
     monkeypatch.setattr(demo, 'require_package', lambda package, hint: seen.append(package))
     demo.launch_setup(_setup_context(tmp_path, enable_nav='true'))
     assert {'manda_coverage', 'rclcpp_components'} <= set(seen)
+
+
+# -- the simulated AIS (scripts/demo_ais.py, marine_simulation.ais_core) --------------------
+
+
+def _ais_nodes(actions):
+    return [a for a in actions if isinstance(a, demo.Node) and a.node_executable == 'demo_ais.py']
+
+
+def _node_parameters(node):
+    from launch_ros.utilities import evaluate_parameters
+    (params,) = evaluate_parameters(LaunchContext(), node._Node__parameters)
+    return dict(params)
+
+
+def test_enable_ais_is_declared_and_on_by_default():
+    description = demo.generate_launch_description()
+    declared = {e.name: e for e in description.entities if hasattr(e, 'default_value')}
+    assert ''.join(t.text for t in declared['enable_ais'].default_value) == 'true'
+
+
+def test_with_nav_one_ais_node_reports_every_boat_by_its_roster_mmsi(
+        tmp_path, no_host_checks, nav_state, roster, included):
+    actions = demo.launch_setup(_setup_context(tmp_path, enable_nav='true'))
+    (node,) = _ais_nodes(actions)
+    assert node.node_package == 'marine_simulation' and node._Node__node_name == 'demo_ais'
+    params = _node_parameters(node)
+    assert list(params['boats']) == [b.name for b in roster]
+    assert list(params['mmsis']) == [demo.ais_core.mmsi(b.index) for b in roster]
+    assert (params['length'], params['beam']) == (35.0, 15.0)      # the stub model's hull
+
+
+def test_the_ais_node_sits_outside_every_boats_namespace():
+    boats = [demo.Boat('a', '', (0, 0, 0), 43.0, -70.0, 0.0, 0),
+             demo.Boat('b', '', (0, 0, 0), 43.0, -70.0, 0.0, 3)]
+    node = demo.ais_node(boats, (35.0, 15.0))
+    assert node._Node__node_namespace == '/demo'
+    assert list(_node_parameters(node)['mmsis']) == [900000001, 900000004]
+
+
+def test_a_subset_keeps_its_boats_roster_mmsis(
+        tmp_path, no_host_checks, nav_state, roster, included):
+    last = roster[-1]
+    actions = demo.launch_setup(_setup_context(tmp_path, enable_nav='true', boats=last.name))
+    params = _node_parameters(_ais_nodes(actions)[0])
+    assert (list(params['boats']), list(params['mmsis'])) == (
+        [last.name], [demo.ais_core.mmsi(last.index)])
+
+
+def test_no_ais_node_without_nav_or_with_the_flag_off(tmp_path, no_host_checks, nav_state,
+                                                      included):
+    assert _ais_nodes(demo.launch_setup(_setup_context(tmp_path))) == []
+    assert _ais_nodes(demo.launch_setup(_setup_context(
+        tmp_path, enable_nav='true', enable_ais='false'))) == []
+
+
+@pytest.mark.parametrize('value', ['ture', '', 'maybe'])
+def test_enable_ais_garbage_is_an_error_not_off(tmp_path, no_host_checks, value):
+    with pytest.raises(ValueError, match='enable_ais'):
+        demo.launch_setup(_setup_context(tmp_path, enable_ais=value))
+
+
+def test_with_ais_each_boat_runs_nav2_on_its_own_file_with_its_topic_and_mmsi(
+        tmp_path, no_host_checks, nav_state, roster, included):
+    demo.launch_setup(_setup_context(tmp_path, enable_nav='true', nav_composition='true'))
+    stacks = [a for _, f, a in included if f == 'demo_nav2_composed_launch.py']
+    assert [a['namespace'] for a in stacks] == [b.name for b in roster]
+    files = [a['params_file'] for a in stacks]
+    assert len(set(files)) == len(roster)
+    for boat, path in zip(roster, files):
+        assert pathlib.Path(path).name.startswith('nav2_params-%s-' % boat.name)
+        params = yaml.safe_load(open(path))
+        for costmap in ('local_costmap', 'global_costmap'):
+            node = params[costmap][costmap]['ros__parameters']
+            assert node['plugins'] == ['static_layer', 'ais_layer', 'inflation_layer']
+            assert node['ais_layer']['topic'] == '/%s/ais/contacts' % boat.name
+            assert node['ais_layer']['ignore_mmsis'] == [demo.ais_core.mmsi(boat.index)]
+
+
+def test_the_nodes_topics_and_the_layers_agree(tmp_path, no_host_checks, nav_state, roster,
+                                               included):
+    actions = demo.launch_setup(_setup_context(tmp_path, enable_nav='true'))
+    params = _node_parameters(_ais_nodes(actions)[0])
+    published = {demo.ais_core.contacts_topic(b) for b in params['boats']}
+    read = set()
+    for _, f, a in included:
+        if f == 'demo_nav2_composed_launch.py':
+            p = yaml.safe_load(open(a['params_file']))
+            read.add(p['global_costmap']['global_costmap']['ros__parameters'][
+                'ais_layer']['topic'])
+    assert published == read

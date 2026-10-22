@@ -73,6 +73,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 from launch_ros.utilities.evaluate_parameters import evaluate_parameter_dict
 # The roster lives in the package so the launch manager can import it too.
+from marine_simulation import ais_core
 from marine_simulation import demo_costmap
 from marine_simulation import demo_cube
 from marine_simulation import demo_nav
@@ -697,6 +698,47 @@ def nav_actions(boat: Boat, params_file: str, index: int = 0, shim: str = '',
     ])
 
 
+def ais_node(boats: Sequence[Boat], hull: Tuple[float, float]) -> Node:
+    """
+    Build the one simulated AIS node of the demo (``scripts/demo_ais.py``, ``/demo/demo_ais``).
+
+    It reports every boat that runs to every other one on ``/<boat>/ais/contacts``, which
+    each boat's AIS costmap layer reads (``demo_nav.nav2_params``); the MMSIs come from the
+    boats' roster positions (``ais_core.mmsis``), the same numbers the layers ignore as their
+    own. Outside every boat's namespace, like the CUBE: it belongs to no boat. Respawned like
+    the watchdog: a crash costs one report, and the layers dead-reckon through it.
+    """
+    numbers = ais_core.mmsis(boats)
+    return Node(
+        package='marine_simulation', executable='demo_ais.py', name='demo_ais',
+        namespace='/demo', emulate_tty=True, respawn=True, respawn_delay=2.0,
+        parameters=[{
+            'boats': [b.name for b in boats],
+            'mmsis': [numbers[b.name] for b in boats],
+            'length': float(hull[0]),
+            'beam': float(hull[1]),
+        }])
+
+
+def nav_parameter_files(boats: Sequence[Boat], directory: str, map_yaml: str,
+                        enable_ais: bool, write=None) -> Dict[str, str]:
+    """
+    Return ``{boat: nav2 parameter file}``: one shared file, or with ``enable_ais`` one each.
+
+    The AIS layer's topic and the MMSI it ignores are the boat's own, and neither bring-up
+    can fill a per-boat value into a shared file (they substitute ``<robot_namespace>`` and
+    ``<tf_prefix>`` only), so with AIS every boat gets its own file.
+    """
+    write = write or demo_nav.write_params
+    if not enable_ais:
+        shared = write(directory, map_yaml=map_yaml)
+        return {b.name: shared for b in boats}
+    numbers = ais_core.mmsis(boats)
+    return {b.name: write(directory, map_yaml=map_yaml,
+                          ais=(ais_core.contacts_topic(b.name), numbers[b.name]), label=b.name)
+            for b in boats}
+
+
 def resolve_mbes_grid(requested: str, env, demo_grid: str, chart_grid: str) -> Tuple[str, str]:
     """
     Choose the ground-truth grid and say why (``demo_costmap.resolve_grid``).
@@ -751,6 +793,7 @@ def launch_setup(context, *args, **kwargs):
     enable_nav = parse_bool(arg('enable_nav'), 'enable_nav')
     nav_composition = parse_bool(arg('nav_composition'), 'nav_composition')
     enable_watchdog = parse_bool(arg('enable_watchdog'), 'enable_watchdog')
+    enable_ais = parse_bool(arg('enable_ais'), 'enable_ais')
     enable_joysticks = parse_bool(arg('enable_joysticks'), 'enable_joysticks')
     lifecycle_guard = parse_bool(arg('lifecycle_guard'), 'lifecycle_guard')
 
@@ -809,7 +852,7 @@ def launch_setup(context, *args, **kwargs):
     current_speed = parse_float(arg('current_speed'), 'current_speed', low=0.0)
     check_datum_grids()
 
-    nav_params = None
+    nav_params = {}
     map_yaml = ''
     if enable_nav:
         for package in ('mission_manager', 'ben_project11', 'nav2_bringup', 'manda_coverage',
@@ -846,7 +889,8 @@ def launch_setup(context, *args, **kwargs):
             min_depth_m=costmap_min_depth, margin_m=costmap_margin,
             resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M, enc_dir=enc_dir,
             enc_footprints=demo_costmap.ENC_FOOTPRINTS)
-        nav_params = demo_nav.write_params(nav_dir, map_yaml=map_yaml)
+        # with AIS one file per boat (its own contacts topic and MMSI), else one for all
+        nav_params = nav_parameter_files(boats, nav_dir, map_yaml, enable_ais)
         settings['costmap_yaml'] = map_yaml      # the watchdogs clip their lines to it
 
     actions = [
@@ -864,8 +908,11 @@ def launch_setup(context, *args, **kwargs):
     actions.extend(boat_actions(b, joysticks.get(b.name), settings, (i, len(boats)))
                    for i, b in enumerate(boats))
     if enable_nav:
-        actions.extend(nav_actions(b, nav_params, i, shim, nav_composition, map_yaml)
+        actions.extend(nav_actions(b, nav_params[b.name], i, shim, nav_composition, map_yaml)
                        for i, b in enumerate(boats))
+        if enable_ais:
+            # the other boats as AIS targets, for the AIS layer of every boat's costmaps
+            actions.append(ais_node(boats, settings['hull']))
     if lifecycle_guard:
         executable = os.path.join(get_package_prefix('launch_manager_proto'), 'lib',
                                   'launch_manager_proto', 'launch_manager_proto')
@@ -920,6 +967,12 @@ def generate_launch_description():
         declare('enable_watchdog', TextSubstitution(text='true'),
                 'With enable_nav, run the watchdog of each boat: an idle or pad-less boat '
                 'surveys its own section of the target area. Ignored without enable_nav.'),
+        declare('enable_ais', TextSubstitution(text='true'),
+                'With enable_nav: every boat sees the others as simulated AIS targets (one '
+                'node, scripts/demo_ais.py, reporting the navigation of each boat every 2 s on '
+                '/<boat>/ais/contacts of the others) and both of its nav2 costmaps avoid them '
+                '(an ais_layer::AISLayer, marine_simulation.demo_nav). Ignored without '
+                'enable_nav.'),
         declare('idle_timeout', TextSubstitution(text=''),
                 'Watchdog: seconds without pad activity before the boat surveys by itself. '
                 'Empty: the demo value in config/demo_params.yaml.'),
