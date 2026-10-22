@@ -54,6 +54,7 @@ CONFIG = PACKAGE / 'config' / 'demo_manager.yaml'
 SHIPPED_PERSPECTIVE = PACKAGE / 'config' / 'demo.perspective'
 ROSTER = PACKAGE / 'config' / 'demo_roster.yaml'
 POLYGON = PACKAGE / 'config' / 'demo_target_polygon_camp.json'
+RECORD_CONFIG = PACKAGE / 'config' / 'demo_record.yaml'
 _spec = importlib.util.spec_from_file_location('demo_manager', SCRIPT)
 demo_manager = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(demo_manager)
@@ -80,12 +81,12 @@ def spec():
 def test_the_shipped_configuration_loads_with_the_roster(spec):
     assert spec.name == 'demo_manager' and spec.default_profile == 'demo'
     assert spec.exit_when_all_stopped
-    assert set(spec.groups) == {'discovery', 'nav_map', 'boats', 'cube', 'camp', 'scorer',
-                                'target_area', 'keeper', 'layout', 'rqt'}
-    assert spec.profiles['demo'] == ['discovery', 'cube', 'nav_map', 'boats', 'camp', 'scorer',
-                                     'target_area', 'keeper', 'layout', 'rqt']
-    assert spec.profiles['headless'] == ['discovery', 'cube', 'nav_map', 'boats', 'scorer',
-                                         'target_area', 'keeper']
+    assert set(spec.groups) == {'discovery', 'record', 'nav_map', 'boats', 'cube', 'camp',
+                                'scorer', 'target_area', 'keeper', 'layout', 'rqt'}
+    assert spec.profiles['demo'] == ['discovery', 'record', 'cube', 'nav_map', 'boats', 'camp',
+                                     'scorer', 'target_area', 'keeper', 'layout', 'rqt']
+    assert spec.profiles['headless'] == ['discovery', 'record', 'cube', 'nav_map', 'boats',
+                                         'scorer', 'target_area', 'keeper']
     assert spec.profiles['boats'] == ['discovery', 'cube', 'nav_map', 'boats']
 
 
@@ -654,6 +655,9 @@ def run_manager_spy(monkeypatch, tmp_path, held_locks):
     monkeypatch.setattr(demo_support, 'running_camp_pids', lambda *a, **k: [])
     # the real clean would run fastdds on this computer's /dev/shm
     monkeypatch.setattr(demo_support, 'clean_shared_memory', lambda: 'shared memory: (test)')
+    # the recording configuration of this source tree (the installed one may be older);
+    # the log root is the conftest's temporary one
+    monkeypatch.setattr(demo_manager, 'default_record_config', lambda share: str(RECORD_CONFIG))
     return seen
 
 
@@ -689,8 +693,8 @@ def test_the_default_demo_starts_every_part_with_the_installed_files(run_manager
     assert demo_manager.main(['--no-joysticks']) == 0
     (spec,) = run_manager_spy
     assert spec.default_profile == 'demo'
-    assert spec.profiles['demo'] == ['cube', 'boats', 'camp', 'scorer', 'target_area', 'keeper',
-                                     'layout', 'rqt']
+    assert spec.profiles['demo'] == ['record', 'cube', 'boats', 'camp', 'scorer', 'target_area',
+                                     'keeper', 'layout', 'rqt']
     assert 'discovery' not in spec.groups       # peer to peer unless --discovery-server
     assert 'nav_map' not in spec.groups         # no costmaps without --nav
     share = pathlib.Path(get_package_share_directory('marine_simulation'), 'config')
@@ -717,16 +721,16 @@ def test_no_layout_takes_the_placement_out_of_every_profile(run_manager_spy):
     assert demo_manager.main(['--no-joysticks', '--no-layout']) == 0
     (spec,) = run_manager_spy
     assert all('layout' not in members for members in spec.profiles.values())
-    assert spec.profiles['demo'] == ['cube', 'boats', 'camp', 'scorer', 'target_area', 'keeper',
-                                     'rqt']
+    assert spec.profiles['demo'] == ['record', 'cube', 'boats', 'camp', 'scorer', 'target_area',
+                                     'keeper', 'rqt']
 
 
 def test_no_keeper_takes_the_boat_keeper_out_of_every_profile(run_manager_spy):
     assert demo_manager.main(['--no-joysticks', '--no-keeper']) == 0
     (spec,) = run_manager_spy
     assert all('keeper' not in members for members in spec.profiles.values())
-    assert spec.profiles['demo'] == ['cube', 'boats', 'camp', 'scorer', 'target_area', 'layout',
-                                     'rqt']
+    assert spec.profiles['demo'] == ['record', 'cube', 'boats', 'camp', 'scorer', 'target_area',
+                                     'layout', 'rqt']
 
 
 def test_the_layout_and_no_layout_switches_exclude_each_other(run_manager_spy, capsys):
@@ -1395,3 +1399,132 @@ def test_a_super_client_exported_in_the_callers_shell_does_not_reach_the_groups(
     assert demo_manager.main(['--no-joysticks', '--discovery-server']) == 0
     assert environments == [{'ROS_SUPER_CLIENT': 'TRUE'}]
     assert 'ROS_SUPER_CLIENT' not in os.environ
+
+
+# -- the recording (record group) ---------------------------------------------------------------
+
+def test_the_record_group_needs_nothing_follows_camp_and_is_never_restarted(spec):
+    group = spec.groups['record']
+    assert group.package == 'marine_simulation' and group.file == 'demo_record_launch.py'
+    assert group.requires == ['discovery'] and group.follows == ['camp']
+    assert group.restart == 'never'
+    assert group.lifecycle is None or not group.lifecycle.nodes
+    assert not group.ready_nodes
+    # nothing waits for it or stops with it
+    for other in spec.groups.values():
+        assert 'record' not in other.requires and 'record' not in other.follows
+    assert 'record' not in spec.profiles['boats']       # the self-test's boats-only profile
+
+
+def test_every_run_is_recorded_into_a_new_run_directory_by_default(run_manager_spy, capsys):
+    root = pathlib.Path(os.environ['DEMO_LOG_ROOT'])
+    assert demo_manager.main(['--no-joysticks']) == 0
+    (spec,) = run_manager_spy
+    assert 'record' in spec.profiles['demo']
+    (run,) = list(root.iterdir())
+    assert re.fullmatch(r'\d{8}-\d{6}', run.name)
+    arguments = spec.groups['record'].arguments
+    assert arguments['run_dir'].default == str(run)
+    assert arguments['record_config'].default == str(RECORD_CONFIG)
+    assert arguments['boats'].default == '' and arguments['roster_file'].default.endswith(
+        'demo_roster.yaml')
+    assert list(run.iterdir()) == []            # the bag is made by the recorder
+    err = capsys.readouterr().err
+    assert 'Free disk space for the recording' in err and 'Recording into %s/bag' % run in err
+
+
+def test_the_run_directory_of_run_demo_is_used(run_manager_spy, monkeypatch, tmp_path):
+    run = tmp_path / 'logs' / '20261023-100000'
+    run.mkdir(parents=True)
+    (run / 'console.log').write_text('the console\n')
+    monkeypatch.setenv('DEMO_RUN_DIR', str(run))
+    assert demo_manager.main(['--no-joysticks']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['record'].arguments['run_dir'].default == str(run)
+    assert (run / 'console.log').read_text() == 'the console\n'
+    assert list(pathlib.Path(os.environ['DEMO_LOG_ROOT']).iterdir()) == []
+
+
+def test_run_dir_on_the_command_line_wins_and_is_made_when_missing(
+        run_manager_spy, tmp_path, monkeypatch):
+    monkeypatch.setenv('DEMO_RUN_DIR', str(tmp_path / 'from_env'))
+    assert demo_manager.main(['--no-joysticks', '--run-dir', str(tmp_path / 'mine')]) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['record'].arguments['run_dir'].default == str(tmp_path / 'mine')
+    assert (tmp_path / 'mine').is_dir() and not (tmp_path / 'from_env').exists()
+
+
+def test_no_record_takes_the_recorder_out_and_makes_nothing(run_manager_spy, capsys):
+    assert demo_manager.main(['--no-joysticks', '--no-record']) == 0
+    (spec,) = run_manager_spy
+    assert all('record' not in members for members in spec.profiles.values())
+    assert list(pathlib.Path(os.environ['DEMO_LOG_ROOT']).iterdir()) == []
+    assert 'Recording is off (--no-record)' in capsys.readouterr().err
+
+
+def test_record_after_no_record_records_again(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--no-record', '--record']) == 0
+    (spec,) = run_manager_spy
+    assert 'record' in spec.profiles['demo']
+
+
+def test_too_little_free_disk_runs_the_demo_without_recording(run_manager_spy, monkeypatch,
+                                                              capsys):
+    from marine_simulation import demo_record
+    monkeypatch.setattr(demo_record, 'check_free_space', lambda path, gb, **kw: (
+        False, 'only 1.0 GB free on the disk of %s, less than the %g GB the recording needs: '
+               'NOT RECORDING (the demo runs)' % (path, gb)))
+    assert demo_manager.main(['--no-joysticks']) == 0         # the demo starts
+    (spec,) = run_manager_spy
+    assert all('record' not in members for members in spec.profiles.values())
+    assert 'camp' in spec.profiles['demo'] and 'boats' in spec.profiles['demo']
+    assert list(pathlib.Path(os.environ['DEMO_LOG_ROOT']).iterdir()) == []
+    err = capsys.readouterr().err
+    assert 'WARNING: only 1.0 GB free' in err and 'than the 5 GB' in err
+
+
+def test_the_free_disk_threshold_can_be_given(run_manager_spy, monkeypatch):
+    from marine_simulation import demo_record
+    seen = []
+    monkeypatch.setattr(demo_record, 'check_free_space',
+                        lambda path, gb, **kw: (seen.append(gb), (True, 'free'))[1])
+    assert demo_manager.main(['--no-joysticks', '--record-min-free-gb', '50']) == 0
+    (spec,) = run_manager_spy
+    assert seen == [50.0]
+    assert spec.groups['record'].arguments['min_free_gb'].default == '50.0'
+
+
+def test_a_broken_recording_configuration_never_stops_the_demo(run_manager_spy, tmp_path,
+                                                               capsys):
+    bad = tmp_path / 'record.yaml'
+    bad.write_text('record: {per_boat: [/joy]}\n')
+    assert demo_manager.main(['--no-joysticks', '--record-config', str(bad)]) == 0
+    (spec,) = run_manager_spy
+    assert 'record' not in spec.profiles['demo'] and 'camp' in spec.profiles['demo']
+    assert 'WARNING: NOT RECORDING: the recording configuration' in capsys.readouterr().err
+
+
+def test_a_run_directory_that_cannot_be_made_never_stops_the_demo(
+        run_manager_spy, tmp_path, monkeypatch, capsys):
+    blocker = tmp_path / 'a_file'
+    blocker.write_text('x')
+    monkeypatch.setenv('DEMO_LOG_ROOT', str(blocker / 'logs'))
+    assert demo_manager.main(['--no-joysticks']) == 0
+    (spec,) = run_manager_spy
+    assert 'record' not in spec.profiles['demo']
+    assert 'WARNING: NOT RECORDING' in capsys.readouterr().err
+    assert blocker.read_text() == 'x'
+
+
+def test_the_boats_profile_does_not_record(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--profile', 'boats']) == 0
+    (spec,) = run_manager_spy
+    assert 'record' not in spec.profiles['boats']
+    assert list(pathlib.Path(os.environ['DEMO_LOG_ROOT']).iterdir()) == []
+
+
+def test_the_headless_profile_records(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--profile', 'headless']) == 0
+    (spec,) = run_manager_spy
+    assert 'record' in spec.profiles['headless']
+    assert len(list(pathlib.Path(os.environ['DEMO_LOG_ROOT']).iterdir())) == 1

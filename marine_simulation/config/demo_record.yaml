@@ -1,0 +1,99 @@
+# What the demo records on every run (the manager's record group, scripts/demo_record.py).
+#
+# A record of how visitors used the demo (the pads, who drove, where the boats went) and the
+# data to troubleshoot it after the fact: gamepad inputs and simulator state only. There are
+# no cameras or microphones in the demo; nothing about a person is recorded but what their
+# pad sent. Written to ~/data/logs/demo/<YYYYMMDD-HHMMSS>/bag/ (the README has the layout).
+#
+# Every pattern is a regular expression matched against the WHOLE topic name (it is anchored
+# with ^...$ when the recording starts). In per_boat, {boat} is replaced by each boat of the
+# run (from the roster: no boat name is written here). Write them in the subset Python and
+# C++ std::regex (ECMAScript) read alike: ( ) | ? * + [ ] and backslash escapes; no (?P<..>).
+# test/test_demo_record.py checks this file against a topic list captured from a live demo
+# (test/fixtures/demo_topics_4boats_nav.txt), including what must NOT be recorded.
+#
+# Rates below were measured on the running four-boat demo with --nav on pickerel, 2026-10-22
+# (60 s, serialized bytes; B/s is per boat for per_boat entries).
+record:
+  # a new MCAP file every 10 minutes: a crash loses only the last seconds of the last file
+  split_seconds: 600
+  # below this much free space on the disk of ~/data/logs the demo runs without recording
+  min_free_gb: 5
+  # rosbag2 MCAP preset: zstd compression of each chunk inside the file (readable as is, no
+  # compression pass when the recording stops, a cut-short file keeps all but its last
+  # seconds: about 3 s measured after a SIGKILL)
+  storage_preset: zstd_fast
+
+  per_boat:
+    # the gamepad: what the visitor did (joy_linux, 10 Hz repeat at rest, ~50-110 Hz in use;
+    # ~10 kB/s)
+    - '/{boat}/joy'
+    # who drives: the helm manager's mode and its per-mode flags (on change only)
+    - '/{boat}/piloting_mode'
+    - '/{boat}/piloting_mode/(autonomous|manual|standby)/active'
+    # the joystick watchdog's state (latched, ~1 Hz, ~330 B)
+    - '/{boat}/demo_watchdog/state'
+    # navigation as the boat sees it (10 Hz each, ~8.4 kB/s together)
+    - '/{boat}/sensors/nav/(position|orientation|velocity)'
+    # the simulator's true pose (30 Hz, 2.7 kB/s)
+    - '/{boat}/sim/truth_pose'
+    # what reaches the simulated engine (Float32, at the helm's rate, ~1.6 kB/s together)
+    - '/{boat}/control/(throttle|rudder)'
+    # the helm manager's output and the autonomy's commands into it (nav2's cmd_vel_nav,
+    # the smoothed autonomous cmd_vel, the autonomous helm; up to ~3 kB/s together)
+    - '/{boat}/marine/control/(helm|cmd_vel)'
+    - '/{boat}/cmd_vel_nav'
+    - '/{boat}/piloting_mode/autonomous/(cmd_vel|helm)'
+    # the mission: task status, the mission manager's status, the commands sent to it (the
+    # watchdog's clear_tasks and sections), commands from the pad's buttons (small, ~2 Hz)
+    - '/{boat}/marine/status/(mission_tasks|mission_manager)'
+    - '/{boat}/marine/(mission_manager/command|send_command)'
+    # the path controller's cross-track PID state (~2 Hz in autonomy, 116 B)
+    - '/{boat}/FollowPath/pid/pid_state'
+    - '/{boat}/collision_monitor_state'
+    # the global plan of a transit: ~30 kB, but only when a plan is made (~0.02 Hz); the
+    # controller's copy at ~2 Hz (received_global_plan, 55 kB/s) is NOT recorded
+    - '/{boat}/plan'
+    # the other boats as AIS contacts (1.5 Hz, 1.2 kB/s)
+    - '/{boat}/ais/contacts'
+    # asv_sim: a reset of this boat (the keeper's, the watchdog's) and the dynamics worth
+    # having (Float64 at 30 Hz, 350 B/s each)
+    - '/asv_sim/{boat}/sim_reset'
+    - '/asv_sim/{boat}/diagnostics/(throttle|rudder|rpm|drift_angle|sway|tide|current_speed|current_direction)'
+    # every lifecycle transition of the boat's nodes (rare; nav2's, the sonar's, the helm's)
+    - '/{boat}/(.+/)?transition_event'
+
+  global:
+    # every node's log: the most useful topic for troubleshooting (~0.4 kB/s, bursts)
+    - '/rosout'
+    # TF: only the static tree. /tf is 167 Hz and ~43 kB/s, about a quarter of what this
+    # list would record with it, and most of it is the URDF's jet drive and sonar ram joints;
+    # the boats' poses are recorded above (truth 30 Hz, nav 10 Hz), and the map frames are
+    # fixed (every boat's map origin is the target area's centre).
+    - '/tf_static'
+    # simulator: contacts with the shore, piers and other boats; the tide; a reset of all
+    - '/asv_sim/collisions'
+    - '/asv_sim/environment/tide_level'
+    - '/asv_sim/sim_reset'
+    # the target area (latched) and the scorer's assessment (latched, ~1 Hz, 0.4 kB);
+    # its coverage_grid is a grid and is not recorded
+    - '/survey_area'
+    - '/coverage_assessment'
+    # the launch manager: its status (JSON, 1 Hz, 8 kB, compresses well) and its commands
+    - '/demo_manager/(status|command)'
+    # node health (nav2's lifecycle manager, the joystick drivers; ~8 Hz, 2.5 kB/s)
+    - '/diagnostics'
+    # every lifecycle transition of the demo's shared nodes (rare): the scorer, the CUBE,
+    # the costmaps' map server
+    - '/coverage_assessment/transition_event'
+    - '/demo/(.+/)?transition_event'
+
+  # Never recorded, whatever an include pattern says (rosbag2 --exclude-regex, searched in the
+  # name): costmaps and their layers, maps, grids and tiles, soundings, detections, point
+  # clouds, scans, images, markers and visualization, smoothed and received plans, paths and
+  # trajectories. Written against the last part of the name, so a small topic of a big
+  # node (its lifecycle transition_event) is still recorded.
+  exclude:
+    - '(costmap|_layer)(_raw)?(_updates)?$|map$|grid$|tiles$|catalog$|_requests$'
+    - 'soundings$|detections$|points$|pointcloud$|/scan$|image|camera|marker|visuali[sz]ation'
+    - 'display$|plan_smoothed$|received_global_plan$|path$|trajectory$|sonar_info$'
