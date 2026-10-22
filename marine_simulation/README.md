@@ -557,6 +557,7 @@ The venue is Portsmouth Harbour. The simulated multibeams sample the demo truth 
 | `enable_joysticks` | `true` | Start a `joy_linux` driver per boat. `joy_to_helm` runs either way, so `sensor_msgs/Joy` on `<boat>/joy` drives the boat. |
 | `enable_nav` | `false` | Run the navigation stack on every boat: `mission_manager` and the real `ben_project11` nav2 bring-up. See [The navigation stack](#the-navigation-stack). |
 | `nav_composition` | `true` | With `enable_nav`: compose each boat's nav2 servers into one container (`demo_nav2_composed_launch.py`) instead of one process per server (`ben_project11`'s bring-up with `use_composition: False`, as on the boat). |
+| `enable_ais` | `true` | With `enable_nav`: the boats see each other as simulated AIS targets (`/demo/demo_ais`) in both costmaps of every boat (`ais_layer`); planned transits go around them, survey lines do not. See [The boats see each other: simulated AIS](#the-boats-see-each-other-simulated-ais). |
 | `charted_objects` | `true` | The piers, pontoons, piles, buoys, beacons, rocks and wrecks of the ENC cells installed with `asv_sim` (`share/asv_sim/enc`) block the boats; `false` leaves them out. |
 | `tide_speed_factor` | `248` | Multiplier on the tidal constituent speeds. 248 = one M2 cycle every 3.0 minutes (M2 is 28.984 degrees per hour, a 745.2 minute cycle; 745.2 / 248 = 3.005 min), so an audience sees a whole tide; 10 = about 75 minutes; 1 = real time; 0 = a frozen tide. A 3 minute tide floods and dries the flats of the truth grid in that rhythm (a boat grounds where depth plus tide is under its draft); the boat keeper and the joystick watchdog do not look at the tide; the rqt tide panel shows the cycle. |
 | `current_speed` | `0.0` | Water current in m/s. `asv_sim` itself defaults to 1.0 m/s toward 090, which drifts an undriven boat east at about 2 knots. |
@@ -912,11 +913,89 @@ x 60 beams x 4 boats into one CUBE) and `asv_sim`'s `update_rate` (30 Hz in `dem
 with its `nav_update_divisor`. Measure before turning any of them: the first one to try is
 the global costmap's publish rate, the last the controller's.
 
+### The boats see each other: simulated AIS
+
+With `enable_nav`, the boats launch also runs one node for every boat, `/demo/demo_ais`
+(`scripts/demo_ais.py`; switch it off with `enable_ais:=false` on the boats launch, `--no-ais`
+on `demo_manager.py` or `run_demo.sh`; it does nothing without nav). It reads each boat's own
+navigation, the noisy fixes the rest of the stack sees (`/<boat>/sensors/nav/position`,
+`orientation`, `velocity`, 10 Hz from `asv_sim`; never `sim/truth_pose`), and every 2 s
+publishes each boat as a `marine_ais_msgs/AISContact` on `/<other>/ais/contacts` of every
+other boat, never on its own. Both costmaps of every boat read their topic through an
+`ais_layer::AISLayer` (`ais_layer`), so the planner routes around the other boats as it would
+around AIS traffic.
+
+- **Rate.** 2 s (`report_period`), what ITU-R M.1371 has a class A ship send above 23 knots,
+  and from 14 knots while it changes course: the boats survey at 10 m/s (19 kn, turning at
+  every line end) and are driven up to 40 m/s by hand. The layer dead-reckons each contact
+  from its last report along its velocity and paints the swept corridor, so at 10 m/s a
+  report is at most 20 m behind the boat.
+- **MMSIs.** `900000001` and up, one per roster position (`ais_core.mmsi`: 900000000 + 1 +
+  the boat's index in `demo_roster.yaml`), so a boat keeps its number when `--boats` runs a
+  subset. No real ship has a 9xxxxxxxx MMSI (ship MMSIs start with their flag's MID, 201 to
+  775), so these cannot be mistaken for traffic. The node logs them at start.
+- **What a contact holds** (`marine_simulation/ais_core.py`, filled the way `marine_ais_tools`'
+  parser and tracker fill a real one): `header.stamp` = the stamp of the position fix it
+  carries (the layer's age, dead reckoning and expiry run from it), `position_message_id` 1
+  (class A), latitude and longitude (altitude NaN, as AIS has none), the heading as an ENU yaw
+  quaternion with the tracker's 5 degree sigma in `covariance[35]`, the tracker's 5 m position
+  sigma, SOG/COG as an ENU velocity in m/s (`twist.twist.linear`, x east, y north: the layer
+  adds it to the position in the costmap frame `<boat>/map_tide`, whose axes are east and
+  north; checked on the live tree, `earth -> <boat>/map_tide` is the local ENU rotation),
+  navigational status 0 (under way, so it is dead-reckoned), and the hull: a 35 m x 15 m
+  `footprint` about the reported position (the hull's centre, where `asv_sim` centres its
+  collision capsule; read from `models.demo.length`/`beam` of `asv_sim/config/demo.yaml`,
+  like CAMP's outline) and the same size as AIS dimensions (A/B/C/D 18/17/8/7). A boat whose
+  fix is older than 5 s (`max_fix_age`) is not reported, and a missing velocity or heading is
+  sent as unknown (NaN, the unknown variance), as the parser does.
+- **The layer** (`demo_nav.AIS_LAYER_PARAMETERS`) sits between the static layer and inflation
+  in both costmaps (`static_layer`, `ais_layer`, `inflation_layer`), with bizzyboat's field
+  values (`bizzyboat_project11/config/nav2_overlay.yaml`, whose comments give the reasons):
+  `contact_cost` 252, `envelope_edge_cost` 1, `unknown_speed` 1.0, `max_envelope` 40.0; plus
+  the demo's own: `max_age_class_a` 30 s and `max_prediction_time` 30 s (90 s and 120 s by
+  default: a boat whose reports stop would leave a dead-reckoned corridor across the survey
+  for a minute and a half) and `max_samples` 16 (64: the painting on the 0.5 m local costmap
+  is a quarter, and hulls along the corridor stay closer than the 15 m beam up to a 120 m
+  corridor). `topic` is the boat's `/<boat>/ais/contacts` and `ignore_mmsis` its own MMSI,
+  belt and braces. Since both differ per boat and neither bring-up fills a per-boat value into
+  a shared file (they substitute `<robot_namespace>` and `<tf_prefix>` only), with AIS every
+  boat has its own parameter file, `nav2_params-<boat>-<hash>.yaml` in the demo's `nav` state
+  directory.
+- **What it avoids, and what not.** Only the planner reads costs (NavFn, on the global
+  costmap), and the planner plans only transits: a goto, and the lead-in to a survey line's
+  start. A survey line itself is not planned: the navigator's tree (`run_tasks.xml`,
+  `SurveyLine`) hands `FollowPath` the nominal line, and the demo's `FollowPath` is the bare
+  crabbing path follower, which ignores costs. **So the boats do not avoid each other on a
+  survey line**, only in transits. In a transit 252 is below nav2's inscribed cost, so NavFn
+  goes around a contact but may cross its envelope when there is no other way, and a path
+  planned BEFORE a contact moved onto it stays valid: the tree replans at 2 Hz only when
+  `IsPathValid` fails, and nav2 jazzy's planner server counts only lethal (254) and inscribed
+  (253) cells as blocking (its `IsPathValid` service has no cost threshold to set). To make a
+  contact block a transit in progress, raise the cost (live, per costmap; bizzyboat's comment
+  says why it starts at 252):
+  `ros2 param set /<boat>/global_costmap/global_costmap ais_layer.contact_cost 254`.
+  Avoidance ON a line is what `marine_nav_avoidance_controller` does (bizzyboat wraps the
+  crabbing follower in it: `FollowPath.plugin` the decorator, `primary_controller` the
+  follower); it is not in the demo, because its field values are a 5 m boat's (a 6 m
+  `max_deviation` cannot clear a 15 m beam, and a corridor it cannot solve falls back to the
+  nominal line) and it weighs every local costmap cost, the 40 m inflation and the margin band
+  included. Untested in this simulation at 35 m and 10 m/s.
+- **To look at it:** `ros2 topic echo /bluefin/ais/contacts` shows the other boats' reports,
+  `ros2 topic hz` 1.5 Hz with four boats (three contacts every 2 s).
+- **What it costs.** The node: 1.6 % of a core with four boats (measured on the event
+  computer, 2026-10-22, against a fake 10 Hz publisher of the twelve nav topics on a private
+  domain); its callbacks only keep the message. The layers: each costmap update paints, per
+  contact, up to `max_samples` + 1 hulls of radius 19 m plus an envelope of about 12 m (2 x
+  (5 m + 0.5 m/s x age), up to `max_envelope`), so a few thousand cells per hull on the 2.5 m
+  global costmap (1 Hz) and about 15 000 on the 0.5 m local one (5 Hz); `max_samples`,
+  `max_envelope` and the costmaps' update rates are what bound it. Not measured live.
+
 ### The joystick watchdog
 
 With `enable_nav`, each boat also runs `demo_watchdog.py` (switch it off with
 `enable_watchdog:=false` on the boats launch, `--no-watchdog` on `demo_manager.py`; it does
-nothing without nav). It decides who drives the boat:
+nothing without nav). The other boats reach it only through the planner (the AIS layer above):
+its lines are clipped to the static map, not to the boats. It decides who drives the boat:
 
 - While somebody touches the boat's pad, the boat stays in `manual`.
 - When nobody has for `idle_timeout` (10 s in the demo; the watchdog's own default, what a
@@ -1263,7 +1342,7 @@ buoys, beacons, rocks, wrecks of the S-57 cells in `asv_sim/enc`) block the boat
 ### Known limits
 
 - The pad's buttons are not read at all (`joy_to_helm` has every mode and drive button set to `-1` in `config/demo_params.yaml`), and there is no bridge or command bridge for the mode requests they would send. A boat leaves `manual` only when something publishes on `<boat>/piloting_mode`, with the navigation stack on or off.
-- With the navigation stack on, nav2 knows no land and no other boat (no chart layer, no obstacle layer): a mission that crosses land or a boat is driven anyway.
+- With the navigation stack on, nav2 knows the land from the truth grid and the charted objects (the static layer) and the other boats only from their simulated AIS reports (the AIS layer, `enable_ais`); only the planner reads either, a survey line is not planned at all (the boats do not avoid each other on a line) and a transit in progress is not replanned for a boat at cost 252 (see [The boats see each other: simulated AIS](#the-boats-see-each-other-simulated-ais)). There is no obstacle layer (no sensor sees the other boats).
 - The tide topic `/asv_sim/environment/tide_level` is shared by every boat on purpose.
 - `asv_sim`'s `set_pose` service and `sim_reset` topic work per boat (they were both broken before issue #88).
 - Four `mbes_sim` nodes and `asv_sim` each load the whole truth grid (69 MB for the packaged chart grid, about 27 MB for the demo truth grid); expect memory use to scale with the boat count.
