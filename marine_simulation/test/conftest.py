@@ -39,6 +39,19 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _never_the_real_data_logs(monkeypatch, tmp_path_factory):
+    """
+    Point every test's demo log root at a temporary directory.
+
+    ``~/data/logs`` is data of record: no test may write there, whatever HOME it runs with.
+    A test that needs another root sets ``DEMO_LOG_ROOT`` itself; ``DEMO_RUN_DIR`` from the
+    caller's shell is never inherited.
+    """
+    monkeypatch.setenv('DEMO_LOG_ROOT', str(tmp_path_factory.mktemp('demo_logs')))
+    monkeypatch.delenv('DEMO_RUN_DIR', raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _each_test_is_a_first_start():
     """Forget that --camp-fresh and --rqt-fresh were honoured, so tests do not see each other."""
     try:

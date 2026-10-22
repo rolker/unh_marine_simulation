@@ -21,6 +21,7 @@ install(PROGRAMS
   scripts/demo_boat_keeper.py
   scripts/demo_boats_selftest.py
   scripts/demo_manager.py
+  scripts/demo_record.py
   scripts/demo_watchdog.py
   scripts/install_demo_shortcut.sh
   scripts/place_windows.py
@@ -46,6 +47,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_demo_ais test/test_demo_ais.py)
   ament_add_pytest_test(test_demo_boats_selftest test/test_demo_boats_selftest.py)
   ament_add_pytest_test(test_demo_manager test/test_demo_manager.py)
+  ament_add_pytest_test(test_demo_record test/test_demo_record.py)
   # host-only and slow (about two minutes): the default 60 s CTest timeout would kill it
   ament_add_pytest_test(test_demo_manager_live test/test_demo_manager_live.py TIMEOUT 900)
   ament_add_pytest_test(test_place_windows test/test_place_windows.py)
