@@ -230,6 +230,7 @@ def substitutions(names: Sequence[str], boats_argument: str, enable_joysticks: b
                   camp_fresh: bool = False, rqt_fresh: bool = False,
                   enable_nav: bool = False, enable_watchdog: bool = True,
                   discovery_port: int = 0, enable_ais: bool = True,
+                  enable_auto_reset: bool = True,
                   record_run_dir: str = '', record_config: str = '',
                   record_min_free_gb: str = '') -> Dict[str, str]:
     """Return the values for the ``${placeholders}`` of ``demo_manager.yaml``."""
@@ -247,6 +248,7 @@ def substitutions(names: Sequence[str], boats_argument: str, enable_joysticks: b
         'enable_nav': 'true' if enable_nav else 'false',
         'enable_watchdog': 'true' if enable_watchdog else 'false',
         'enable_ais': 'true' if enable_ais else 'false',
+        'enable_auto_reset': 'true' if enable_auto_reset else 'false',
         'enable_joysticks': 'true' if enable_joysticks else 'false',
         'scorer_params': scorer_params,
         'roster_file': roster_file,
@@ -362,6 +364,15 @@ def build_parser() -> argparse.ArgumentParser:
                              'in its costmaps, which its planned transits go around (not its '
                              'survey lines; scripts/demo_ais.py, the ais_layer of demo_nav); '
                              'on unless --no-ais')
+    parser.add_argument('--auto-reset', action=argparse.BooleanOptionalAction, default=True,
+                        help='with --nav and the watchdog, reset the demo by itself (the tide '
+                             "panel's Reset: boats to their starts, grid and score cleared) "
+                             'once the survey covers half the target area and every boat has '
+                             'been autonomous for 30 s, at most every 120 s '
+                             '(scripts/demo_auto_reset.py; the numbers are '
+                             'config/demo_params.yaml, or auto_reset_coverage_threshold:=, '
+                             'auto_reset_hold_s:=, auto_reset_min_interval_s:=); on unless '
+                             '--no-auto-reset')
     parser.add_argument('--record', action=argparse.BooleanOptionalAction, default=True,
                         help='record the small topics of the run (pads, modes, poses, commands, '
                              'mission status, node logs; config/demo_record.yaml) into '
@@ -454,7 +465,7 @@ def main(argv: List[str] = None) -> int:
                 substitutions(names, args.boats, not args.no_joysticks, scorer_path,
                               roster_file, joysticks, layout, target, args.camp_fresh,
                               args.rqt_fresh, args.nav, args.watchdog, discovery_port,
-                              args.ais, record_config=record_config,
+                              args.ais, args.auto_reset, record_config=record_config,
                               record_min_free_gb=('' if args.record_min_free_gb is None
                                                   else repr(args.record_min_free_gb))))
         except ConfigError as error:

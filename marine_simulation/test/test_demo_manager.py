@@ -1407,6 +1407,42 @@ def test_main_runs_ais_by_default(run_manager_spy):
     assert spec.groups['boats'].arguments['enable_ais'].default == 'true'
 
 
+def test_auto_reset_is_on_by_default_and_the_option_has_a_no_form():
+    parser = demo_manager.build_parser()
+    assert parser.parse_args([]).auto_reset is True
+    assert parser.parse_args(['--no-auto-reset']).auto_reset is False
+    assert parser.parse_args(['--no-auto-reset', '--auto-reset']).auto_reset is True
+
+
+def test_enable_auto_reset_is_owned_by_the_manager_so_an_extra_one_is_refused(spec):
+    assert spec.groups['boats'].arguments['enable_auto_reset'].default == 'true'
+    with pytest.raises(ValueError, match='set by the demo'):
+        demo_manager.boats_launch_arguments(
+            spec, ['enable_auto_reset:=false'], ['boats', 'enable_auto_reset'])
+
+
+def test_the_auto_reset_thresholds_pass_to_the_boats_launch(spec):
+    extra = demo_manager.boats_launch_arguments(
+        spec, ['auto_reset_coverage_threshold:=0.6', 'auto_reset_hold_s:=45',
+               'auto_reset_min_interval_s:=300'])
+    assert extra == {'auto_reset_coverage_threshold': '0.6', 'auto_reset_hold_s': '45',
+                     'auto_reset_min_interval_s': '300'}
+
+
+def test_main_passes_no_auto_reset_to_the_boats_group(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--nav', '--no-auto-reset']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['boats'].arguments['enable_auto_reset'].default == 'false'
+    assert spec.groups['boats'].arguments['enable_watchdog'].default == 'true'
+    assert spec.groups['boats'].arguments['enable_ais'].default == 'true'
+
+
+def test_main_runs_the_auto_reset_by_default(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--nav']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['boats'].arguments['enable_auto_reset'].default == 'true'
+
+
 def test_a_missing_fastdds_tool_is_refused_with_the_reason(monkeypatch):
     monkeypatch.setattr(demo_support.shutil, 'which', lambda name: None)
     with pytest.raises(ValueError, match='fastdds tool is not on the PATH'):

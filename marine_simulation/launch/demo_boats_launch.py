@@ -74,6 +74,7 @@ from launch_ros.substitutions import FindPackageShare
 from launch_ros.utilities.evaluate_parameters import evaluate_parameter_dict
 # The roster lives in the package so the launch manager can import it too.
 from marine_simulation import ais_core
+from marine_simulation import auto_reset_core
 from marine_simulation import demo_costmap
 from marine_simulation import demo_cube
 from marine_simulation import demo_nav
@@ -766,6 +767,38 @@ def ais_node(boats: Sequence[Boat], hull: Tuple[float, float]) -> Node:
         }])
 
 
+def auto_reset_parameters(boats: Sequence[Boat], overrides: dict) -> dict:
+    """
+    Return the parameters of the automatic reset that the launch decides.
+
+    The boats that run (whose watchdog states it reads) and the threshold arguments the launch
+    was given; one left empty (``None``) is not passed, so ``config/demo_params.yaml`` stays
+    the one place the demo values live. The given ones are checked together with the demo
+    defaults here, so a bad one refuses the start rather than respawning a node that refuses it.
+    """
+    given = {k: v for k, v in overrides.items() if v is not None}
+    auto_reset_core.params_from(given)
+    params = {'boats': [b.name for b in boats]}
+    params.update(given)
+    return params
+
+
+def auto_reset_node(boats: Sequence[Boat], overrides: dict) -> Node:
+    """
+    Build the demo's automatic reset (``scripts/demo_auto_reset.py``, ``/demo/demo_auto_reset``).
+
+    When the survey is mostly done and every boat has been left to its watchdog for a while it
+    does the operator panel's one-click Reset (``marine_simulation.auto_reset_core``). It reads
+    the watchdogs' states, so it runs only with them. Outside every boat's namespace, like the
+    AIS node; respawned (a respawn starts the all-autonomous clock again, the safe side).
+    """
+    return Node(
+        package='marine_simulation', executable='demo_auto_reset.py',
+        name=auto_reset_core.NODE_NAME, namespace=auto_reset_core.NODE_NAMESPACE,
+        emulate_tty=True, respawn=True, respawn_delay=2.0,
+        parameters=[auto_reset_parameters(boats, overrides)])
+
+
 def nav_parameter_files(boats: Sequence[Boat], directory: str, map_yaml: str,
                         enable_ais: bool, write=None) -> Dict[str, str]:
     """
@@ -840,6 +873,14 @@ def launch_setup(context, *args, **kwargs):
     nav_composition = parse_bool(arg('nav_composition'), 'nav_composition')
     enable_watchdog = parse_bool(arg('enable_watchdog'), 'enable_watchdog')
     enable_ais = parse_bool(arg('enable_ais'), 'enable_ais')
+    enable_auto_reset = parse_bool(arg('enable_auto_reset'), 'enable_auto_reset')
+    auto_reset_overrides = {
+        'coverage_threshold': optional_float(arg('auto_reset_coverage_threshold'),
+                                             'auto_reset_coverage_threshold', positive=True),
+        'all_auto_hold_s': optional_float(arg('auto_reset_hold_s'), 'auto_reset_hold_s'),
+        'min_interval_s': optional_float(arg('auto_reset_min_interval_s'),
+                                         'auto_reset_min_interval_s'),
+    }
     enable_joysticks = parse_bool(arg('enable_joysticks'), 'enable_joysticks')
     lifecycle_guard = parse_bool(arg('lifecycle_guard'), 'lifecycle_guard')
 
@@ -963,6 +1004,9 @@ def launch_setup(context, *args, **kwargs):
         if enable_ais:
             # the other boats as AIS targets, for the AIS layer of every boat's costmaps
             actions.append(ais_node(boats, settings['hull']))
+        if enable_watchdog and enable_auto_reset:
+            # reset the demo when the survey is mostly done and nobody is playing
+            actions.append(auto_reset_node(boats, auto_reset_overrides))
     if lifecycle_guard:
         executable = os.path.join(get_package_prefix('launch_manager_proto'), 'lib',
                                   'launch_manager_proto', 'launch_manager_proto')
@@ -1025,6 +1069,23 @@ def generate_launch_description():
                 '/<boat>/ais/contacts of the others) and both of its nav2 costmaps mark them '
                 '(an ais_layer::AISLayer, marine_simulation.demo_nav): planned transits go '
                 'around them, survey lines are not planned. Ignored without enable_nav.'),
+        declare('enable_auto_reset', TextSubstitution(text='true'),
+                "With enable_nav and enable_watchdog: reset the demo (the operator panel's "
+                'one-click Reset: every boat to its start, the grid and the score cleared) '
+                'once the survey covers auto_reset_coverage_threshold of the target area and '
+                'every boat has been autonomous for auto_reset_hold_s, at most once every '
+                'auto_reset_min_interval_s (scripts/demo_auto_reset.py). Ignored without '
+                'enable_nav or enable_watchdog.'),
+        declare('auto_reset_coverage_threshold', TextSubstitution(text=''),
+                'Automatic reset: the covered fraction of the target area (0 to 1, the '
+                "coverage panel's covered figure) at or above which the demo may be reset. "
+                'Empty: the demo value in config/demo_params.yaml.'),
+        declare('auto_reset_hold_s', TextSubstitution(text=''),
+                'Automatic reset: seconds every boat must have been autonomous without a break '
+                '(a pad touch restarts it). Empty: the demo value in config/demo_params.yaml.'),
+        declare('auto_reset_min_interval_s', TextSubstitution(text=''),
+                "Automatic reset: seconds at least between two resets (the operator's count "
+                'too). Empty: the demo value in config/demo_params.yaml.'),
         declare('idle_timeout', TextSubstitution(text=''),
                 'Watchdog: seconds without pad activity before the boat surveys by itself. '
                 'Empty: the demo value in config/demo_params.yaml.'),

@@ -32,7 +32,8 @@ Tests for the demo's recording: what is recorded, where, and the recorder's supe
 
 The topic tests run the installed rules (``config/demo_record.yaml``) against the topic list
 of a live four-boat demo with ``--nav`` (``test/fixtures/demo_topics_4boats_nav.txt``,
-captured with ``ros2 topic list -t`` on pickerel, 2026-10-22). Every directory is a temporary
+captured with ``ros2 topic list -t`` on pickerel, 2026-10-22, plus the automatic reset's
+``/demo/demo_auto_reset/state``, added by hand with that node). Every directory is a temporary
 one: no test writes under ``~/data/logs``.
 """
 
@@ -87,7 +88,8 @@ PER_BOAT_LIFECYCLE = [
     'waypoint_follower']
 GLOBAL = [
     '/rosout', '/tf_static', '/asv_sim/collisions', '/asv_sim/environment/tide_level',
-    '/asv_sim/sim_reset', '/survey_area', '/coverage_assessment', '/demo_manager/status',
+    '/asv_sim/sim_reset', '/survey_area', '/coverage_assessment', '/demo/demo_auto_reset/state',
+    '/demo_manager/status',
     '/demo_manager/command', '/diagnostics', '/coverage_assessment/transition_event',
     '/demo/mbes/cube_bathymetry/transition_event', '/demo/nav/map_server/transition_event']
 # never recorded: the big kinds, by name
@@ -120,7 +122,7 @@ def _expected(names):
 
 def test_the_fixture_is_the_whole_roster_with_nav():
     topics = _topics()
-    assert len(topics) == 646
+    assert len(topics) == 647
     for name in _names():
         assert '/%s/joy' % name in topics and '/%s/plan' % name in topics
 

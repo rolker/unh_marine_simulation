@@ -889,6 +889,8 @@ def _setup_context(tmp_path, **overrides):
         'lifecycle_guard': 'true',
         'enable_watchdog': 'true', 'idle_timeout': '', 'missing_pad_grace': '',
         'enable_ais': 'true',
+        'enable_auto_reset': 'true', 'auto_reset_coverage_threshold': '',
+        'auto_reset_hold_s': '', 'auto_reset_min_interval_s': '',
         'line_spacing': '',
         'charted_objects': 'false',
         'target_file': str(TARGET), 'costmap_min_depth': '1.0', 'costmap_margin': '30.0',
@@ -1634,3 +1636,77 @@ def test_the_sonars_ping_at_10_hz_by_default():
     default = declared['ping_interval'].default_value[0].text
     assert float(default) == 0.1
     assert 20.0 * float(default) <= 2.0 < 40.0 * float(default)
+
+
+# -- the automatic reset ----------------------------------------------------------------------
+
+def _auto_reset_nodes(actions):
+    return [a for a in actions
+            if isinstance(a, demo.Node) and a.node_executable == 'demo_auto_reset.py']
+
+
+def test_enable_auto_reset_is_declared_on_and_its_thresholds_empty_by_default():
+    description = demo.generate_launch_description()
+    declared = {e.name: e for e in description.entities if hasattr(e, 'default_value')}
+    assert ''.join(t.text for t in declared['enable_auto_reset'].default_value) == 'true'
+    for name in ('auto_reset_coverage_threshold', 'auto_reset_hold_s',
+                 'auto_reset_min_interval_s'):
+        assert ''.join(t.text for t in declared[name].default_value) == ''   # the yaml's
+
+
+def test_with_nav_and_the_watchdogs_one_auto_reset_node_reads_every_boat(
+        tmp_path, no_host_checks, nav_state, roster, included):
+    actions = demo.launch_setup(_setup_context(tmp_path, enable_nav='true'))
+    (node,) = _auto_reset_nodes(actions)
+    assert node.node_package == 'marine_simulation'
+    assert node._Node__node_name == 'demo_auto_reset'
+    assert node._Node__node_namespace == '/demo'
+    params = _node_parameters(node)
+    # only the boats: the thresholds are config/demo_params.yaml's
+    assert set(params) == {'boats'}
+    assert list(params['boats']) == [b.name for b in roster]
+
+
+def test_a_subset_gives_the_auto_reset_only_its_boats(
+        tmp_path, no_host_checks, nav_state, roster, included):
+    last = roster[-1]
+    actions = demo.launch_setup(_setup_context(tmp_path, enable_nav='true', boats=last.name))
+    assert list(_node_parameters(_auto_reset_nodes(actions)[0])['boats']) == [last.name]
+
+
+def test_the_auto_reset_threshold_arguments_reach_the_node(
+        tmp_path, no_host_checks, nav_state, included):
+    actions = demo.launch_setup(_setup_context(
+        tmp_path, enable_nav='true', auto_reset_coverage_threshold='0.6',
+        auto_reset_hold_s='45', auto_reset_min_interval_s='0'))
+    params = _node_parameters(_auto_reset_nodes(actions)[0])
+    assert (params['coverage_threshold'], params['all_auto_hold_s'],
+            params['min_interval_s']) == (0.6, 45.0, 0.0)
+
+
+@pytest.mark.parametrize('name, value', [
+    ('auto_reset_coverage_threshold', '50'), ('auto_reset_coverage_threshold', '0'),
+    ('auto_reset_coverage_threshold', 'half'), ('auto_reset_hold_s', '-1'),
+    ('auto_reset_min_interval_s', 'nan')])
+def test_a_bad_auto_reset_threshold_refuses_the_start(tmp_path, no_host_checks, nav_state,
+                                                      included, name, value):
+    with pytest.raises(ValueError):
+        demo.launch_setup(_setup_context(tmp_path, enable_nav='true', **{name: value}))
+
+
+def test_no_auto_reset_without_nav_without_the_watchdogs_or_with_the_flag_off(
+        tmp_path, no_host_checks, nav_state, included):
+    assert _auto_reset_nodes(demo.launch_setup(_setup_context(tmp_path))) == []
+    assert _auto_reset_nodes(demo.launch_setup(_setup_context(
+        tmp_path, enable_nav='true', enable_watchdog='false'))) == []
+    assert _auto_reset_nodes(demo.launch_setup(_setup_context(
+        tmp_path, enable_nav='true', enable_auto_reset='false'))) == []
+    # the AIS switch is another one
+    assert len(_auto_reset_nodes(demo.launch_setup(_setup_context(
+        tmp_path, enable_nav='true', enable_ais='false')))) == 1
+
+
+@pytest.mark.parametrize('value', ['ture', '', 'maybe'])
+def test_enable_auto_reset_garbage_is_an_error_not_off(tmp_path, no_host_checks, value):
+    with pytest.raises(ValueError, match='enable_auto_reset'):
+        demo.launch_setup(_setup_context(tmp_path, enable_auto_reset=value))
