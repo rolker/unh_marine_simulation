@@ -73,9 +73,13 @@ def test_boats_under_the_manager_reach_ready_restart_and_stop_cleanly(tmp_path):
     # the script itself, not `ros2 run` (whose wrapper process would take the SIGINT)
     script = os.path.join(get_package_prefix('marine_simulation'), 'lib', 'marine_simulation',
                           'demo_manager.py')
+    # the recording goes to the test's own directory, never to ~/data/logs
+    environment = dict(os.environ, DEMO_LOG_ROOT=str(tmp_path / 'logs'))
+    environment.pop('DEMO_RUN_DIR', None)
     manager = subprocess.Popen(
         [sys.executable, script, '--profile', 'headless', '--boats', BOATS, '--no-joysticks'],
-        stdout=open(log, 'w'), stderr=subprocess.STDOUT, start_new_session=True)
+        stdout=open(log, 'w'), stderr=subprocess.STDOUT, start_new_session=True,
+        env=environment)
     rclpy.init()
     node = rclpy.create_node('demo_manager_live_test')
     latest = {}

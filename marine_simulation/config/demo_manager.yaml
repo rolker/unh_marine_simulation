@@ -36,6 +36,27 @@ groups:
     # the running demo, which has to be started again.
     restart: never
 
+  record:
+    description: records the small topics of the run into its directory (demo_record_launch.py)
+    # Every run, unless --no-record: the pads, the modes, the poses, the commands, the mission
+    # status, the node logs (config/demo_record.yaml) into ~/data/logs/demo/<stamp>/bag, beside
+    # the run's console.log. demo_manager.py takes the group out of every profile with
+    # --no-record, or when the disk has less than min_free_gb free (the demo runs). It needs
+    # nothing (it starts with the first groups, so the boats' start-up is in the bag) and
+    # nothing needs it: a recorder that fails is FAILED here and nothing else stops. It stops
+    # with CAMP; the stop is SIGINT, which closes the bag (launch waits 30 s before SIGTERM).
+    launch: {package: marine_simulation, file: demo_record_launch.py}
+    arguments:
+      run_dir: {type: string, default: '${record_run_dir}'}
+      boats: {type: string, default: '${boats}'}
+      roster_file: {type: string, default: '${roster_file}'}
+      record_config: {type: string, default: '${record_config}'}
+      min_free_gb: {type: string, default: '${record_min_free_gb}'}
+    requires: [discovery]
+    follows: [camp]
+    # a clean exit (no room left on the disk) just ends the group
+    restart: never
+
   nav_map:
     description: the one map server of the nav2 costmaps' static layer (only with --nav)
     # Land and the shallows of the truth grid, served to every boat's costmaps from one
@@ -191,8 +212,9 @@ groups:
 
 profiles:
   # everything the event needs
-  demo: [discovery, cube, nav_map, boats, camp, scorer, target_area, keeper, layout, rqt]
+  demo: [discovery, record, cube, nav_map, boats, camp, scorer, target_area, keeper, layout,
+         rqt]
   # the boats and the scorer without a display (live checks, a head-less laptop)
-  headless: [discovery, cube, nav_map, boats, scorer, target_area, keeper]
+  headless: [discovery, record, cube, nav_map, boats, scorer, target_area, keeper]
   # only the boats and their grid (what demo_boats_selftest.py drives)
   boats: [discovery, cube, nav_map, boats]
