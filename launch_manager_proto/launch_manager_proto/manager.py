@@ -149,17 +149,18 @@ class ExitGuard:
             return self._timer is not None and self._timer.is_alive()
 
     def _expire(self) -> None:
-        self._log("the manager did not exit %s; ending it now (every thread's stack follows)"
-                  % self._reason)
+        # Nothing before the exit may stop it: the log and the dump write to stderr, which
+        # can be a terminal that was closed (a pty that is gone answers EIO).
         try:
-            self._dump()
-        except Exception:  # noqa: B902  the exit is what matters
-            pass
-        try:
-            sys.stderr.flush()
-        except Exception:  # noqa: B902
-            pass
-        self._hard_exit(EXIT_GUARD_STATUS)
+            for step in (lambda: self._log('the manager did not exit %s; ending it now '
+                                           "(every thread's stack follows)" % self._reason),
+                         self._dump, sys.stderr.flush):
+                try:
+                    step()
+                except BaseException:  # noqa: B902  the exit is what matters
+                    pass
+        finally:
+            self._hard_exit(EXIT_GUARD_STATUS)
 
 
 def shutdown_if_running(service: launch.LaunchService) -> bool:
@@ -213,6 +214,32 @@ def make_signal_handler(service: launch.LaunchService, guard: Optional[ExitGuard
             guard.arm(TEARDOWN_GRACE_S, 'within %.0f s of %s' % (TEARDOWN_GRACE_S, name))
         service.context.emit_event_sync(launch.events.Shutdown(
             reason='signal %s' % name, due_to_sigint=False))
+    return handler
+
+
+def make_interrupt_handler(service: launch.LaunchService, guard: Optional[ExitGuard] = None):
+    """
+    Return the SIGINT handler: ctrl-c arms ``guard``; launch's own handler does the stop.
+
+    launch reads SIGINT from the signal wakeup fd on its loop, whatever the Python-level
+    handler is, and shuts down (a second ctrl-c it ignores; so does this handler, so a
+    second ctrl-c does not orphan the groups the first one is stopping). Without this
+    handler ctrl-c never armed the guard: Python's default raises ``KeyboardInterrupt``,
+    which ``LaunchService.run`` swallows. Before the loop runs nobody reads the wakeup fd,
+    so then the ``Shutdown`` is queued here, as ``make_signal_handler`` does, and ends the
+    run as soon as it starts.
+    """
+    seen = []
+
+    def handler(signum, frame):
+        if seen:
+            return
+        seen.append(signum)
+        if guard is not None:
+            guard.arm(TEARDOWN_GRACE_S, 'within %.0f s of SIGINT' % TEARDOWN_GRACE_S)
+        if service.context.asyncio_loop is None:
+            service.context.emit_event_sync(launch.events.Shutdown(
+                reason='signal SIGINT', due_to_sigint=False))
     return handler
 
 
@@ -641,10 +668,12 @@ def run_manager(spec: ManagerSpec, node_environment: Optional[Dict[str, str]] = 
     # a closed terminal (SIGHUP) does the same. A Python-level handler makes the signal
     # arrive and queues a Shutdown event, like ctrl-c. launch's own SIGTERM handler also runs
     # and cancels the run task, so on SIGTERM the orderly stop can be cut short: whatever is
-    # still running afterwards is stopped by pid in close() below.
+    # still running afterwards is stopped by pid in close() below. SIGINT gets its own
+    # handler (make_interrupt_handler): launch reads it from the wakeup fd regardless.
     handler = make_signal_handler(service, guard)
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, handler)
+    signal.signal(signal.SIGINT, make_interrupt_handler(service, guard))
     try:
         return service.run(shutdown_when_idle=False)
     finally:
