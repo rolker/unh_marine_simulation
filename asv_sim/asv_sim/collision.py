@@ -518,7 +518,9 @@ class Collisions:
         """Correct ``dyn`` after a sub-step that took it from ``last``.
 
         Position, heading (only to put a turn into land back), speed, sway
-        (a skid's sideways velocity) and acceleration of ``dyn`` are changed
+        (a skid's sideways velocity), acceleration, the yaw rate (when a
+        turn is put back) and the prop drive's Nomoto yaw-rate state (when a
+        turn is put back or the boat is stopped dead) of ``dyn`` are changed
         in place; nothing else is. A
         long hop is checked in pieces no longer than a fraction of the beam.
         """
@@ -613,6 +615,11 @@ class Collisions:
             dyn.sway = sway0 * keep_sway
         if reverted:
             dyn.yaw_rate = 0.0
+        if (reverted or keep == 0.0) and hasattr(dyn, 'nomoto_yaw_rate'):
+            # The prop drive's lagged yaw rate (Nomoto, 0 for every other
+            # drive): a turn put back, or a boat stopped dead, starts its
+            # next turn from rest rather than from the rate it had.
+            dyn.nomoto_yaw_rate = 0.0
         dyn.latitude, dyn.longitude, dyn.heading = lat, lon, heading
         dyn.a += (dyn.speed - speed0) / delta_t
         for contact, closing in zip(contacts.values(), closings):
