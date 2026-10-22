@@ -47,7 +47,10 @@ clock or a topic, so the tests drive it with fake Joy messages.
 A boat that runs aground while surveying (``on_aground``: a terrain or charted-object contact
 from the simulator, or a line the navigator recorded failed within ``contact_window_s`` of
 one) is recovered: the helm is put in ``standby`` (so neither the pad nor nav2 drives), the
-mission is cleared, the boat is given reverse helm for ``recover_reverse_s``, then it is
+mission is cleared, the boat is given reverse helm (``recover_throttle``) until it is back on
+free water of the costmap map (``on_water``: the caller's map lookup of the boat's position),
+for at least ``recover_reverse_s`` and at most ``recover_max_reverse_s``, then zero helm for
+``recover_hold_s`` so it settles astern of what it hit, then it is
 ``autonomous`` again and the REMAINING lines of the section are sent (``resume``): the
 lines not yet done, less the one the boat hit something on, which counts as failed. Sending
 the whole section again sent the boat back to its first line after every contact, and
@@ -62,6 +65,18 @@ that, with ``teleport_when_stuck``, the boat is sent back to its start (``('rese
 the simulator's per-boat reset) and handed over again after the usual idle time, as it is
 when a section ends with every line failed; without it the boat is left to the navigator's
 own failure handling (and the boat keeper, which resets a boat that strays).
+
+Why free water and not a fixed time: the map marks water shallower than 1 m at MLLW as
+occupied, and nav2's planner refuses to plan from an occupied cell, so a boat that touched
+bottom (always inside the map's obstacles) and backed off for a fixed 6 s, not far enough
+after the simulator's soft grounding ploughed it 13 to 30 m into the shoal, failed every
+lead-in transit at the planner until the section ended all failed (bluefin, 2026-10-22).
+Without a free-water answer (no map, no recent position) the reverse is the fixed
+``recover_reverse_s`` as before. A reverse that reaches ``recover_max_reverse_s`` without free
+water spends one more recovery (none left: the teleport). The same check runs before ANY
+send (a hand-over, a resume, a repeat): a boat known to be off free water is backed out first,
+as a recovery, since its lines would only fail at the planner (beluga, 2026-10-22: a visitor
+drove it into the mud, and at the hand-over every transit failed).
 
 The lines are counted per SECTION (``lines_total``, ``lines_done``, ``lines_failed`` in the
 state): a resumed mission carries some of the section's lines under new task ids, and its
@@ -88,7 +103,10 @@ COMPLETE = 'COMPLETE'
 NO_AREA = 'NO_AREA'            # nothing to survey: no area has arrived (or it cannot be split)
 RECOVERING = 'RECOVERING'      # aground: backing off before the section is sent again
 
-RECOVER_HELM = '-0.5 0.0'      # the Helm of a recovery: half reverse, rudder amidships
+RECOVER_HELM = '-0.5 0.0'      # the Helm of a recovery at the default throttle: half reverse
+HOLD_HELM = '0.0 0.0'          # the Helm of the hold after it: no thrust, rudder amidships
+WATER_STALE_S = 2.0            # a free-water answer older than this is no answer
+RECOVER_LOG_S = 5.0            # s between the "backing off" progress lines of a reverse
 
 BASELINE_KEEP_SECONDS = 60.0   # a pad back within this keeps the rest state it had
 STARTUP_CLEAR_DELAY = 1.0      # s after start before the clear_tasks that empties a predecessor's
@@ -119,7 +137,10 @@ class Params:
     on_complete: str = 'repeat'         # 'repeat' sends the section again, 'hold' stays
     repeat_delay: float = 10.0          # s between the end of a section and its repeat
     failed_repeat_delay: float = 120.0  # s before repeating a section whose every line failed
-    recover_reverse_s: float = 4.0      # s of reverse helm after running aground (0: no recovery)
+    recover_reverse_s: float = 4.0      # s of reverse at least after running aground (0: none)
+    recover_max_reverse_s: float = 20.0  # s of reverse at most, waiting for free water
+    recover_throttle: float = -0.5      # the reverse's throttle (-1.0: full astern)
+    recover_hold_s: float = 0.0         # s of zero helm after the reverse, before the resend
     recover_max: int = 3                # recoveries per hand-over before the boat is left alone
     contact_window_s: float = 10.0      # a failed line this soon after a contact backs off first
     teleport_when_stuck: bool = False   # no recovery left, or every line failed: restart
@@ -134,12 +155,16 @@ class Params:
                 raise ValueError('%s must be greater than zero' % name)
         for name in ('activity_threshold', 'rest_relearn_s', 'rest_relearn_bound', 'tf_settle',
                      'repeat_delay', 'failed_repeat_delay',
-                     'recover_reverse_s', 'recover_max', 'contact_window_s'):
+                     'recover_reverse_s', 'recover_max_reverse_s', 'recover_hold_s',
+                     'recover_max', 'contact_window_s'):
             if not getattr(self, name) >= 0.0:
                 raise ValueError('%s must not be negative' % name)
         if any(int(axis) != axis or axis < 0 for axis in self.activity_axes):
             raise ValueError('activity_axes must be axis numbers (0 or more), got %r'
                              % (self.activity_axes,))
+        if not -1.0 <= self.recover_throttle < 0.0:
+            raise ValueError('recover_throttle must be a reverse throttle, -1.0 to below 0, '
+                             'got %r' % (self.recover_throttle,))
         if self.on_complete not in ('repeat', 'hold'):
             raise ValueError("on_complete must be 'repeat' or 'hold'")
 
@@ -247,9 +272,16 @@ class WatchdogCore:
         self._clears_left = 0             # repeats of a clear_tasks still to send
         self._next_clear = 0.0
         self._unavailable_logged = False
-        # the aground recovery: attempts this hand-over, and when the current one ends
+        # the aground recovery: attempts this hand-over, and the phases of the current one
+        # (_reset_recovery)
         self._recoveries = 0
-        self._recover_until: Optional[float] = None
+        self._recover_started: Optional[float] = None
+        self._recover_until: Optional[float] = None      # the minimum reverse ends
+        self._recover_cap_at: Optional[float] = None     # the reverse gives up
+        self._hold_until: Optional[float] = None         # set: reversed, holding still
+        self._recover_logged_at = 0.0
+        # the last free-water answer (on_water): (time, free, metres to go)
+        self._water: Optional[Tuple[float, Optional[bool], Optional[float]]] = None
         self._recovery_exhausted_logged = False
         self._last_contact_at: Optional[float] = None
         self._teleports = 0
@@ -450,10 +482,11 @@ class WatchdogCore:
         """
         Take a contact that stopped the boat (terrain, a charted object): back it off.
 
-        While the boat surveys, start a recovery: ``standby`` (nothing drives), the mission
-        cleared, reverse helm until ``recover_reverse_s`` has passed, then the section again.
-        A recovery already running, a boat not surveying, or the attempts spent: nothing.
-        ``contact`` is False when ``on_line_failed`` comes here on the strength of an
+        While the boat surveys, start a recovery (``_start_recovery``): ``standby`` (nothing
+        drives), the mission cleared, reverse helm until the boat is back on free water (or
+        for ``recover_reverse_s`` without a free-water answer), a hold, then the remaining
+        lines. A recovery already running, a boat not surveying, or the attempts spent:
+        nothing. ``contact`` is False when ``on_line_failed`` comes here on the strength of an
         earlier contact, which is not to be counted as a new one.
         """
         if contact:
@@ -469,15 +502,110 @@ class WatchdogCore:
         remaining = self._remaining(skip_current=contact)
         if remaining is not None:
             self._resume = remaining
+        return self._start_recovery(now, what)
+
+    def on_water(self, now: float, free: Optional[bool], to_go_m: Optional[float] = None) -> None:
+        """
+        Take whether the boat is on free water of the costmap map now.
+
+        ``free`` is ``None`` when it cannot be told (no map, no recent position, a lookup
+        that failed): the recovery then reverses for the fixed ``recover_reverse_s`` and the
+        lines are sent wherever the boat is, as before there was a map. ``to_go_m`` is the
+        distance to the nearest free cell, for the log only (``None``: not known). An answer
+        older than ``WATER_STALE_S`` counts as ``None``.
+        """
+        self._water = (now, free, to_go_m)
+
+    def _water_now(self, now: float) -> Tuple[Optional[bool], Optional[float]]:
+        if self._water is None or now - self._water[0] > WATER_STALE_S:
+            return None, None
+        return self._water[1], self._water[2]
+
+    def _reverse_helm(self) -> str:
+        return '%g 0.0' % self.p.recover_throttle
+
+    def _cap_s(self) -> float:
+        return max(self.p.recover_max_reverse_s, self.p.recover_reverse_s)
+
+    def _start_recovery(self, now: float, what: str) -> List[Action]:
+        """
+        Back the boat out: ``standby``, the mission cleared, reverse helm (a recovery is spent).
+
+        The reverse lasts at least ``recover_reverse_s`` (a short push even when the boat is
+        free already, so a keel in the mud comes unstuck), then until the boat is on free
+        water of the map (``on_water``), at most ``recover_max_reverse_s``; without a
+        free-water answer it ends at ``recover_reverse_s``, as it did before there was a map.
+        Then ``recover_hold_s`` of zero helm, then the lines (``_recovery_tick``).
+        """
+        self._recover_started = now
         self._recover_until = now + self.p.recover_reverse_s
+        self._recover_cap_at = now + self._cap_s()
+        self._hold_until = None
+        self._recover_logged_at = now
         self._mission_state(RECOVERING)
         self._reset_mission()
         self._mismatch_since = None
         self._last_publish = now
-        self.log('%s: backing off for %g s, then %s (recovery %d of %d)'
-                 % (what, self.p.recover_reverse_s, self._resume_text(), self._recoveries,
+        free, to_go = self._water_now(now)
+        if free is None:
+            how = 'for %g s (no free-water answer: a fixed time)' % self.p.recover_reverse_s
+        else:
+            how = 'until free water (%s to go; %g to %g s)' % (
+                self._to_go_text(free, to_go), self.p.recover_reverse_s, self._cap_s())
+        self.log('%s: backing off %s at throttle %g, then %s (recovery %d of %d)'
+                 % (what, how, self.p.recover_throttle, self._resume_text(), self._recoveries,
                     self.p.recover_max))
-        return [('mode', 'standby')] + self._clear(now) + [('helm', RECOVER_HELM)]
+        return [('mode', 'standby')] + self._clear(now) + [('helm', self._reverse_helm())]
+
+    @staticmethod
+    def _to_go_text(free: Optional[bool], to_go: Optional[float]) -> str:
+        if free:
+            return '0 m'
+        return '?' if to_go is None else '%.0f m' % to_go
+
+    def _recovery_tick(self, now: float) -> Optional[List[Action]]:
+        """
+        Run the reverse and the hold of a recovery; ``None`` once it is over.
+
+        Returns the actions of this tick while the recovery goes on (the helm every tick: the
+        simulator forgets a helm after half a second). When it ends the mission state is
+        ``NOT_LOADED`` (or the section is finished, or the boat teleported) and ``None`` says
+        the caller goes on with the same tick.
+        """
+        if self._hold_until is None:
+            elapsed = now - self._recover_started
+            free, to_go = self._water_now(now)
+            if now < self._recover_until:
+                return [('helm', self._reverse_helm())]
+            if free is None:
+                self.log('reversed for %.1f s (no free-water answer: the fixed time)' % elapsed)
+            elif free:
+                self.log('back on free water after %.1f s of reverse' % elapsed)
+            elif now >= self._recover_cap_at:
+                self.log('not on free water after %.1f s of reverse (%s to go): giving up the '
+                         'reverse' % (elapsed, self._to_go_text(free, to_go)))
+                spent = self._spend_recovery(now, 'still not on free water after the reverse')
+                if spent:
+                    return spent                # no recovery left: the teleport
+            else:
+                if now - self._recover_logged_at >= RECOVER_LOG_S:
+                    self._recover_logged_at = now
+                    self.log('backing off until free water (%s to go, %.0f s so far)'
+                             % (self._to_go_text(free, to_go), elapsed))
+                return [('helm', self._reverse_helm())]
+            self._hold_until = now + self.p.recover_hold_s
+        if now < self._hold_until:
+            return [('helm', HOLD_HELM)]
+        self._reset_recovery()
+        self.log('recovery done: %s' % self._resume_text())
+        self._mission_state(NOT_LOADED)
+        if self._resume is not None and not self._resume:
+            return self._finish_section(now)        # nothing was left to run
+        return None
+
+    def _reset_recovery(self) -> None:
+        self._recover_started = self._recover_until = None
+        self._recover_cap_at = self._hold_until = None
 
     def _resume_text(self) -> str:
         if self._resume is None:
@@ -502,7 +630,7 @@ class WatchdogCore:
         self._last_publish = now
         self._last_activity = now          # the idle time runs from the reset
         self._recoveries = 0
-        self._recover_until = None
+        self._reset_recovery()
         self._recovery_exhausted_logged = False
         return actions
 
@@ -599,6 +727,7 @@ class WatchdogCore:
             'navigator_unavailable': self.navigator_unavailable(now),
             'has_area': self.has_area, 'area_error': self.area_error,
             'recoveries': self._recoveries, 'teleports': self._teleports,
+            'free_water': self._water_now(now)[0],
         }
 
     def navigator_unavailable(self, now: float) -> bool:
@@ -626,7 +755,7 @@ class WatchdogCore:
             self._clears_left = 0       # no repeat may clear a section the boat is about to send
             self._reset_section()       # a hand-over starts the section from its first line
             self._recoveries = 0
-            self._recover_until = None
+            self._reset_recovery()
             self._recovery_exhausted_logged = False
 
     def _mission_state(self, state: str) -> None:
@@ -694,13 +823,12 @@ class WatchdogCore:
         if self._yielded:
             return actions      # the helm is in standby: nothing to send until the pad is touched
         if self.mission_state == RECOVERING:
-            if self._recover_until is not None and now < self._recover_until:
-                return [('helm', RECOVER_HELM)]      # every tick: the simulator forgets a helm
-            self._recover_until = None
-            self.log('recovery done: %s' % self._resume_text())
-            self._mission_state(NOT_LOADED)
-            if self._resume is not None and not self._resume:
-                return actions + self._finish_section(now)     # nothing was left to run
+            if self._recover_started is None:     # cannot be; never reverse without an end
+                self._mission_state(NOT_LOADED)
+            else:
+                going = self._recovery_tick(now)
+                if going is not None:
+                    return actions + going
         if self.mission_state == COMPLETE:
             delay = self.p.failed_repeat_delay if self._section_all_failed() \
                 else self.p.repeat_delay
@@ -726,6 +854,14 @@ class WatchdogCore:
         return actions
 
     def _send(self, now: float) -> List[Action]:
+        if self.p.recover_reverse_s > 0.0 and self._water_now(now)[0] is False:
+            # the planner cannot plan from the map's obstacles (a pad drove the boat into the
+            # shallows, a recovery gave up): back out first, then send (2026-10-22, beluga)
+            spent = self._spend_recovery(now, 'not on free water before the lines')
+            if spent is None:
+                return self._start_recovery(now, 'not on free water before the lines')
+            if spent:
+                return spent                    # no recovery left: the teleport
         if self._tf_since is None or now - self._tf_since < self.p.tf_settle:
             return []           # mission_manager dies on a plan sent before the map frame exists
         if now - self._last_command < self.p.command_gap:

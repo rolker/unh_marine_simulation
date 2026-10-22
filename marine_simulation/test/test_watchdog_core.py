@@ -53,6 +53,8 @@ class Boat:
         self.sent = []
         self.subsets = []           # the ``lines`` of every send (None: the whole section)
         self.counts = {}            # generation -> lines in that send
+        self.water = None           # now -> (free, metres to go), fed before every tick
+        self.timeline = []          # (time, action) of everything done
         self.core = wc.WatchdogCore(wc.Params(**params), self.now, self.mission, self.log.append)
         self.core.on_area(self.now)
         self.core.on_tf(self.now, True)
@@ -70,6 +72,7 @@ class Boat:
 
     def do(self, actions):
         self.out += actions
+        self.timeline += [(self.now, a) for a in actions]
         return actions
 
     def run(self, seconds, joy=REST, step=0.1, heartbeat='follow'):
@@ -82,6 +85,8 @@ class Boat:
             if heartbeat == 'follow' and int(self.now * 10) % 10 == 0 and \
                     self.core.desired_mode() is not None:
                 self.core.on_heartbeat(self.now, self.core.desired_mode())
+            if self.water is not None:
+                self.core.on_water(self.now, *self.water(self.now))
             self.do(self.core.tick(self.now))
 
     def take(self):
@@ -1063,3 +1068,205 @@ def test_the_helms_standby_during_a_recovery_is_not_a_yield():
 def test_bad_recovery_parameters_are_refused(bad):
     with pytest.raises(ValueError):
         wc.Params(**bad).validate()
+
+
+# -- the recovery reverses until the boat is back on free water of the map -------------------
+
+FULL = '-1 0.0'                                     # the helm at recover_throttle -1.0
+
+
+def _free_after(b, seconds, to_go=60.0):
+    """Feed a map answer: off free water (``to_go`` m left) until ``seconds`` from now."""
+    free_at = b.now + seconds
+    b.water = lambda now: (True, 0.0) if now >= free_at - 1e-9 else \
+        (False, to_go * (free_at - now) / max(seconds, 1e-9))
+    b.core.on_water(b.now, *b.water(b.now))
+    return free_at
+
+
+def _helm_times(b, helm):
+    return [t for t, a in b.timeline if a == ('helm', helm)]
+
+
+def _until_free(**params):
+    values = {'recover_reverse_s': 1.0, 'recover_max_reverse_s': 20.0,
+              'recover_throttle': -1.0, 'recover_hold_s': 2.0}
+    values.update(params)
+    return _surveying(**values)
+
+
+def test_the_reverse_goes_on_until_the_boat_is_on_free_water_then_holds_then_resends():
+    b = _until_free()
+    start = b.now
+    free_at = _free_after(b, 5.0)
+    actions = b.do(b.core.on_aground(b.now))
+    assert actions == [('mode', 'standby'), ('command', 'clear_tasks'), ('helm', FULL)]
+    assert any('backing off until free water (60 m to go; 1 to 20 s)' in line
+               for line in b.log)
+    b.run(4.0)
+    assert b.core.mission_state == wc.RECOVERING and len(b.sent) == 1   # still reversing
+    b.run(10.0)
+    reverse = _helm_times(b, FULL)
+    hold = _helm_times(b, wc.HOLD_HELM)
+    assert abs(reverse[-1] - free_at) <= 0.11       # the reverse stops when the water is free
+    assert hold and hold[0] >= reverse[-1]
+    assert hold[-1] - hold[0] == pytest.approx(1.9, abs=0.11)
+    assert any('back on free water after 5.0 s of reverse' in line for line in b.log)
+    sends = [t for t, a in b.timeline
+             if t >= start and a[0] == 'command' and a[1].startswith('replace')]
+    assert len(sends) == 1 and sends[0] > hold[-1]  # the resend comes after the hold
+    assert sends[0] - start == pytest.approx(7.0, abs=0.25)
+    assert b.subsets == [None, [1, 2]]
+    assert b.core.mission_state == wc.LOADING and b.core.desired_mode() == 'autonomous'
+    assert b.core.snapshot(b.now)['recoveries'] == 1
+
+
+def test_a_boat_free_at_once_still_gets_the_minimum_reverse():
+    b = _until_free(recover_reverse_s=2.0, recover_hold_s=0.0)
+    start = b.now
+    _free_after(b, 0.0)
+    b.do(b.core.on_aground(b.now))
+    b.run(5.0)
+    reverse = _helm_times(b, FULL)
+    assert reverse[-1] - start == pytest.approx(1.9, abs=0.11)
+    assert len(b.sent) == 2
+
+
+def test_a_boat_that_never_reaches_free_water_stops_at_the_cap_and_spends_a_recovery():
+    b = _until_free(recover_max=6)
+    start = b.now
+    b.water = lambda now: (False, 80.0)
+    b.core.on_water(b.now, False, 80.0)
+    b.do(b.core.on_aground(b.now))
+    b.run(20.5)
+    first_reverse = [t for t in _helm_times(b, FULL) if t < start + 21.0]
+    assert first_reverse[-1] - start == pytest.approx(19.9, abs=0.11)
+    assert any('not on free water after 20.0 s of reverse (80 m to go): giving up' in line
+               for line in b.log)
+    assert any('backing off until free water (80 m to go, 5 s so far)' in line
+               for line in b.log)
+    assert b.core.snapshot(b.now)['recoveries'] == 2         # the contact's and the cap's
+    b.run(2.5)                                               # the hold, then the check again
+    assert len(b.sent) == 1                                  # no lines into the obstacles
+    assert b.core.mission_state == wc.RECOVERING
+    assert b.core.snapshot(b.now)['recoveries'] == 3
+    assert any('not on free water before the lines: backing off' in line for line in b.log)
+
+
+def test_out_of_recoveries_at_the_cap_the_boat_goes_back_to_its_start():
+    b = _until_free(recover_max=1, teleport_when_stuck=True)
+    b.water = lambda now: (False, 80.0)
+    b.core.on_water(b.now, False, 80.0)
+    b.do(b.core.on_aground(b.now))                           # recovery 1 of 1
+    b.run(21.0)
+    out = b.take()
+    assert ('reset', '') in out and b.core.state == wc.MANUAL
+    assert any('still not on free water after the reverse, no recovery left' in line
+               for line in b.log)
+    assert b.core.snapshot(b.now)['teleports'] == 1
+
+
+def test_out_of_recoveries_without_teleport_the_lines_go_out_after_the_cap():
+    b = _until_free(recover_max=1, recover_max_reverse_s=3.0, recover_hold_s=0.0)
+    b.water = lambda now: (False, 80.0)
+    b.core.on_water(b.now, False, 80.0)
+    b.do(b.core.on_aground(b.now))
+    b.run(6.0)
+    assert len(b.sent) == 2 and b.core.mission_state == wc.LOADING   # left to the navigator
+    assert any('leaving the boat to the navigator' in line for line in b.log)
+
+
+def test_without_a_free_water_answer_the_reverse_is_the_fixed_time():
+    b = _until_free(recover_reverse_s=3.0, recover_hold_s=0.0)
+    start = b.now
+    b.core.on_water(b.now, False, 50.0)                      # one answer, then none: stale
+    b.do(b.core.on_aground(b.now))
+    b.run(6.0)
+    assert _helm_times(b, FULL)[-1] - start == pytest.approx(2.9, abs=0.11)
+    assert any('no free-water answer: the fixed time' in line for line in b.log)
+    assert len(b.sent) == 2
+    c = _until_free(recover_reverse_s=3.0, recover_hold_s=0.0)   # never an answer at all
+    c.do(c.core.on_aground(c.now))
+    assert any('for 3 s (no free-water answer: a fixed time)' in line for line in c.log)
+    c.run(4.0)
+    assert len(c.sent) == 2
+
+
+def test_a_touch_of_the_pad_while_waiting_for_free_water_or_holding_takes_over():
+    for wait in (5.0, 9.0):                                  # reversing past the minimum; holding
+        b = _until_free(recover_hold_s=5.0)
+        _free_after(b, 6.0)
+        b.do(b.core.on_aground(b.now))
+        b.run(wait)
+        b.take()
+        b.now += 0.1
+        actions = b.core.on_joy(b.now, *touched())
+        assert actions[0] == ('mode', 'manual')
+        assert b.core.state == wc.MANUAL and b.core.mission_state == wc.NOT_LOADED
+        b.run(1.0)
+        assert all(k != 'helm' for k, _ in b.take())
+
+
+def test_a_hand_over_off_free_water_backs_out_first_then_sends_the_section():
+    # a visitor drove the boat into the mud and left the pad (beluga, 2026-10-22)
+    b = Boat(idle_timeout=5.0, recover_reverse_s=1.0, recover_throttle=-1.0,
+             recover_hold_s=2.0)
+    b.run(3.0)
+    b.take()
+    assert b.core.state == wc.MANUAL
+    b.water = lambda now: (False, 40.0)
+    b.run(2.5)
+    assert b.core.state == wc.AUTONOMOUS
+    out = b.take()
+    assert ('mode', 'standby') in out and ('helm', FULL) in out
+    assert ('mode', 'autonomous') not in out and b.sent == []    # no lines into the shallows
+    assert b.core.mission_state == wc.RECOVERING
+    assert b.core.snapshot(b.now)['recoveries'] == 1
+    assert any('not on free water before the lines: backing off until free water' in line
+               for line in b.log)
+    _free_after(b, 3.0)
+    b.run(6.0)
+    assert b.sent == ['replace_task mission_plan b_s1'] and b.subsets == [None]
+    assert ('mode', 'autonomous') in b.take()
+    assert b.core.mission_state == wc.LOADING
+
+
+def test_a_hand_over_on_free_water_or_with_no_answer_sends_at_once():
+    for water in ((True, 0.0), None):
+        b = Boat(idle_timeout=5.0, recover_reverse_s=1.0)
+        b.water = None if water is None else (lambda now, w=water: w)
+        b.run(8.0)
+        assert b.sent == ['replace_task mission_plan b_s1']
+        assert all(a != ('mode', 'standby') for a in b.take())
+
+
+def test_a_repeat_of_the_section_off_free_water_backs_out_first():
+    b = _until_free(repeat_delay=1.0, recover_hold_s=0.0)
+    b.tasks(1, done=(0, 1, 2))                       # coasted past the last line's end
+    b.water = lambda now: (False, 20.0)
+    b.run(2.0)
+    assert len(b.sent) == 1 and b.core.mission_state == wc.RECOVERING
+    _free_after(b, 1.0)
+    b.run(3.0)
+    assert len(b.sent) == 2 and b.subsets[-1] is None
+
+
+def test_off_free_water_with_the_recovery_off_the_lines_go_out_as_before():
+    b = Boat(idle_timeout=5.0, recover_reverse_s=0.0)
+    b.water = lambda now: (False, 40.0)
+    b.run(8.0)
+    assert b.sent == ['replace_task mission_plan b_s1']
+
+
+@pytest.mark.parametrize('bad', [{'recover_throttle': 0.0}, {'recover_throttle': 0.5},
+                                 {'recover_throttle': -1.5}, {'recover_max_reverse_s': -1.0},
+                                 {'recover_hold_s': -0.1}])
+def test_bad_reverse_parameters_are_refused(bad):
+    with pytest.raises(ValueError):
+        wc.Params(**bad).validate()
+
+
+def test_the_default_reverse_is_the_old_half_reverse():
+    assert wc.Params().recover_throttle == -0.5
+    b = _surveying()
+    assert b.core.on_aground(b.now)[-1] == ('helm', wc.RECOVER_HELM)
