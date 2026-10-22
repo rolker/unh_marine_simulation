@@ -265,6 +265,9 @@ class DemoWatchdog(Node):
         # the simulator's per-boat reset (the boat keeper's topic too): a stuck boat goes
         # back to its start; absolute, asv_sim is not in the boat's namespace
         self.reset_pub = self.create_publisher(Bool, '/asv_sim/%s/sim_reset' % self.boat, 10)
+        # the whole demo's reset (the tide panel's Reset, the automatic reset): every boat is
+        # back at its start and the grid is cleared, so a surveying boat starts its section over
+        self.create_subscription(Bool, '/asv_sim/sim_reset', self.on_world_reset, 10)
         self.state_pub = self.create_publisher(
             String, 'demo_watchdog/state',
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
@@ -526,6 +529,11 @@ class DemoWatchdog(Node):
             return
         what = 'aground' if msg.other == '' else 'held by %s' % msg.other
         self.perform(self.core.on_aground(time.monotonic(), what))
+
+    def on_world_reset(self, msg):
+        """Take the whole demo's reset (``/asv_sim/sim_reset``); a false is no reset."""
+        if msg.data:
+            self.perform(self.core.on_world_reset(time.monotonic()))
 
     def on_heartbeat(self, msg):
         for item in msg.values:

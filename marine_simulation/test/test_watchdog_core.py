@@ -1270,3 +1270,43 @@ def test_the_default_reverse_is_the_old_half_reverse():
     assert wc.Params().recover_throttle == -0.5
     b = _surveying()
     assert b.core.on_aground(b.now)[-1] == ('helm', wc.RECOVER_HELM)
+
+
+# -- the whole demo's reset (/asv_sim/sim_reset: the panel's or the automatic one) --------
+
+def test_a_demo_reset_makes_a_surveying_boat_send_its_whole_section_again():
+    b = _surveying()
+    b.tasks(1, done=(0,))                       # one line of three done
+    sent_before = len(b.sent)
+    assert b.core.on_world_reset(b.now) == []
+    assert any('surveying the whole section again' in line for line in b.log)
+    assert b.core.state == wc.AUTONOMOUS and b.core.mission_state == wc.NOT_LOADED
+    b.run(3.0)
+    assert len(b.sent) == sent_before + 1
+    assert b.subsets[-1] is None                # the whole section, not the remaining lines
+    assert b.core.snapshot(b.now)['teleports'] == 0
+    assert ('reset', '') not in b.take()        # the simulator already reset: nothing sent
+
+
+def test_a_demo_reset_leaves_a_boat_the_pad_drives_to_the_pad():
+    b = Boat(idle_timeout=5.0)
+    b.run(2.0, joy=touched())
+    assert b.core.state == wc.MANUAL
+    b.take()
+    assert b.core.on_world_reset(b.now) == []
+    assert b.core.state == wc.MANUAL
+    assert any('next hand-over surveys the whole section' in line for line in b.log)
+    b.run(8.0)                                  # let go: the hand-over sends the whole section
+    assert b.core.state == wc.AUTONOMOUS and b.subsets[-1] is None
+
+
+def test_a_demo_reset_abandons_a_recovery_under_way():
+    b = _surveying(recover_reverse_s=4.0)
+    assert b.core.on_aground(b.now)[0] == ('mode', 'standby')
+    assert b.core.mission_state == wc.RECOVERING
+    b.core.on_world_reset(b.now)
+    assert b.core.mission_state == wc.NOT_LOADED
+    assert b.core.snapshot(b.now)['recoveries'] == 0
+    b.run(3.0)
+    assert b.subsets[-1] is None
+    assert wc.RECOVER_HELM not in [a[1] for a in b.take() if a[0] == 'helm']

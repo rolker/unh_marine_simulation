@@ -881,10 +881,13 @@ the manager's command line (boats launch arguments) change them for one run, and
 by `ros2 param set`, which keeps the old one).
 
 After a reset the boats are back at their starts and the coverage is about 0, so the next
-reset waits for the survey to reach the threshold again. Like the panel's Reset, the reset does
-not reach the watchdogs (they do not subscribe to `/asv_sim/sim_reset`): a boat that was
-surveying stays `AUTONOMOUS` and carries on with its section from its start pose, and a pad
-touch takes it back as usual.
+reset waits for the survey to reach the threshold again. The watchdogs hear the reset (they
+subscribe to `/asv_sim/sim_reset`, so the panel's Reset does the same): a boat that was
+surveying stays `AUTONOMOUS`, drops what was left of its section (the grid it was filling was
+just cleared) and sends its whole section again from its start, a recovery under way is
+abandoned, and a boat a pad drives is left to the pad, whose next hand-over sends the whole
+section. Until 2026-10-22 the watchdogs did not hear it, and a reset boat carried on with the
+rest of its old section into a cleared grid.
 
 ### Self-test and graph check
 

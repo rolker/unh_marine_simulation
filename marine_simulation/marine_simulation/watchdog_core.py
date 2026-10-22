@@ -634,6 +634,30 @@ class WatchdogCore:
         self._recovery_exhausted_logged = False
         return actions
 
+    def on_world_reset(self, now: float) -> List[Action]:
+        """
+        Note that the whole demo was reset: every boat is at its start, the grid cleared.
+
+        The reset is ``/asv_sim/sim_reset``, the operator's or the automatic one. A surveying
+        boat drops what was left of its section, which the reset wiped, and sends the whole
+        section again from its start (the next tick, as a hand-over does); a recovery
+        under way is abandoned, since the boat is no longer where it grounded. A boat the pad
+        drives is left to the pad; its next hand-over sends the whole section. This is not a
+        teleport: none is counted and nothing goes to the simulator, which already reset.
+        """
+        self._reset_section()
+        if self.state != AUTONOMOUS:
+            self.log('the demo was reset: the next hand-over surveys the whole section')
+            return []
+        self.log('the demo was reset: surveying the whole section again from the start')
+        self._reset_mission()
+        self._recoveries = 0
+        self._reset_recovery()
+        self._recovery_exhausted_logged = False
+        self._mismatch_since = None
+        self._mission_state(NOT_LOADED if self.has_area else NO_AREA)
+        return []
+
     def on_area(self, now: float) -> List[Action]:
         """Note that the area to survey changed: a section already sent is replaced."""
         if self.state == AUTONOMOUS and self.mission_state not in (NOT_LOADED, NO_AREA):
