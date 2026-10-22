@@ -52,6 +52,11 @@ surge and sway. Until 2026-10-22, asv_sim sent east/north components under the
 body frame. `odom` then carried them as surge and sway, and `asv_helm`'s speed PID
 read a boat heading west at 10 m/s as -10 m/s.
 
+A model with sideslip (below) moves along its whole water-relative velocity, so
+SOG/COG carry the skid and the body velocity shows it as sway: a boat skidding
+in a hard turn to starboard slides to port, `linear.y` > 0, and its `linear.x`
+is the surge only, less than the speed over the ground.
+
 ## Environment: the current, and the tidal current
 
 The steady current (`environment.current.speed`, m/s, default 1.0, and
@@ -112,6 +117,47 @@ stations are read up to the shortest array.
 the tidal current on, `.../tide_signal` (`s`), all `std_msgs/Float64`; plot them with
 `rqt_plot` or `ros2 topic echo` next to `<asv_sim>/environment/tide_level`.
 
+## Sideslip: skidding in a hard turn
+
+A hull turns by running at a drift angle, and its side force is limited. With
+`max_lateral_acceleration` > 0 a hard turn therefore **skids**: the bow turns
+as the rudder asks (the yaw-rate law is unchanged), but the path can curve only
+as fast as the side force allows, about `max_lateral_acceleration / speed`
+radians per second; the difference becomes drift, and the drift costs speed.
+The water-relative velocity is a vector in the boat's axes, `speed` (surge,
+along the bow, as before) and `sway` (positive to starboard). Each integration
+sub-step (`Dynamics._skid`):
+
+1. **Kinematics**: the hull turns by `yaw_rate * dt` under the velocity, which
+   keeps its direction in the world, so in the boat's axes it rotates by
+   `-yaw_rate * dt` (exact; the speed is unchanged).
+2. **Side force**: rotates the velocity back toward the hull axis (the bow, or
+   the stern going astern) by at most `max_lateral_acceleration * dt / |V|`.
+   Within that the hull grips (drift exactly 0); beyond it the rest stays as
+   drift, which the hull takes back at the same rate once the turn eases.
+3. **Drift drag**: `drift_drag_coefficient * |sway|` of deceleration along the
+   velocity (implicit: the velocity is divided by `1 + dt * k * |sin(drift)|`).
+
+Thrust and the surge drag then act along the bow as before. Position follows
+the whole velocity plus the current. Every part is a rotation or an implicit
+shrink, so no step length makes it unstable, and the side force per unit mass
+never exceeds `max_lateral_acceleration`. With a drift, thrust along the bow
+also pulls the path round, so under power the path can curve somewhat tighter
+than the side force alone gives. A contact takes away the sway into the
+obstacle as it does the surge, and `collision.stop_on_terrain` stops both; a
+reset, `set_pose` and an excursion recovery zero the sway, and switching the
+sideslip off live drops it. The diagnostics carry `sway` (m/s), `drift_angle`
+(deg, the velocity's angle off the hull axis, positive to starboard: a turn to
+starboard drifts negative) and `lateral_acceleration` (m/s^2) for a model with
+sideslip only.
+
+| Key | Default | Range | Meaning |
+|-----|---------|-------|---------|
+| `max_lateral_acceleration` | `0.0` m/s^2 | 0 to 1000 | Largest hull side force per unit mass; 0 = no sideslip, the velocity always along the heading (the historical model, unchanged) |
+| `drift_drag_coefficient` | `0.0` 1/s | 0 to 100 | Extra deceleration per m/s of sway, along the velocity; only acts with sideslip |
+
+Both are validated (finite, >= 0) and live.
+
 ## Attitude: waves, heel and trim
 
 Roll and pitch are REP-103 about the boat's own axes: roll positive lifts the
@@ -123,11 +169,15 @@ boundary. Three things add up to the attitude:
 - **Waves**: the `environment.waves.{heave,roll,pitch}.{amplitudes,periods,phases}`
   harmonic components, multiplied by `environment.waves.scale` (default 1.0;
   0 is flat calm, 0.5 calmer, 2 lively; live).
-- **Heel in a turn**: `heel_sign * heel_factor * atan2(speed * yaw_rate, g)`,
+- **Heel in a turn**: `heel_sign * heel_factor * atan2(lateral, g)`,
   the apparent-gravity angle of the lateral acceleration, clamped to
-  `max_heel`. A positive yaw rate is a turn to starboard, so `heel_sign` `+1`
-  leans the boat into the turn (starboard down, a planing hull) and `-1`
-  outward (a displacement hull).
+  `max_heel`. `lateral` is `speed * yaw_rate` for a model without sideslip
+  (the path turns with the bow); with sideslip it is the hull side force the
+  boat developed (`lateral_acceleration`, at most `max_lateral_acceleration`),
+  since a skidding bow turns faster than the path and only the path's
+  curvature presses the boat sideways. A positive yaw rate is a turn to
+  starboard, so `heel_sign` `+1` leans the boat into the turn (starboard down,
+  a planing hull) and `-1` outward (a displacement hull).
 - **Trim under throttle**: `trim_factor * atan2(a, g)` bow up while
   accelerating and bow down while braking, plus `running_trim_deg *
   (speed / max_speed)^2` bow up, clamped to `max_trim`.
@@ -171,10 +221,10 @@ so a hard turn's roll is what degrades the data, and smooth driving does not.
   the rest of a longer gap is dropped, with a warning that the platform fell
   behind (logged at most once every 5 s). Noise is applied in every sub-step,
   as it would be for the same number of ordinary updates.
-- If a state value (speed, yaw rate, position, heading, rpm, rudder angle)
+- If a state value (speed, sway, yaw rate, position, heading, rpm, rudder angle)
   is not finite after an update, or the arithmetic fails, the platform is
-  logged at ERROR level by name, reset to rest at its last finite position
-  and the node carries on. The node does not exit on a numerical excursion.
+  logged at ERROR level by name, reset to rest (sway and drift included) at
+  its last finite position and the node carries on. The node does not exit on a numerical excursion.
 
 Model parameters (`models.<name>.<key>`, set in the model YAML):
 
