@@ -39,12 +39,19 @@
 # (demo_joysticks.yaml for labelled ports, demo_joysticks_plug_order.yaml for any pads
 # in plug order, demo_layout.yaml).
 #
-# Console log: everything this script and the manager print, on stdout and on stderr, is also
-# written to ~/.local/state/marine_simulation_demo/console/run-<date>-<time>-<pid>.log (the
-# path is printed first; the last 20 are kept), so a stack dump of a stuck manager can be
-# read after the window is gone. The terminal still shows everything, stdout and stderr stay
-# apart, and the manager is still exec'd: its exit status, ctrl-c and the signals reach it
-# exactly as without the log. Only colour is lost: the manager's output is a pipe now.
+# Run directory and console log: every start makes a new directory
+# ~/data/logs/demo/<YYYYMMDD-HHMMSS>/ ($DEMO_LOG_ROOT instead of ~/data/logs/demo; a name that is
+# taken gets -2, -3 ...: an earlier run's directory is never reused). Everything this script
+# and the manager print, on stdout and on stderr, is also written to console.log in it (the
+# path and the free disk space are printed first), so a stack dump of a stuck manager can be
+# read after the window is gone. The manager records the run's bag beside it (bag/; it is
+# told the directory as $DEMO_RUN_DIR; --no-record switches the recording off). ~/data/logs
+# is data of record: nothing here deletes, prunes or overwrites anything under it, and an
+# existing console.log is never written into. (Console logs before 2026-10-23 are in
+# ~/.local/state/marine_simulation_demo/console/, which is left as it was.) The terminal
+# still shows everything, stdout and stderr stay apart, and the manager is still exec'd: its
+# exit status, ctrl-c and the signals reach it exactly as without the log. Only colour is
+# lost: the manager's output is a pipe now.
 
 hold=1
 for arg in "$@"; do
@@ -66,22 +73,34 @@ die() {
 
 [ -n "${HOME:-}" ] || die "HOME is not set."
 
-CONSOLE_KEEP=20
-start_console_log() { # copy stdout and stderr to a new log file; never stops the demo
-    local dir=$HOME/.local/state/marine_simulation_demo/console log old
-    local logs=()
-    log=$dir/run-$(date +%Y%m%d-%H%M%S)-$$.log
-    if ! mkdir -p "$dir" 2> /dev/null || ! : >> "$log" 2> /dev/null; then
-        echo "WARNING: cannot write the console log in $dir; the demo runs without one." >&2
+LOG_ROOT=${DEMO_LOG_ROOT:-$HOME/data/logs/demo}
+RUN_DIR=
+start_console_log() { # make this run's directory, copy stdout and stderr to its console.log;
+    # never stops the demo, never deletes or overwrites anything under LOG_ROOT
+    local stamp run log n=1
+    if ! mkdir -p -- "$LOG_ROOT" 2> /dev/null; then
+        echo "WARNING: cannot make $LOG_ROOT; the demo runs without a console log." >&2
         return 0
     fi
-    # the names sort by time: drop all but the newest CONSOLE_KEEP (this one included)
-    logs=("$dir"/run-*.log)
-    if [ "${#logs[@]}" -gt "$CONSOLE_KEEP" ]; then
-        for old in "${logs[@]:0:${#logs[@]}-CONSOLE_KEEP}"; do
-            rm -f -- "$old"
-        done
+    stamp=$(date +%Y%m%d-%H%M%S)
+    run=$LOG_ROOT/$stamp
+    # mkdir without -p fails on a name that exists: a new directory, or none
+    until mkdir -- "$run" 2> /dev/null; do
+        n=$((n + 1))
+        if [ ! -e "$run" ] || [ "$n" -gt 99 ]; then
+            echo "WARNING: cannot make a run directory in $LOG_ROOT; the demo runs without a console log." >&2
+            return 0
+        fi
+        run=$LOG_ROOT/$stamp-$n
+    done
+    log=$run/$CONSOLE_LOG_NAME
+    # noclobber: the file is created here or not at all (the directory is new, but be sure)
+    if ! (set -C && : > "$log") 2> /dev/null; then
+        echo "WARNING: cannot write the console log $log; the demo runs without one." >&2
+        RUN_DIR=$run
+        return 0
     fi
+    RUN_DIR=$run
     # Process substitution, not a pipe into tee: the manager stays this script's own process
     # (exec'd below), so its exit status is the script's and every signal sent to this pid
     # reaches it. Each tee ignores SIGINT, SIGTERM and SIGHUP, which ctrl-c and a closed
@@ -94,7 +113,14 @@ start_console_log() { # copy stdout and stderr to a new log file; never stops th
     exec 3>&- 4>&-
     echo "Console log: $log"
 }
+print_free_space() { # one line: what is free on the disk of the run directories
+    local free
+    free=$(df -h --output=avail -- "${RUN_DIR:-$LOG_ROOT}" 2> /dev/null | tail -n 1) || return 0
+    [ -n "$free" ] && echo "Free disk space for the logs and the recording: ${free// /} (${RUN_DIR:-$LOG_ROOT})"
+}
+CONSOLE_LOG_NAME=console.log
 start_console_log
+print_free_space
 CONFIG_DIR=${DEMO_CONFIG_DIR:-$HOME/.config/marine_simulation_demo}
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -164,24 +190,25 @@ no_joysticks=1 no_layout=1 want_help=1
 discovery_server=1
 [ "${DEMO_DISCOVERY_SERVER:-0}" = 1 ] && discovery_server=0
 profile=
-given_joysticks= given_layout= given_target=
+given_joysticks= given_layout= given_target= given_run_dir=
+record=0
 while [ $# -gt 0 ]; do
     arg=$1
     shift
     case "$arg" in
-        --joysticks | --layout | --target | --profile)
+        --joysticks | --layout | --target | --profile | --run-dir)
             [ $# -gt 0 ] || die "$arg needs a value."
             value=$1
             shift
             ;;
-        --joysticks=* | --layout=* | --target=* | --profile=*)
+        --joysticks=* | --layout=* | --target=* | --profile=* | --run-dir=*)
             value=${arg#*=}
             arg=${arg%%=*}
             ;;
         *) value= ;;
     esac
     case "$arg" in
-        --joysticks | --layout | --target | --profile)
+        --joysticks | --layout | --target | --profile | --run-dir)
             [ -n "$value" ] || die "$arg needs a non-empty value."
             ;;
     esac
@@ -196,9 +223,12 @@ while [ $# -gt 0 ]; do
         --joysticks) given_joysticks=$(expand_tilde "$value") value=$given_joysticks ;;
         --layout) given_layout=$(expand_tilde "$value") value=$given_layout ;;
         --target) given_target=$(expand_tilde "$value") value=$given_target ;;
+        --run-dir) given_run_dir=$(expand_tilde "$value") value=$given_run_dir ;;
+        --no-record) record=1 ;;
+        --record) record=0 ;;
     esac
     case "$arg" in
-        --joysticks | --layout | --target | --profile) passed+=("$arg" "$value") ;;
+        --joysticks | --layout | --target | --profile | --run-dir) passed+=("$arg" "$value") ;;
         *) passed+=("$arg") ;;
     esac
 done
@@ -259,6 +289,14 @@ fi
 # processes only, so nothing here is exported to the caller's shell
 if [ "$discovery_server" -eq 0 ] && [ "$want_help" -ne 0 ]; then
     args+=(--discovery-server)
+fi
+
+# The manager records into this run's directory, beside the console log (its own --run-dir
+# wins). Exported for the manager only: this script's caller never sees it.
+if [ "$record" -eq 0 ] && [ -z "$given_run_dir" ] && [ -n "$RUN_DIR" ]; then
+    export DEMO_RUN_DIR=$RUN_DIR
+else
+    unset DEMO_RUN_DIR
 fi
 
 manager=$(manager_tool) || finish 1
