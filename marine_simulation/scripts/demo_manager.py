@@ -295,8 +295,9 @@ def build_parser() -> argparse.ArgumentParser:
                              'pad-less boat surveys its section); on unless --no-watchdog')
     parser.add_argument('--ais', action=argparse.BooleanOptionalAction, default=True,
                         help='with --nav, every boat sees the others as simulated AIS targets '
-                             'and its costmaps avoid them (scripts/demo_ais.py, the '
-                             'ais_layer of demo_nav); on unless --no-ais')
+                             'in its costmaps, which its planned transits go around (not its '
+                             'survey lines; scripts/demo_ais.py, the ais_layer of demo_nav); '
+                             'on unless --no-ais')
     parser.add_argument('--joysticks', type=non_empty, metavar='FILE',
                         help="this computer's gamepad bindings (default: the installed example)")
     layout = parser.add_mutually_exclusive_group()

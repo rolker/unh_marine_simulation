@@ -970,9 +970,9 @@ def generate_launch_description():
         declare('enable_ais', TextSubstitution(text='true'),
                 'With enable_nav: every boat sees the others as simulated AIS targets (one '
                 'node, scripts/demo_ais.py, reporting the navigation of each boat every 2 s on '
-                '/<boat>/ais/contacts of the others) and both of its nav2 costmaps avoid them '
-                '(an ais_layer::AISLayer, marine_simulation.demo_nav). Ignored without '
-                'enable_nav.'),
+                '/<boat>/ais/contacts of the others) and both of its nav2 costmaps mark them '
+                '(an ais_layer::AISLayer, marine_simulation.demo_nav): planned transits go '
+                'around them, survey lines are not planned. Ignored without enable_nav.'),
         declare('idle_timeout', TextSubstitution(text=''),
                 'Watchdog: seconds without pad activity before the boat surveys by itself. '
                 'Empty: the demo value in config/demo_params.yaml.'),
