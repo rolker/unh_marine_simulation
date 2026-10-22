@@ -56,7 +56,8 @@ BIGGER = [(43.0, -70.7), (43.0, -70.5), (43.2, -70.5)]
 
 @pytest.fixture
 def node(monkeypatch):
-    monkeypatch.setenv('ROS_DOMAIN_ID', str(1 + os.getpid() % 100))
+    # 101..200: never a live demo's domain (run_demo.sh uses 42)
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(101 + os.getpid() % 100))
     monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
     monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
     spec = importlib.util.spec_from_file_location('demo_watchdog', SCRIPT)
@@ -321,7 +322,7 @@ def test_an_unreadable_costmap_yaml_means_no_section_not_a_crash(node):
 
 
 def test_a_costmap_yaml_without_its_origin_is_refused_at_start(monkeypatch):
-    monkeypatch.setenv('ROS_DOMAIN_ID', str(1 + os.getpid() % 100))
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(101 + os.getpid() % 100))
     monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
     spec = importlib.util.spec_from_file_location('demo_watchdog_origin', SCRIPT)
     module = importlib.util.module_from_spec(spec)
@@ -388,7 +389,7 @@ def test_the_section_layout_reaches_the_section_planner(node, monkeypatch):
 
 
 def test_an_unknown_section_layout_is_refused_at_start(monkeypatch):
-    monkeypatch.setenv('ROS_DOMAIN_ID', str(1 + os.getpid() % 100))
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(101 + os.getpid() % 100))
     monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
     spec = importlib.util.spec_from_file_location('demo_watchdog_layout', SCRIPT)
     module = importlib.util.module_from_spec(spec)
@@ -403,7 +404,7 @@ def test_an_unknown_section_layout_is_refused_at_start(monkeypatch):
 
 
 def _watchdog_with(monkeypatch, name, *params):
-    monkeypatch.setenv('ROS_DOMAIN_ID', str(1 + os.getpid() % 100))
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(101 + os.getpid() % 100))
     monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
     spec = importlib.util.spec_from_file_location(name, SCRIPT)
     module = importlib.util.module_from_spec(spec)
