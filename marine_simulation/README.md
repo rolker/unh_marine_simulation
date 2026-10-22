@@ -795,8 +795,12 @@ real boats run, from the real launch files:
   every transit as a straight line, beach or not (2026-10-21: boats into the shore at 13 to
   22 m/s on the way to their first line). `marine_simulation.demo_costmap` turns the truth
   grid the sonars sample (`mbes_grid_file`) into a nav2 `map_server` map at launch: every
-  cell shallower than `costmap_min_depth` (2 m of MLLW depth, no tide: exact at low water,
-  conservative by up to 3 m at high; the hull grounds at 0.4 m) is occupied (black, lethal),
+  cell shallower than `costmap_min_depth` (1 m of MLLW depth, no tide: the 0.4 m draft at the
+  lowest tide, 0.35 m below MLLW, with a quarter metre under the keel, so exact at low water and
+  conservative by up to 3.6 m at high; it was 2 m until 2026-10-22, which made obstacles of the
+  0 to 2 m water, navigable at every tide, in which the full-chord survey lines spend 17 % of
+  their length, and a line end inside an obstacle is one the avoidance controller cannot
+  avoid) is occupied (black, lethal),
   and so are the charted piers, pontoons, piles, buoys, beacons, rocks and wrecks the
   simulator collides with (`charted_objects`, the same ENC cells, drawn as capsules of their
   footprint width; run 10 of 2026-10-21: a boat backing off its line was held by the
@@ -1083,7 +1087,8 @@ What the files are for, and the clips the demo has switched off (kept, with thei
 demo that wants them back). The watchdog is handed the sonars' bathymetry grid (`grid_file`,
 the resolved `mbes_grid_file`) and, with nav, the costmap map nav2 plans on (`costmap_yaml`, the
 file the boats launch built, with `costmap_origin_latitude`/`longitude`). Surveyable water is
-water at least `min_depth_m` deep (2 m) that lies in a free map cell at least
+water at least `min_depth_m` deep (1 m, the costmap map's own threshold, which the boats
+launch passes; 2 m until 2026-10-22) that lies in a free map cell at least
 `map_clearance_m` (120 m, a disc) from any occupied or caution cell (`demo_costmap.MapClearance`);
 `weight_cells_by_water` cuts the grid by it. `clip_lines_to_water` cuts each line back to its
 longest run of such water with `shore_margin_m` (50 m) to spare along the line at both ends,

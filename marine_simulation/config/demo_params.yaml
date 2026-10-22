@@ -156,8 +156,8 @@
 # the long side of the area. section_layout grid: the area is a 2 by 2 checkerboard of equal
 # areas instead of four parallel bands, and neighbouring cells run their lines square to each
 # other, so the boats do not all survey the same way. The cuts share out surveyable water
-# (weight_cells_by_water: 2 m deep and free on the costmap map, map_clearance_m from its
-# obstacles), not the polygon, which takes in land: an equal share of the polygon left the
+# (weight_cells_by_water: min_depth_m deep and free on the costmap map, map_clearance_m from
+# its obstacles), not the polygon, which takes in land: an equal share of the polygon left the
 # fourth boat one 105 m line (2026-10-22). grid_cells puts the
 # boats, which start in a row west to east, on the cells NW, SW, NE, SE (cells count along the
 # rows from the south-west), the one order of the 24 in which no two transits from the starts
@@ -175,10 +175,14 @@
 # edges lie on the shore, and on 2026-10-21, with no clip and no land in the costmaps, all
 # four boats drove their line ends onto the beach at 13 to 22 m/s and stuck; the water clip
 # (grid_file, from the launch) then cut each line to its longest run of water min_depth_m
-# deep (2 m: the hull draws 0.4 m, low water is -0.35 m and the soundings carry noise)
+# deep (2 m then: the hull draws 0.4 m, low water is -0.35 m and the soundings carry noise)
 # with shore_margin_m (50 m: half the 35 m hull plus turn room) of it to spare at both
 # ends, and the map clip (below) cut it again to the costmap map's free cells. Both
-# thresholds still decide what the grid's cuts count as surveyable water.
+# thresholds still decide what the grid's cuts count as surveyable water. min_depth_m is
+# 1.0 m since 2026-10-22, the costmap map's own threshold (demo_costmap: the 0.4 m draft at
+# the lowest tide, 0.35 m below MLLW, with a quarter metre to spare; the boats launch passes
+# its costmap_min_depth, so the two cannot drift apart): 2 m made obstacles of the 0 to 2 m
+# water, navigable at every tide, that the full-chord lines spend 17 % of their length in.
 # A boat that still runs aground (a terrain or charted-
 # object contact from asv_sim, or a line the navigator gives up within contact_window_s
 # of one) is recovered: helm in standby, mission cleared, recover_reverse_s of half reverse
@@ -220,7 +224,7 @@
     clip_lines_to_water: false
     clip_lines_to_map: false
     weight_cells_by_water: true
-    min_depth_m: 2.0
+    min_depth_m: 1.0
     shore_margin_m: 50.0
     map_clearance_m: 120.0
     recover_reverse_s: 6.0

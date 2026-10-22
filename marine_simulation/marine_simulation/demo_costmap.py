@@ -63,10 +63,18 @@ height and millimetres of position at 2 km). The depth of an output cell is the 
 of the source cells it covers (``GRA_Min``), so a 2.5 m cell is "shallow" when any 2 m
 source cell under it is.
 
-The depth is MLLW depth with no tide: the demo's tide runs from about -0.35 m to +3.2 m
-above MLLW, so the threshold is exact at low water and conservative by up to 3 m at high
-water. The hull grounds at 0.4 m of water; ``min_depth_m`` 2.0 leaves the 1.96 sigma of
-the grid's own noise and a boat's trim.
+The depth is MLLW depth with no tide: the demo's tide runs from -0.35 m to +3.2 m above
+MLLW, so the threshold is exact at low water and conservative by up to 3.6 m at high
+water. ``DEFAULT_MIN_DEPTH_M`` (1.0 m) is derived from the hull and the tide below: the
+simulator grounds a boat where the truth grid's depth plus the tide is less than its draft,
+so water 1.0 m deep at MLLW keeps a quarter of a metre under the keel at the lowest tide.
+It was 2.0 m until 2026-10-22 (its note: the grid's noise and a boat's trim). But the map
+and the simulator's terrain are the same truth grid (and the map takes the minimum of the
+cells under each of its own), so there is no noise between them, and the simulator's
+grounding test has no trim. And 2 m made obstacles of the 0 to 2 m water, navigable at
+every tide, in which the demo's full-chord survey lines spend 17 % of their length: the
+corridor of the avoidance controller is pinned to a line's ends, so a line end inside an
+obstacle cannot be avoided, and a line start inside one fails NavFn's transit.
 
 Plain Python (GDAL and numpy, both already dependencies through ``mbes_sim``); no ROS, so
 it is unit tested directly.
@@ -79,9 +87,26 @@ from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
-DEFAULT_MIN_DEPTH_M = 2.0
+# The demo hull's draft (asv_sim/config/demo.yaml ``models.demo.draft``): asv_sim grounds a
+# boat where grid depth + tide - draft < 0 at any of five hull points (asv_sim collision.py,
+# TerrainSource). No heave or trim enters that test.
+DEMO_DRAFT_M = 0.4
+# The lowest the demo's tide goes, metres above MLLW: asv_sim's harmonic tide is
+# msl_above_mllw + sum(amplitude * cos(...)) (environment.py getTide), with Fort Point's
+# 1.43 m and M2, N2, S2 of 1.295, 0.289 and 0.197 m (asv_sim/config/environment.yaml, the
+# node's defaults; demo.yaml and the launch change only the speed), so its floor is
+# 1.43 - 1.781 = -0.351 m. The tests read both values back from asv_sim.
+LOWEST_TIDE_M = -0.351
+# Water shallower than this at MLLW is an obstacle: the draft, the depth the lowest tide
+# takes away, and a quarter of a metre to spare (UNDER_KEEL_AT_LOWEST_TIDE_M), rounded to
+# the decimetre. Shallower than 2.0 m until 2026-10-22 (see the module's docstring).
+DEFAULT_MIN_DEPTH_M = 1.0
+UNDER_KEEL_AT_LOWEST_TIDE_M = DEFAULT_MIN_DEPTH_M + LOWEST_TIDE_M - DEMO_DRAFT_M   # 0.249
 # Half the 35 m hull plus a little turn room; nav2's inflation layer (Ben's, 150 m at a
-# gentle slope) adds the "keep away from the shore" cost on top of this hard margin.
+# gentle slope) adds the "keep away from the shore" cost on top of this hard margin. It is
+# horizontal room for the hull's ends (asv_sim tests the bow and stern, 17.5 m from the
+# centre, against the depth too), so it does not depend on the depth threshold: at 1.0 m
+# the band lies over the 1 to 2 m water around the shallows, all navigable.
 DEFAULT_MARGIN_M = 30.0
 # The global costmap's resolution (demo_nav.GLOBAL_COSTMAP_RESOLUTION_M): the static layer
 # resamples the map to each costmap's own resolution, so the map need not be finer.

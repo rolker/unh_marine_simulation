@@ -302,7 +302,7 @@ def test_the_grid_file_clips_the_shipped_section_to_water(node):
     for track in plan[0]['children']:
         for wp in track['children']:
             depth = node.depth_at(wp['latitude'], wp['longitude'])
-            assert depth is not None and depth >= 2.0
+            assert depth is not None and depth >= node.section_settings['min_depth_m']
 
 
 # -- a contact of this boat reaches the recovery ----------------------------------------------
@@ -532,7 +532,7 @@ def test_with_the_demo_switches_the_grid_gets_the_files_for_its_cuts_only(node, 
     assert seen['clip_to_depth'] is False and seen['clip_to_navigable'] is False
     assert seen['weight_cells'] is True
     assert 'edge to edge' in node.describe_lines()
-    assert 'share out water 2 m deep and map cells 120 m clear' in node.describe_lines()
+    assert 'share out water 1 m deep and map cells 120 m clear' in node.describe_lines()
 
 
 def test_a_file_nothing_uses_is_not_loaded(node, monkeypatch):

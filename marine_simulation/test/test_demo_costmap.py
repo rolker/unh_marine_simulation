@@ -34,6 +34,7 @@ A synthetic GeoTIFF in the map's own local projection (so the warp is the identi
 the resolution change): water, a land strip to the east, a shallow pocket, a nodata cell.
 """
 
+import ast
 import os
 import pathlib
 
@@ -42,6 +43,7 @@ import numpy as np
 from osgeo import gdal
 from osgeo import osr
 import pytest
+import yaml
 
 ORIGIN = (43.0737, -70.7050)
 STEP = 2.0            # source cell, metres
@@ -185,6 +187,41 @@ def test_the_three_levels_become_lethal_a_dear_cost_and_free_in_nav2():
     assert value(demo_costmap.FREE) == 0 and cost(0) == 0
     assert value(demo_costmap.CAUTION) == 59 and cost(59) == 149
     assert 120 <= cost(value(demo_costmap.CAUTION)) <= 180      # dear, not a wall
+
+
+def _asv_sim_tide_floor_and_draft():
+    """Return the lowest tide above MLLW and the demo draft, read from asv_sim's source."""
+    repo = pathlib.Path(__file__).resolve().parents[2] / 'asv_sim'
+    tree = ast.parse((repo / 'asv_sim' / 'environment.py').read_text())
+    defaults = {t.id: ast.literal_eval(node.value) for node in tree.body
+                if isinstance(node, ast.Assign) for t in node.targets
+                if isinstance(t, ast.Name) and t.id.startswith('_DEFAULT_')}
+    demo = yaml.safe_load((repo / 'config' / 'demo.yaml').read_text())
+    demo = demo['asv_sim']['ros__parameters']
+    # the demo leaves the tide's height to the node's defaults (demo.yaml and the launch only
+    # set its speed), and environment.yaml carries the same numbers
+    assert not [k for k in demo if k.startswith('environment.tide.')
+                and k != 'environment.tide.speed_factor']
+    env = yaml.safe_load((repo / 'config' / 'environment.yaml').read_text())
+    env = env['asv_sim']['ros__parameters']
+    assert env['environment.tide.constituents.amplitudes'] == defaults['_DEFAULT_TIDE_AMPLITUDES']
+    assert env['environment.tide.msl_above_mllw'] == defaults['_DEFAULT_MSL_ABOVE_MLLW']
+    # msl + sum(a cos(...)): the floor when every constituent is at its trough
+    floor = defaults['_DEFAULT_MSL_ABOVE_MLLW'] - sum(defaults['_DEFAULT_TIDE_AMPLITUDES'])
+    return floor, demo['models.demo.draft']
+
+
+def test_the_depth_threshold_is_the_draft_at_the_lowest_tide_with_room_to_spare():
+    floor, draft = _asv_sim_tide_floor_and_draft()
+    assert demo_costmap.LOWEST_TIDE_M == pytest.approx(floor, abs=1e-9)
+    assert demo_costmap.DEMO_DRAFT_M == draft
+    # a cell at the threshold, at the lowest tide, under the deepest point of the hull
+    under_keel = demo_costmap.DEFAULT_MIN_DEPTH_M + floor - draft
+    assert under_keel == pytest.approx(demo_costmap.UNDER_KEEL_AT_LOWEST_TIDE_M)
+    assert 0.2 <= under_keel <= 0.3
+    # 1.0 m: the 0 to 2 m water a full-chord line crosses is no longer an obstacle (it was
+    # 2.0 m until 2026-10-22, and every tide floats the hull over 1 m of MLLW water)
+    assert demo_costmap.DEFAULT_MIN_DEPTH_M == 1.0
 
 
 @pytest.mark.parametrize('min_depth, margin, resolution', [

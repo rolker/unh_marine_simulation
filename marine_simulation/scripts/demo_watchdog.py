@@ -108,11 +108,13 @@ SECTION_DEFAULTS = {
     'min_line_length': 30.0,
     'survey_speed_knots': 19.4,
     'line_heading_deg': float('nan'),
-    # water this deep (MLLW; the hull draws 0.4 m, low water is -0.35 m and the soundings
-    # carry noise) is surveyable: the grid's cuts share it out (weight_cells_by_water), and
-    # with clip_lines_to_water the lines are cut back to it, with shore_margin_m of such
-    # water to spare along the line at both ends; needs grid_file
-    'min_depth_m': 2.0,
+    # water this deep (MLLW) is surveyable: the grid's cuts share it out
+    # (weight_cells_by_water), and with clip_lines_to_water the lines are cut back to it, with
+    # shore_margin_m of such water to spare along the line at both ends; needs grid_file. The
+    # costmap map's threshold (demo_costmap.DEFAULT_MIN_DEPTH_M: the 0.4 m draft at the
+    # -0.35 m lowest tide, a quarter metre to spare), so the cuts weigh the water the map
+    # calls free; the boats launch passes its costmap_min_depth here. 2.0 until 2026-10-22.
+    'min_depth_m': 1.0,
     'shore_margin_m': 50.0,
     # with costmap_yaml, a free cell of the costmap map at least this far from an obstacle
     # is surveyable too (2-D, the map nav2 plans on): the cuts weigh it, and with
