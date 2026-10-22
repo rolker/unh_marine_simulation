@@ -38,10 +38,10 @@ first survey line). This module turns the ground-truth bathymetry the demo's son
 ``map_server`` map with THREE levels: every cell shallower than ``min_depth_m`` (or with
 no data) is occupied, the band ``margin_m`` wide around that is CAUTION, the rest free.
 With ``enc_dir`` the charted objects the simulator collides with (piers, pontoons, piles,
-buoys, beacons, rocks and wrecks of the installed ENC cells, through ``asv_sim.charts``) are
-occupied too, with the band around them: the planner used to route through the pontoons by
-the Coast Guard station, and a boat backing off its line was held by them (run 10 of
-2026-10-21).
+beacons, rocks and wrecks of the installed ENC cells, through ``asv_sim.charts``, less the
+buoys of ``ENC_FOOTPRINTS``) are occupied too, with the band around them: the planner used
+to route through the pontoons by the Coast Guard station, and a boat backing off its line
+was held by them (run 10 of 2026-10-21).
 ``nav2_costmap_2d::StaticLayer`` folds it into both costmaps (``demo_nav``), so NavFn
 routes through water. The band used to be occupied too; occupied is LETHAL to NavFn,
 which refuses to plan FROM a lethal cell, and a boat that overran a line end at 20 m/s
@@ -85,6 +85,14 @@ DEFAULT_MARGIN_M = 30.0
 # The global costmap's resolution (demo_nav.GLOBAL_COSTMAP_RESOLUTION_M): the static layer
 # resamples the map to each costmap's own resolution, so the map need not be finer.
 DEFAULT_RESOLUTION_M = 2.5
+
+# The charted classes the demo leaves out, as ``asv_sim.charts`` CLASS=metres overrides (0
+# drops a class): the buoys. A real boat's costmap does not carry them either, since buoys
+# drag and get moved, and its perception finds the actual buoy; CAMP does not draw them, so
+# a visitor's boat stopped dead on something nobody could see (bluefin on a BOYLAT,
+# 2026-10-22). The fixed beacons stay. The simulator's ``collision.enc_footprints`` and this
+# map get the same list, so the planner and the boats agree on what is solid.
+ENC_FOOTPRINTS = ('BOYCAR=0', 'BOYINB=0', 'BOYISD=0', 'BOYLAT=0', 'BOYSAW=0', 'BOYSPP=0')
 
 # The demo truth grid built by `ros2 run mbes_sim build_demo_bathy` (see the README). The
 # launches use it when it exists and otherwise fall back to the packaged chart grid.

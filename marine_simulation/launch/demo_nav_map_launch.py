@@ -111,7 +111,8 @@ def launch_setup(context, *args, **kwargs):
     map_yaml = demo_costmap.write_occupancy_map(
         grid_file, os.path.join(demo_support.state_dir(), 'nav'), lat, lon,
         min_depth_m=min_depth, margin_m=margin,
-        resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M, enc_dir=enc_dir)
+        resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M, enc_dir=enc_dir,
+        enc_footprints=demo_costmap.ENC_FOOTPRINTS)
     return [LogInfo(msg='%s; costmap map %s (origin %.6f, %.6f; shallower than %g m%s and %g m '
                         'around it occupied) served on %s in frame %s'
                         % (grid_message, map_yaml, lat, lon, min_depth,

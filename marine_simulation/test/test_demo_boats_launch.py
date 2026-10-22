@@ -672,7 +672,17 @@ def test_asv_sim_grounds_the_boats_on_the_sonar_grid_when_there_is_one(roster):
 def test_asv_sim_gets_the_charted_objects_when_a_cell_directory_is_given(roster):
     params = demo.asv_sim_parameters(roster, 10.0, 0.0, '', '/share/asv_sim/enc')
     assert params['collision.enc_dir'] == '/share/asv_sim/enc'
+    assert params['collision.enc_footprints'] == list(demo.demo_costmap.ENC_FOOTPRINTS)
     assert 'collision.enc_dir' not in demo.asv_sim_parameters(roster, 10.0, 0.0)
+
+
+def test_the_demo_leaves_every_buoy_class_out_and_keeps_the_fixed_objects():
+    from asv_sim import charts
+    table = charts.parse_footprints(demo.demo_costmap.ENC_FOOTPRINTS)
+    buoys = [k for k in charts.DEFAULT_FOOTPRINTS if k.startswith('BOY')]
+    assert buoys and all(table[k] == 0.0 for k in buoys)
+    assert all(table[k] == charts.DEFAULT_FOOTPRINTS[k]
+               for k in charts.DEFAULT_FOOTPRINTS if k not in buoys)
 
 
 def test_the_launch_hands_asv_sim_the_grid_the_sonars_use():
@@ -964,7 +974,8 @@ def test_with_nav_the_costmap_map_is_built_once_from_the_grid_at_the_shared_orig
     assert (lat, lon) == TARGET_ORIGIN
     assert kw == {'min_depth_m': 1.5, 'margin_m': 12.0,
                   'resolution_m': demo.demo_nav.GLOBAL_COSTMAP_RESOLUTION_M,
-                  'enc_dir': ''}                 # charted_objects is off in this context
+                  'enc_dir': '',                 # charted_objects is off in this context
+                  'enc_footprints': demo.demo_costmap.ENC_FOOTPRINTS}
     assert written == [os.path.join(str(nav_state), 'costmap-stub.yaml')]
 
 
@@ -978,6 +989,7 @@ def test_with_nav_the_costmap_map_gets_the_charted_objects_the_boats_get(
     demo.launch_setup(_setup_context(tmp_path, enable_nav='true', charted_objects='true'))
     (call,) = no_host_checks
     assert call[4]['enc_dir'] == str(share / 'enc') == calls[0][-1]
+    assert call[4]['enc_footprints'] == demo.demo_costmap.ENC_FOOTPRINTS
 
 
 def test_without_nav_no_costmap_map_is_built(tmp_path, no_host_checks):

@@ -36,6 +36,7 @@ from launch import LaunchContext
 from launch.actions import LogInfo
 from launch_ros.actions import LifecycleNode
 from launch_ros.utilities import evaluate_parameters
+from marine_simulation import demo_costmap
 from marine_simulation import demo_cube
 from marine_simulation import demo_nav
 import pytest
@@ -101,7 +102,8 @@ def test_the_map_is_built_as_the_boats_launch_builds_it(stubs):
     assert (lat, lon) == demo_cube.centre(demo_cube.target_bounds(str(TARGET)))
     assert kw == {'min_depth_m': 1.5, 'margin_m': 12.0,
                   'resolution_m': demo_nav.GLOBAL_COSTMAP_RESOLUTION_M,
-                  'enc_dir': '/share/asv_sim/enc'}     # the charted objects, as the boats
+                  'enc_dir': '/share/asv_sim/enc',     # the charted objects, as the boats
+                  'enc_footprints': demo_costmap.ENC_FOOTPRINTS}   # less the buoys, as the boats
     assert isinstance(actions[0], LogInfo) and isinstance(actions[-1], LifecycleNode)
     (params,) = evaluate_parameters(LaunchContext(), actions[-1]._Node__parameters)
     assert params['yaml_filename'].endswith('costmap-stub.yaml')

@@ -337,8 +337,9 @@ def asv_sim_parameters(
 
     ``grid_file`` is the bathymetry the sonars sample; ``asv_sim`` grounds the boats on it
     (empty: boats still block each other but the sea floor and shore do not stop them).
-    ``enc_dir`` holds the S-57 cells whose piers, pontoons, piles, buoys, rocks and wrecks
-    block the boats (empty: charted objects do not).
+    ``enc_dir`` holds the S-57 cells whose piers, pontoons, piles, beacons, rocks and wrecks
+    block the boats (empty: charted objects do not); the buoys are left out
+    (``demo_costmap.ENC_FOOTPRINTS``, the same list the nav costmap map gets).
     """
     params = {
         'platforms': [b.name for b in boats],
@@ -349,6 +350,7 @@ def asv_sim_parameters(
         params['collision.grid_file'] = grid_file
     if enc_dir:
         params['collision.enc_dir'] = enc_dir
+        params['collision.enc_footprints'] = list(demo_costmap.ENC_FOOTPRINTS)
     for b in boats:
         prefix = 'platforms.%s.' % b.name
         params[prefix + 'model'] = 'demo'
@@ -842,7 +844,8 @@ def launch_setup(context, *args, **kwargs):
         map_yaml = demo_costmap.write_occupancy_map(
             mbes_grid_file, nav_dir, map_origin[0], map_origin[1],
             min_depth_m=costmap_min_depth, margin_m=costmap_margin,
-            resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M, enc_dir=enc_dir)
+            resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M, enc_dir=enc_dir,
+            enc_footprints=demo_costmap.ENC_FOOTPRINTS)
         nav_params = demo_nav.write_params(nav_dir, map_yaml=map_yaml)
         settings['costmap_yaml'] = map_yaml      # the watchdogs clip their lines to it
 
