@@ -17,10 +17,10 @@
 # the speed (peak acceleration is max_power / max_speed / mass), the full-rpm
 # wash 1.5 times the top speed (max_rpm / prop_pitch) so a stopped prop brakes
 # at about 0.8 of the peak acceleration at top speed (it fades with speed
-# squared, so the stick pulled back is the real brake), and fast rpm and
-# rudder slews. The prop yaw rate is capped at max_turn_rate and follows the
-# rudder with a yaw_time_constant lag, and a boat that touches the shore
-# stops dead (collision.stop_on_terrain) instead of sliding along it.
+# squared, so the stick pulled back is the real brake), a fast rpm slew and a
+# 30 deg/s rudder slew (the turning lag: the boat turns as fast as its rudder
+# has moved), and a boat that touches the shore stops dead
+# (collision.stop_on_terrain) instead of sliding along it.
 # Every key here is a declared Model parameter, so it can be changed live with
 #   ros2 param set /asv_sim models.demo.<name> <value>
 # (Dynamics reads the Model attributes on every update). asv_sim/test/
@@ -71,15 +71,13 @@ asv_sim:
     models.demo.drag_exponent:          1.0
     models.demo.mass:                   2000.0
     models.demo.max_rudder_angle:       33.0
-    models.demo.max_rudder_change_rate: 90.0      # 0.37 s to full rudder
-    # The rudder asks for rudder_coefficient * water speed over the rudder
-    # * sin(rudder) / rudder_distance (a fixed 15 m radius with 0.25: 39 deg/s
-    # at 10 m/s, 373 at 100, far too snappy at speed). max_turn_rate caps
-    # that, so above about 4 m/s the radius grows with the speed (190 m at
-    # 100 m/s), and yaw_time_constant is the lag the boat follows it with.
+    models.demo.max_rudder_change_rate: 30.0      # 1.1 s to full rudder: the turning lag
+    # The prop yaw rate is rudder_coefficient * water speed over the rudder
+    # * sin(rudder) / rudder_distance: a fixed radius (15 m with 0.25), so the
+    # rate grows with the speed (about 150 deg/s at 40 m/s with full rudder).
+    # It is not capped for the prop drive (max_turn_rate only shapes the jet
+    # drive); how to limit the turn rate at speed is still open.
     models.demo.rudder_coefficient:     0.25
-    models.demo.max_turn_rate:          30.0      # deg/s cap on the yaw rate
-    models.demo.yaw_time_constant:      0.5       # s to follow the rudder (0: at once)
     models.demo.rudder_distance:        2.0
 
     # Attitude from the driving. Heel in a turn is heel_factor times the
