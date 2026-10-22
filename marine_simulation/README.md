@@ -130,6 +130,10 @@ profiles are in "Demo launch manager" below.
 | `--camp-fresh` | off | Discard the window and map view CAMP saved when it last closed, for this start (see "First start on a computer"). |
 | `--rqt-fresh` | off | Import the shipped rqt perspective again (Survey Coverage and one Ping Profile per boat), replacing the one rqt stored, for this start (see "rqt and the coverage plugin"). |
 | `--target FILE` | `config/demo_target_polygon_camp.json` (`run_demo.sh`: `target.json` when present) | Saved CAMP `.json` with the target survey area: CAMP opens it and the publisher sends it to the scorer. |
+| `--record` / `--no-record` | on | Record the run's small topics into `~/data/logs/demo/<date-time>/bag` (see "Recording: every run, in ~/data/logs/demo"). |
+| `--run-dir DIR` | `$DEMO_RUN_DIR` (`run_demo.sh`: the directory of this run's console log), else a new one under `~/data/logs/demo` | The run directory the bag goes into (made when missing; the bag is a new `bag`, `bag-2`, ... in it). |
+| `--record-config FILE` | `config/demo_record.yaml` | What is recorded. |
+| `--record-min-free-gb GB` | the configuration's `min_free_gb` (5) | Free disk space below which the demo runs without recording. |
 | `--hold` | off | `run_demo.sh` only (never reaches the manager): wait for ENTER before the script ends, for a terminal window that closes with it (the desktop icon). |
 | `--profile NAME` | `demo` | `demo`, `headless` (no CAMP, no placement) or `boats`. |
 | `--config FILE` | `config/demo_manager.yaml` | Another manager configuration. |
@@ -173,6 +177,90 @@ generated from the roster (so `--boats a,b` scores exactly those boats) into a t
 directory (`/tmp/demo_manager_*`) the manager removes on exit. The lock does not outlive the manager: after a
 `kill -9` the lock is free but the boats and CAMP keep running, and a second `--profile
 headless` would start duplicates of the boats (stop the orphans first).
+
+### Recording: every run, in ~/data/logs/demo
+
+Every start of the demo makes one new directory and records into it, unless `--no-record`:
+
+```
+~/data/logs/demo/                  ($DEMO_LOG_ROOT instead, for a test or another disk)
+  20261023-093005/                 one per start, named by the local time; never reused
+    console.log                    everything run_demo.sh and the manager printed
+    bag/                           the recording (rosbag2, MCAP)
+      metadata.yaml                written when the recording stops cleanly
+      bag_0.mcap                   a new file every 10 minutes (split_seconds)
+      bag_1.mcap ...
+    bag-2/                         only if the recorder had to be started again
+  20261023-093005-2/               a second start within the same second
+```
+
+**What is recorded** (`config/demo_record.yaml`, the boats from the roster): per boat the pad
+(`/<boat>/joy`), who drives (`piloting_mode` and its per-mode `active` flags, the watchdog's
+`demo_watchdog/state`), navigation (`sensors/nav/position`, `orientation`, `velocity`), the
+simulator's true pose (`sim/truth_pose`, 30 Hz), throttle and rudder (`control/*`), the helm
+manager's output and the autonomy's commands (`marine/control/helm`, `marine/control/cmd_vel`,
+`cmd_vel_nav`, `piloting_mode/autonomous/cmd_vel` and `helm`), the mission (`marine/status/mission_tasks`,
+`marine/status/mission_manager`, the commands sent to the mission manager), the path
+controller's PID state, the collision monitor's state, the global plan of a transit (`plan`,
+made rarely), the AIS contacts, `asv_sim`'s resets and diagnostics (throttle, rudder, rpm,
+drift angle, sway, tide, current speed and direction) and every lifecycle `transition_event`;
+for the whole demo `/rosout` (every node's log), `/tf_static`, `/asv_sim/collisions`, the tide
+(`/asv_sim/environment/tide_level`), `/survey_area`, the scorer's `/coverage_assessment`,
+`/demo_manager/status` and `command`, and `/diagnostics`. **Not recorded**: costmaps, maps,
+grids and tiles, soundings and detections, point clouds, scans, markers and visualization,
+the controller's copy of the plan and the smoothed plan, the behaviour tree log, `/odom`, and
+`/tf`: it is 167 Hz and about 43 kB/s, mostly the URDF's jet drive and sonar ram joints, while
+the boats' poses are recorded on their own and the map frames are fixed (every boat's map
+origin is the target area's centre). `test/test_demo_record.py` checks the list against a
+captured four-boat topic list, including what must stay out.
+
+**Privacy.** The demo has no camera and no microphone. The recording holds gamepad inputs
+(sticks and buttons, with their times) and the simulator's state; nothing identifies a
+visitor.
+
+**Size.** Measured on pickerel, four boats with `--nav`, 2026-10-22: 229 topics, 134 kB/s
+serialized; the bag on disk (zstd chunks) 105 to 129 kB/s, about 0.4 to 0.5 GB per hour, 3 to
+4 GB for an eight-hour day. The pads are the largest part (about 100 Hz each while they are
+being used).
+
+**Disk.** Nothing deletes or overwrites anything under `~/data/logs`: it is data of record.
+Instead, the free space is printed at every start (`Free disk space for the logs and the
+recording: ...`), and with less than `min_free_gb` (5 GB) free the demo starts without
+recording (`WARNING: only ... free ...: NOT RECORDING (the demo runs)`); a recording that
+runs the disk down to it is stopped cleanly (checked every 30 s). Console logs before this
+change are in `~/.local/state/marine_simulation_demo/console/`, left as they were.
+
+**Stopping.** The `record` group follows CAMP like the others and needs nothing: a recorder
+that fails is a FAILED group and the demo runs on. `scripts/demo_record.py` runs
+`ros2 bag record` in a session of its own, so ctrl-c and a closed terminal reach only the
+script, which passes one SIGINT on and waits for the bag to be closed (rosbag2 closes it on
+SIGINT or SIGTERM, but dies on SIGHUP). Launch waits 30 s for that before SIGTERM (its default
+is 5), 10 s more before SIGKILL; a recorder closes in well under a second. A recorder that
+crashes is started again into `bag-2`, `bag-3`, ... (five times at most), and one whose
+script is killed gets SIGINT from the kernel.
+
+**A bag that was cut short** (power loss, `kill -9`): its last file has no index and the
+directory may have no `metadata.yaml`. Only what was not yet written is lost (measured: about 3 s at
+the end of a 30 s recording killed with SIGKILL); rebuild the index, then read it as usual. The bag directory is data of
+record too: copy it first if in doubt.
+
+```bash
+ros2 bag reindex ~/data/logs/demo/<run>/bag -s mcap     # writes metadata.yaml
+```
+
+**Reading a bag:**
+
+```bash
+ros2 bag info ~/data/logs/demo/<run>/bag                 # duration, topics, message counts
+ros2 bag play ~/data/logs/demo/<run>/bag --topics /bluefin/joy /bluefin/sim/truth_pose
+ros2 bag play ~/data/logs/demo/<run>/bag --start-offset 600 --rate 4
+```
+
+Play it on a domain of its own, with no demo running there (the recorded `/rosout`,
+`/demo_manager/command` and `sim_reset` are replayed too; leave out what must not reach a
+live demo). In Python, `rosbag2_py.SequentialReader` reads it (storage id `mcap`); Foxglove
+Studio opens the `.mcap` files directly. The `mcap` command-line tool (`mcap info`,
+`mcap recover`) is not installed with ROS; `ros2 bag reindex` does the recovery.
 
 ### CAMP starts in a known state
 
@@ -1439,9 +1527,9 @@ buoys, beacons, rocks, wrecks of the S-57 cells in `asv_sim/enc`) block the boat
   (exit 3), or 30 s after no Python could run at all (exit 1, faulthandler's
   `Timeout (0:00:30)!` dump), and whatever its groups left running is stopped by its reaper.
   `kill -USR1 <manager pid>` prints the stacks of a manager that is still running. Everything
-  `run_demo.sh` and the manager print is also in
-  `~/.local/state/marine_simulation_demo/console/run-*.log` (the last 20 runs; the path is
-  the first line printed).
+  `run_demo.sh` and the manager print is also in `~/data/logs/demo/<run>/console.log`, beside
+  that run's bag (every run is kept; the path is the first line printed; runs before
+  2026-10-23 are in `~/.local/state/marine_simulation_demo/console/`).
 
 ### Known limits
 
@@ -1486,9 +1574,10 @@ ros2 run launch_manager_proto launch_manager_proto status       # what is it doi
 | `scorer` | `coverage_assessment_launch.py`, parameters generated by `demo_support.scorer_parameters` (the one grid `/demo/mbes/grid` as source `fleet` in `demo_survey`; the tide off the first boat) | `requires: [boats, target_area, cube]`, `follows: [camp]`, lifecycle node `/coverage_assessment` to `active` |
 | `rqt` | `demo_rqt_launch.py` (`rqt --perspective-file` on the perspective generated for the boats, on a first start or `--rqt-fresh`, `--perspective @demo-<hash>.perspective` after; see "rqt and the coverage plugin") | no `requires`, `follows: [camp]`, `restart: never`; a missing `rqt` is a log message, never a failed demo |
 | `layout` | `demo_layout_launch.py` (`place_windows.py`, once) | `requires: [camp]`, `follows: [camp]`, `restart: never` (run once, see "Window layout") |
+| `record` | `demo_record_launch.py` (`demo_record.py`, which runs `ros2 bag record` on `config/demo_record.yaml` into the run directory) | `requires: [discovery]`, `follows: [camp]`, `restart: never`; nothing requires or follows it; `--no-record`, or less free disk than `min_free_gb`, takes it out (see "Recording: every run, in ~/data/logs/demo") |
 | `keeper` | `demo_boat_keeper_launch.py` (`demo_boat_keeper.py` on the target file and the roster) | `requires: [boats]`, `follows: [camp]`, READY when `/demo_boat_keeper` is in the graph; `--no-keeper` takes it out (see "Boat keeper") |
 
-Profiles: `demo` (all of them), `headless` (boats, cube, target area, scorer and keeper), `boats`
+Profiles: `demo` (all of them), `headless` (record, boats, cube, target area, scorer and keeper), `boats`
 (boats only); `--no-layout` takes `layout` out of every profile, `--no-keeper` `keeper`. The groups that **follow** CAMP stop
 when its window closes and the manager exits, so the terminal returns. Boat names come from
 `config/demo_roster.yaml` only; the configuration has placeholders that the script fills in.
