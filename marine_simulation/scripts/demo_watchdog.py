@@ -146,6 +146,14 @@ SECTION_SWITCHES = {
 }
 
 
+def _parameter_value(default, value):
+    """Return a ROS parameter's value as the type of its ``watchdog_core.Params`` default."""
+    if isinstance(default, tuple):
+        # an int list, [-1] meaning empty (a list parameter cannot be declared empty)
+        return tuple(int(v) for v in value if int(v) >= 0)
+    return type(default)(value)
+
+
 class DemoWatchdog(Node):
     """Connect the watchdog's state machine to the boat's topics."""
 
@@ -164,7 +172,11 @@ class DemoWatchdog(Node):
         self.declare_parameter('section_count', 1)
         defaults = watchdog_core.Params()
         for field in dataclasses.fields(defaults):
-            self.declare_parameter(field.name, getattr(defaults, field.name))
+            value = getattr(defaults, field.name)
+            if isinstance(value, tuple):
+                # an empty list has no parameter type: [-1] (no axis) stands for empty
+                value = [int(v) for v in value] or [-1]
+            self.declare_parameter(field.name, value)
         for name, value in SECTION_DEFAULTS.items():
             self.declare_parameter(name, value)
         for name, value in SECTION_SWITCHES.items():
@@ -183,7 +195,7 @@ class DemoWatchdog(Node):
         self.section_index = int(self.get_parameter('section_index').value)
         self.section_count = int(self.get_parameter('section_count').value)
         params = watchdog_core.Params(**{
-            f.name: type(getattr(defaults, f.name))(self.get_parameter(f.name).value)
+            f.name: _parameter_value(getattr(defaults, f.name), self.get_parameter(f.name).value)
             for f in dataclasses.fields(defaults)})
         self.section_settings = {name: float(self.get_parameter(name).value)
                                  for name in SECTION_DEFAULTS}
