@@ -557,6 +557,18 @@ def test_the_clearance_keeps_a_point_this_far_from_the_maps_obstacles(tmp_path):
     assert none.navigable_at(*_latlon(50.0, 16.0)) and not none.navigable_at(*_latlon(50.0, 14.0))
 
 
+def test_the_distance_to_navigable_water_is_to_the_nearest_navigable_cell(tmp_path):
+    none = _clearance_from_corridor(tmp_path, clearance_m=0.0)
+    # the corridor's first free row is 15 to 17.5 m north, centre 16.25
+    assert none.distance_to_navigable(*_latlon(50.0, 40.0)) == 0.0
+    assert none.distance_to_navigable(*_latlon(50.0, 6.0)) == pytest.approx(10.0, abs=0.1)
+    assert none.distance_to_navigable(*_latlon(50.0, 6.0), search_m=5.0) is None
+    assert none.distance_to_navigable(*_latlon(50.0, 500.0)) is None         # off the map
+    twenty = _clearance_from_corridor(tmp_path, clearance_m=20.0)
+    # with 20 m to spare navigable starts at 35 m north (centre 36.25)
+    assert twenty.distance_to_navigable(*_latlon(50.0, 21.0)) == pytest.approx(15.0, abs=0.1)
+
+
 def test_unknown_cells_block_like_occupied_ones(tmp_path):
     occupied = _corridor()
     yaml_path = _write_pgm_map(tmp_path, occupied)
