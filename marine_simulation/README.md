@@ -321,6 +321,18 @@ generated at launch:
   holds no ROS subscription (it resubscribes when shown), and a live coverage layer that is not
   enabled never subscribes, so hidden layers cost nothing.
 
+- **CAMP's AIS layer, hidden.** CAMP draws every `marine_ais_msgs/AISContact` topic it sees
+  under one top-level, non-removable layer named `AIS` (its settings key
+  `CAMP\Layers\AIS`, the layer's item path; [RosLayers] `default_visible` does not apply to it,
+  it is not a discovered layer). With `--nav` the demo's simulated AIS (`demo_ais`, see
+  [The boats see each other](#the-boats-see-each-other-simulated-ais)) reports every boat, so
+  CAMP would draw a second marker on each boat, moved every report, which reads as boats
+  jumping. The profile writes `CAMP\Layers\AIS\visible=false` on every start
+  (`demo_support.CAMP_HIDE_AIS`; `camp_hide_ais:=false` on `demo_camp_launch.py` leaves the
+  layer to CAMP's default, shown). Ticking it on in CAMP's Layers tab shows the contacts for
+  that run. The key was checked against what a private, offscreen CAMP writes when it quits.
+  The template must not set this key itself (the start refuses it).
+
 - **what CAMP remembers.** When CAMP closes it saves its window (`MainWindow/geometry`,
   `MainWindow/state`, which include maximised or not) and its map view
   (`MainWindow/mapCenter`, `MainWindow/mapScale` and the `[MapView]` section). On every start

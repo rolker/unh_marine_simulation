@@ -251,7 +251,8 @@ def _camp_start(monkeypatch, tmp_path, **arguments):
               'camp_profile': str(PACKAGE / 'config' / 'demo_camp_profile.conf'),
               'camp_view_config': str(PACKAGE / 'config' / 'demo_camp_view.yaml'),
               'layout_config': str(PACKAGE / 'config' / 'demo_layout.yaml'), 'camp_fresh': 'false',
-              'camp_hide_left_panel': 'true', 'target_area_file': str(POLYGON)}
+              'camp_hide_left_panel': 'true', 'camp_hide_ais': 'true',
+              'target_area_file': str(POLYGON)}
     values.update(arguments)
     context.launch_configurations.update(values)
     try:
@@ -344,7 +345,8 @@ def test_manager_camp_restarts_keep_the_manager_lock(monkeypatch, tmp_path, held
             'camp_profile': str(PACKAGE / 'config' / 'demo_camp_profile.conf'),
             'camp_view_config': str(PACKAGE / 'config' / 'demo_camp_view.yaml'),
             'layout_config': str(PACKAGE / 'config' / 'demo_layout.yaml'), 'camp_fresh': 'false',
-            'camp_hide_left_panel': 'true', 'target_area_file': str(POLYGON)})
+            'camp_hide_left_panel': 'true', 'camp_hide_ais': 'true',
+            'target_area_file': str(POLYGON)})
         assert module.launch_setup(context)[-1] == 'camp-node'
     del first, second
     import gc
@@ -367,6 +369,24 @@ def test_the_camp_launch_declares_the_hidden_left_panel_on_by_default():
                 if isinstance(e, DeclareLaunchArgument)}
     default = declared['camp_hide_left_panel'].default_value
     assert ''.join(s.perform(LaunchContext()) for s in default) == 'true'
+
+
+def test_the_camp_launch_hides_the_ais_layer_by_default(monkeypatch, tmp_path):
+    from launch.actions import DeclareLaunchArgument
+    from launch import LaunchContext
+    module = _camp_launch_module()
+    declared = {e.name: e for e in module.generate_launch_description().entities
+                if isinstance(e, DeclareLaunchArgument)}
+    default = declared['camp_hide_ais'].default_value
+    assert ''.join(s.perform(LaunchContext()) for s in default) == 'true'
+    for value, written in (('true', ['CAMP\\Layers\\AIS\\visible=false']), ('false', [])):
+        demo, actions, started = _camp_start(monkeypatch, tmp_path, camp_hide_ais=value)
+        conf = pathlib.Path(demo.settings_root(str(tmp_path)), 'UNH-CCOMJHC',
+                            'CCOMAutonomousMissionPlanner.conf').read_text()
+        assert [line for line in conf.splitlines()
+                if line.startswith('CAMP\\Layers\\AIS\\')] == written
+    with pytest.raises(ValueError, match='camp_hide_ais'):
+        _camp_start(monkeypatch, tmp_path, camp_hide_ais='maybe')
 
 
 def test_the_camp_launch_does_not_take_the_lock():
