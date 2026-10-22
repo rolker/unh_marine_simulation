@@ -73,6 +73,10 @@ polygon), ``clip_lines_to_water`` (each line cut back to its longest run of such
 ``shore_margin_m`` to spare) and ``clip_lines_to_map`` (and again to the map's free cells), and
 a fourth for the map alone: ``trim_line_ends_to_map`` (each line's two ends cut back off the
 map's obstacles to free cells ``line_end_clearance_m`` clear, the rest of the line kept whole).
+The same map, at ``free_water_clearance_m``, is where the aground recovery backs the boat out
+to: every tick the node tells the core whether the boat's last position fix (no older than
+``POSITION_STALE_S``) is on such a cell (``WatchdogCore.on_water``), and no lines are sent
+from anywhere else; without the map or a fix the recovery reverses for its fixed time.
 The demo weighs the cuts, trims the ends and clips nothing: its lines run from edge to edge of
 the area (``edge_margin`` 0) less the ends on the flats and the shore, and the navigator keeps
 the boat off the land and shallows they still cross. A file nothing uses is not loaded.
@@ -96,6 +100,8 @@ STATE_SECONDS = 1.0
 AREA_RETRY_SECONDS = 30.0
 # a mode the helm is asked for again and again is logged once a minute, a change at once
 MODE_LOG_REPEAT_S = 60.0
+# a position fix older than this says nothing about where the boat is (the fixes come at 10 Hz)
+POSITION_STALE_S = 2.0
 
 # The demo's values (config/demo_params.yaml sets the same; the launch may override a few).
 # 60 m lines against a 150 degree swath (about 96 m wide in 13 m of water), 19.4 knots =
@@ -130,6 +136,13 @@ SECTION_DEFAULTS = {
     # to turn at the end of a 35 m hull. It was 40 m (about 70 m from occupied), which cost
     # about 1.4 km of line. Only the ends: an obstacle mid-line stays for the avoider.
     'line_end_clearance_m': 10.0,
+    # with costmap_yaml, the aground recovery reverses until the boat's position is on a cell
+    # of the map this far from any occupied or caution cell, and no lines are sent from
+    # anywhere else (watchdog_core). 0: a free cell, which is past the map's 30 m caution
+    # band, so at least 30 m from water under 1 m at MLLW: the planner plans from it at cost
+    # 0 (it refuses only lethal cells and the robot radius around them, 3 m), and the whole
+    # 35 m hull is over water that floats it at any tide. More would only reverse further.
+    'free_water_clearance_m': 0.0,
 }
 # What the files above are used for. The demo's lines are the polygon's chords (no clip),
 # and the grid's cuts still share out surveyable water, so each boat gets a fair share of
@@ -227,6 +240,10 @@ class DemoWatchdog(Node):
         self.navigable_at = None        # loaded at the first plan (the map's dilation)
         self.trim_navigable_at = None   # the same map, line_end_clearance_m to spare
         self._map = None                # read_map's answer, shared by the two
+        self.free_water = None          # MapClearance at free_water_clearance_m (the recovery)
+        self._free_water_tried = False
+        self._water_error_logged = False
+        self.position_at = None         # time.monotonic() of the last position fix
         self.areas = survey_sections.AreaBook()
         self.section = None             # the section last planned whole (a resume cuts it)
         self._area_type = SurveyArea
@@ -390,6 +407,10 @@ class DemoWatchdog(Node):
 
     def _clearance(self, clearance_m):
         """Return ``navigable_at`` of ``costmap_yaml`` with ``clearance_m`` to spare."""
+        return self._clearance_map(clearance_m).navigable_at
+
+    def _clearance_map(self, clearance_m):
+        """Return the ``MapClearance`` of ``costmap_yaml`` with ``clearance_m`` to spare."""
         try:
             from marine_simulation import demo_costmap
             if self._map is None:
@@ -401,7 +422,52 @@ class DemoWatchdog(Node):
         except Exception as error:
             raise ValueError('cannot read costmap_yaml %s: %s: %s'
                              % (self.costmap_yaml, type(error).__name__, error)) from None
-        return clearance.navigable_at
+        return clearance
+
+    def load_free_water(self):
+        """
+        Return the ``MapClearance`` the recovery backs out to (``None``: no map), loading once.
+
+        ``costmap_yaml`` at ``free_water_clearance_m``. Loaded at the first tick, not at the
+        first plan: a boat a visitor drove into the shallows is checked at its first hand-over.
+        A map that cannot be read is logged and leaves the recovery on its fixed time, since
+        the section itself does not depend on it.
+        """
+        if not self.costmap_yaml or self._free_water_tried:
+            return self.free_water
+        self._free_water_tried = True
+        clearance_m = self.section_settings['free_water_clearance_m']
+        try:
+            self.free_water = self._clearance_map(clearance_m)
+        except ValueError as error:
+            self.get_logger().warning('no free-water check for the aground recovery (it '
+                                      'reverses for a fixed time): %s' % error)
+        else:
+            self.get_logger().info('the aground recovery backs out to the free cells of %s '
+                                   'with %g m to spare' % (self.costmap_yaml, clearance_m))
+        return self.free_water
+
+    def water_answer(self, now):
+        """
+        Return ``(free, metres to go)`` for the boat's position, or ``(None, None)``.
+
+        ``None``: no map, no fix within ``POSITION_STALE_S``, or a lookup that failed (logged
+        once); the core then backs off for its fixed time and sends wherever the boat is.
+        """
+        clearance = self.load_free_water()
+        if clearance is None or self.position is None or self.position_at is None \
+                or now - self.position_at > POSITION_STALE_S:
+            return None, None
+        try:
+            if clearance.navigable_at(*self.position):
+                return True, 0.0
+            return False, clearance.distance_to_navigable(*self.position)
+        except Exception as error:
+            if not self._water_error_logged:
+                self._water_error_logged = True
+                self.get_logger().warning('the free-water lookup failed: %s: %s'
+                                          % (type(error).__name__, error))
+            return None, None
 
     def _make_mission(self, generation, nonce):
         first = self.areas.first()
@@ -449,6 +515,7 @@ class DemoWatchdog(Node):
     def on_position(self, msg):
         if math.isfinite(msg.latitude) and math.isfinite(msg.longitude):
             self.position = (msg.latitude, msg.longitude)
+            self.position_at = time.monotonic()
 
     def on_joy(self, msg):
         self.perform(self.core.on_joy(time.monotonic(), msg.axes, msg.buttons))
@@ -510,6 +577,7 @@ class DemoWatchdog(Node):
             ready = False
         self.core.on_tf(now, ready)
         self.check_area_subscription(now)
+        self.core.on_water(now, *self.water_answer(now))
         self.perform(self.core.tick(now))
         if self.core.changes != self._published_changes:
             self.publish_state()

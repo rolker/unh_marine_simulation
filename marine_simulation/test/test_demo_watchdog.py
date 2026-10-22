@@ -424,9 +424,12 @@ def test_the_map_clearance_is_a_demo_value_the_script_knows():
     values = _demo_watchdog_values()
     # two boat lengths of free water past the map's 30 m caution band (run 6, 2026-10-21)
     assert values['map_clearance_m'] == 120.0
-    # the recovery budget of the demo: six tries of six seconds of half reverse, then the
-    # boat goes back to its start rather than sit on the beach
-    assert values['recover_reverse_s'] == 6.0 and values['recover_max'] == 6
+    # the recovery budget of the demo: six tries of full reverse until free water (3 to
+    # 20 s, then a 3 s hold), then the boat goes back to its start rather than sit on the beach
+    assert values['recover_reverse_s'] == 3.0 and values['recover_max'] == 6
+    assert values['recover_max_reverse_s'] == 20.0 and values['recover_hold_s'] == 3.0
+    assert values['recover_throttle'] == -1.0
+    assert values['free_water_clearance_m'] == 0.0      # a free cell: past the caution band
     assert values['teleport_when_stuck'] is True
 
 
@@ -683,3 +686,109 @@ def test_the_demo_file_relearns_a_still_pad_well_inside_the_idle_time():
     assert values['rest_relearn_s'] == 3.0 < values['idle_timeout']
     assert values['rest_relearn_bound'] == 0.2 > values['activity_threshold']
     assert 'activity_axes' not in values            # the launch derives them from joy_to_helm
+
+
+# -- the free-water answer of the aground recovery ----------------------------------------------
+
+def _free_water_node(node, tmp_path):
+    """Give the node the map of ``_trim_map``: occupied from x 0 to 30 and east of 200."""
+    yaml_path, origin, ring, plane = _trim_map(tmp_path)
+    node.costmap_yaml, node.costmap_origin = yaml_path, origin
+    return plane
+
+
+def _at(node, plane, x, y=0.0, age=0.0):
+    import time
+    node.position = plane.to_latlon(x, y)
+    node.position_at = time.monotonic() - age
+
+
+def test_without_a_costmap_yaml_there_is_no_free_water_answer(node):
+    import time
+    node.position, node.position_at = (43.05, -70.72), time.monotonic()
+    assert node.water_answer(time.monotonic()) == (None, None)
+    assert node.free_water is None
+
+
+def test_the_free_water_answer_is_the_maps_free_cells_at_the_boats_position(node, tmp_path):
+    import time
+    plane = _free_water_node(node, tmp_path)
+    assert node.water_answer(time.monotonic()) == (None, None)       # no position yet
+    _at(node, plane, -100.0)
+    assert node.water_answer(time.monotonic()) == (True, 0.0)
+    _at(node, plane, 20.0)                                           # in the band 0 to 30
+    free, to_go = node.water_answer(time.monotonic())
+    assert free is False and to_go == pytest.approx(11.25, abs=2.5)  # to x 30 and beyond
+    _at(node, plane, 20.0, age=node.module.POSITION_STALE_S + 0.5)   # an old fix: no answer
+    assert node.water_answer(time.monotonic()) == (None, None)
+    loaded = node.free_water
+    assert loaded is not None and node.water_answer(time.monotonic()) == (None, None)
+    assert node.free_water is loaded                                 # read once
+
+
+def test_an_unreadable_map_leaves_the_recovery_on_its_fixed_time(node, tmp_path):
+    import time
+    node.costmap_yaml, node.costmap_origin = str(tmp_path / 'absent.yaml'), (43.05, -70.72)
+    node.position, node.position_at = (43.05, -70.72), time.monotonic()
+    assert node.water_answer(time.monotonic()) == (None, None)
+    assert node.free_water is None and node._free_water_tried
+
+
+def test_a_position_fix_is_timed_and_the_tick_passes_the_answer_to_the_core(node, monkeypatch):
+    from sensor_msgs.msg import NavSatFix
+    node.on_position(NavSatFix(latitude=43.05, longitude=-70.72))
+    assert node.position == (43.05, -70.72) and node.position_at is not None
+    seen = []
+    monkeypatch.setattr(node, 'water_answer', lambda now: (False, 12.0))
+    monkeypatch.setattr(node.core, 'on_water', lambda now, free, to_go: seen.append((free, to_go)))
+    node.tick()
+    assert seen == [(False, 12.0)]
+
+
+def test_a_recovery_on_the_real_map_reverses_until_the_boat_is_off_its_obstacles(node, tmp_path):
+    """The core and the node's map lookup together: a boat backing west out of the band."""
+    import time
+    from marine_simulation import watchdog_core as wc
+    plane = _free_water_node(node, tmp_path)
+    clock = [1000.0]
+    sent = []
+
+    def mission(generation, nonce='', lines=None):
+        count = 3 if lines is None else len(lines)
+        prefix = 'b_s%d' % generation
+        sent.append(lines)
+        return 'replace_task %s' % prefix, prefix, ['%s/l%d' % (prefix, n) for n in range(count)]
+    core = wc.WatchdogCore(wc.Params(missing_pad_grace=1.0, recover_reverse_s=1.0,
+                                     recover_max_reverse_s=20.0, recover_throttle=-1.0,
+                                     recover_hold_s=2.0), clock[0], mission)
+    core.on_area(clock[0])
+    core.on_tf(clock[0], True)
+    x = [25.0]                               # in the occupied band, 25 m east of its west edge
+    reversing = []
+
+    def step():
+        clock[0] += 0.1
+        _at(node, plane, x[0])
+        core.on_water(clock[0], *node.water_answer(time.monotonic()))
+        actions = core.tick(clock[0])
+        if ('helm', '-1 0.0') in actions:
+            reversing.append(clock[0])
+            x[0] -= 0.5                      # 5 m/s astern, west
+        return actions
+    _at(node, plane, -100.0)                 # free water at the hand-over: the section goes out
+    for _ in range(40):
+        clock[0] += 0.1
+        core.on_water(clock[0], *node.water_answer(time.monotonic()))
+        core.tick(clock[0])
+    assert sent == [None]
+    core.on_tasks(clock[0], [('b_s1', False, '')]
+                  + [('b_s1/l%d' % n, False, '') for n in range(3)])
+    assert core.mission_state == wc.RUNNING
+    _at(node, plane, x[0])
+    core.on_water(clock[0], *node.water_answer(time.monotonic()))
+    core.on_aground(clock[0])
+    for _ in range(150):
+        step()
+    assert x[0] < 0.0 and x[0] > -5.0        # reversed just past the band's west edge, no further
+    assert reversing[-1] - reversing[0] == pytest.approx(5.0, abs=0.6)
+    assert sent == [None, [1, 2]] and core.mission_state == wc.LOADING
