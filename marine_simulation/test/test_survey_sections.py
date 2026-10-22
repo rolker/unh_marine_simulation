@@ -566,3 +566,72 @@ def test_without_a_map_the_lines_are_the_plain_ones():
                            navigable_at=lambda lat, lon: True)
     for (s1, e1), (s2, e2) in zip(plain.segments(), free.segments()):
         assert length_m(plane, s1, e1) == pytest.approx(length_m(plane, s2, e2), abs=2.5)
+
+
+# -- the grid layout: a checkerboard of equal cells, neighbours square to each other ----------
+
+@pytest.mark.parametrize('count, rows', [(1, [1]), (2, [2]), (3, [2, 1]), (4, [2, 2]),
+                                         (5, [3, 2]), (9, [3, 3, 3])])
+def test_the_grid_has_rows_of_about_the_square_root(count, rows):
+    assert ss.grid_rows(count) == rows and sum(rows) == count
+
+
+@pytest.mark.parametrize('count', [1, 2, 3, 4])
+def test_every_grid_cell_has_an_equal_share_and_lines_inside_the_area(count):
+    area = shipped_area()
+    plane = ss.LocalPlane(sum(p[0] for p in area) / len(area), sum(p[1] for p in area) / len(area))
+    whole = ss.plan_section(area, 0, 1, 60.0, 40.0, 30.0).area_m2
+    for index in range(count):
+        section = ss.plan_section(area, index, count, 60.0, 40.0, 30.0, layout='grid')
+        assert section.area_m2 == pytest.approx(whole / count, rel=0.02)
+        assert section.lines
+        for start, end in section.segments():
+            assert inside(area, start, plane) and inside(area, end, plane)
+
+
+def test_four_boats_in_a_grid_run_two_directions_square_to_each_other():
+    area = shipped_area()
+    angles = [ss.plan_section(area, i, 4, 60.0, 40.0, 30.0, layout='grid').angle_deg
+              for i in range(4)]
+    base = ss.plan_section(area, 0, 4, 60.0, 40.0, 30.0).angle_deg
+    # cells 0 and 3 (row + column even) keep the heading, 1 and 2 turn a quarter
+    assert angles[0] == pytest.approx(base) and angles[3] == pytest.approx(base)
+    assert angles[1] == pytest.approx((base + 90.0) % 180.0)
+    assert angles[2] == pytest.approx((base + 90.0) % 180.0)
+
+
+def test_grid_cells_do_not_overlap():
+    area = shipped_area()
+    plane = ss.LocalPlane(sum(p[0] for p in area) / len(area), sum(p[1] for p in area) / len(area))
+    sections = [ss.plan_section(area, i, 4, 60.0, 40.0, 30.0, layout='grid') for i in range(4)]
+    xy = [plane.to_xy(*p) for p in area]
+    angle = math.radians(sections[0].angle_deg)
+    rotated = [ss.rotate(p, -angle) for p in xy]
+    cells = [ss.grid_cell(rotated, i, 4, 3.0)[0] for i in range(4)]
+    for i, section in enumerate(sections):
+        for start, end in section.segments():
+            for point in (start, end):
+                p = ss.rotate(plane.to_xy(*point), -angle)
+                owners = [j for j, cell in enumerate(cells)
+                          if inside([plane.to_latlon(*ss.rotate(c, angle)) for c in cell],
+                                    plane.to_latlon(*ss.rotate(p, angle)), plane)]
+                assert owners == [i]
+
+
+def test_the_grid_of_one_boat_is_the_whole_area_along_its_heading():
+    area = shipped_area()
+    bands = ss.plan_section(area, 0, 1, 60.0, 40.0, 30.0)
+    grid = ss.plan_section(area, 0, 1, 60.0, 40.0, 30.0, layout='grid')
+    assert grid.angle_deg == pytest.approx(bands.angle_deg)
+    assert grid.area_m2 == pytest.approx(bands.area_m2, rel=0.02)
+
+
+def test_an_unknown_layout_is_refused():
+    with pytest.raises(ss.SectionError, match='layout'):
+        ss.plan_section(square(), 0, 1, 80.0, layout='spiral')
+
+
+def test_clip_band_keeps_the_part_of_a_ring_between_two_values():
+    ring = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+    assert ss.polygon_area(ss.clip_band(ring, 2.0, 5.0)) == pytest.approx(30.0)
+    assert ss.clip_band(ring, 20.0, 30.0) == []

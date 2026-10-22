@@ -58,7 +58,9 @@ Topics (relative to the boat's namespace unless they start with a slash):
 Parameters: ``boat`` (the name used in task labels), ``section_index`` and ``section_count``
 (this boat's place among the boats that run), ``map_frame``, the timing ones of
 ``watchdog_core.Params`` and ``line_spacing``, ``edge_margin``, ``min_line_length``,
-``survey_speed_knots``, ``line_heading_deg`` (NaN: the long side of the area), and
+``survey_speed_knots``, ``line_heading_deg`` (NaN: the long side of the area),
+``section_layout`` (``bands``: parallel bands across the lines; ``grid``: a checkerboard whose
+neighbouring cells run square to each other, ``survey_sections.plan_section``), and
 ``grid_file`` (a bathymetry GeoTIFF, the one the sonars sample: the lines are clipped to water
 at least ``min_depth_m`` deep with ``shore_margin_m`` of it to spare; empty: the polygon is
 trusted), and ``costmap_yaml`` (the nav2 map_server map both costmaps read, built at
@@ -130,6 +132,7 @@ class DemoWatchdog(Node):
             self.declare_parameter(field.name, getattr(defaults, field.name))
         for name, value in SECTION_DEFAULTS.items():
             self.declare_parameter(name, value)
+        self.declare_parameter('section_layout', 'bands')
         self.declare_parameter('grid_file', '')
         self.declare_parameter('costmap_yaml', '')
         self.declare_parameter('costmap_origin_latitude', float('nan'))
@@ -146,6 +149,10 @@ class DemoWatchdog(Node):
             for f in dataclasses.fields(defaults)})
         self.section_settings = {name: float(self.get_parameter(name).value)
                                  for name in SECTION_DEFAULTS}
+        self.section_layout = str(self.get_parameter('section_layout').value)
+        if self.section_layout not in survey_sections.LAYOUTS:
+            raise ValueError('section_layout %r is not one of %s'
+                             % (self.section_layout, ', '.join(survey_sections.LAYOUTS)))
         self.grid_file = str(self.get_parameter('grid_file').value)
         self.depth_at = None            # loaded at the first plan (GDAL, a few seconds)
         self.costmap_yaml = str(self.get_parameter('costmap_yaml').value)
@@ -202,8 +209,9 @@ class DemoWatchdog(Node):
         self.create_timer(STATE_SECONDS, self.publish_state)
         self._published_changes = -1
         self.get_logger().info(
-            'watchdog for %s: section %d of %d, idle %g s, missing-pad grace %g s, lines %s'
-            % (self.boat, self.section_index + 1, self.section_count, params.idle_timeout,
+            'watchdog for %s: section %d of %d (%s), idle %g s, missing-pad grace %g s, lines %s'
+            % (self.boat, self.section_index + 1, self.section_count, self.section_layout,
+               params.idle_timeout,
                params.missing_pad_grace,
                'clipped to %g m of water by %s' % (self.section_settings['min_depth_m'],
                                                    self.grid_file)
@@ -283,7 +291,8 @@ class DemoWatchdog(Node):
             section = survey_sections.plan_section(
                 first[1], self.section_index, self.section_count, s['line_spacing'],
                 s['edge_margin'], s['min_line_length'], heading, self.position,
-                depth_at, s['min_depth_m'], s['shore_margin_m'], navigable_at)
+                depth_at, s['min_depth_m'], s['shore_margin_m'], navigable_at,
+                self.section_layout)
         except survey_sections.SectionError as error:
             raise ValueError(str(error)) from None
         prefix = '%s_%s_s%d' % (self.boat, nonce, generation) if nonce \

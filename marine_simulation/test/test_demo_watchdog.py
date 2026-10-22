@@ -153,7 +153,8 @@ def test_the_demo_file_sizes_the_survey_for_60_m_lines_at_20_m_per_s():
     # the crabbing path follower refuses FollowPath.default_speed above 20.0 exactly (seen
     # live with 38.9 kn = 20.012 m/s), so the configured speed must convert to at most 20.0
     assert speed <= 20.0
-    assert values['idle_timeout'] == 5.0            # the rehearsal's quick hand-over
+    assert values['idle_timeout'] == 10.0           # a pad left alone 10 s hands over
+    assert values['section_layout'] == 'grid'       # the boats survey two ways, not one
 
 
 def test_the_scripts_section_defaults_are_the_demo_files():
@@ -367,3 +368,34 @@ def test_a_reset_action_is_published_on_the_simulators_per_boat_reset_topic(node
     assert node.reset_pub.topic_name == '/asv_sim/testboat/sim_reset'
     node.perform([('reset', '')])                                 # no exception: published
     assert node.core.p.teleport_when_stuck is False                # the core default
+
+
+def test_the_section_layout_reaches_the_section_planner(node, monkeypatch):
+    seen = {}
+    real = node.module.survey_sections.plan_section
+
+    def spy(*args, **kwargs):
+        seen['layout'] = args[12] if len(args) > 12 else kwargs.get('layout')
+        return real(*args, **kwargs)
+    monkeypatch.setattr(node.module.survey_sections, 'plan_section', spy)
+    node.on_area(area('a', BIGGER, 1))
+    node.make_mission(1)
+    assert seen['layout'] == 'bands'                # the script's default
+    node.section_layout = 'grid'
+    node.make_mission(2)
+    assert seen['layout'] == 'grid'
+
+
+def test_an_unknown_section_layout_is_refused_at_start(monkeypatch):
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(1 + os.getpid() % 100))
+    monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
+    spec = importlib.util.spec_from_file_location('demo_watchdog_layout', SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    rclpy.init(args=['--ros-args', '-p', 'boat:=testboat', '-p', 'map_frame:=testboat/map',
+                     '-p', 'section_layout:=spiral'])
+    try:
+        with pytest.raises(ValueError, match='section_layout'):
+            module.DemoWatchdog()
+    finally:
+        rclpy.try_shutdown()

@@ -31,8 +31,11 @@ Split a target area into one section per boat and turn a section into a survey m
 
 The area is the polygon of a latched ``marine_interfaces/SurveyArea`` (latitude and longitude).
 It is cut across the survey lines into as many bands of equal area as there are boats; the
-i-th selected boat, in roster order, gets the i-th band. Inside its band a boat runs parallel
-lines, alternating direction, as a CAMP ``SurveyPattern`` whose ``TrackLine`` children each have
+i-th selected boat, in roster order, gets the i-th band (the ``bands`` layout). The ``grid``
+layout cuts it into a checkerboard of cells of equal area instead (2 by 2 for four boats), and
+neighbouring cells run their lines square to each other, so the boats do not all survey the
+same way. Inside its part a boat runs parallel lines, alternating direction, as a CAMP
+``SurveyPattern`` whose ``TrackLine`` children each have
 two ``Waypoint`` children: the plan ``mission_manager`` reads from
 ``marine/mission_manager/command`` (``replace_task mission_plan <json>``), so a real boat would
 run the same thing.
@@ -58,6 +61,9 @@ MAX_BOATS = 64
 _SAMPLES_PER_SPACING = 20.0
 # the depth along a line is sampled at most this far apart (the demo truth grid's cell)
 CLIP_STEP_M = 2.0
+
+# how the area is shared out (plan_section): parallel bands, or a checkerboard of cells
+LAYOUTS = ('bands', 'grid')
 
 
 class SectionError(ValueError):
@@ -165,12 +171,14 @@ def covered_length(points: Sequence[Point], v: float) -> float:
     return sum(xs[i + 1] - xs[i] for i in range(0, len(xs) - 1, 2))
 
 
-def band_edges(points: Sequence[Point], count: int, step: float) -> List[float]:
+def band_edges(points: Sequence[Point], count: int, step: float,
+               weights: Optional[Sequence[float]] = None) -> List[float]:
     """
     Return the ``count + 1`` values of ``v`` that cut the polygon into bands of equal area.
 
     The covered length is integrated across ``v`` in steps of ``step`` metres and the cuts are
-    interpolated where the running area reaches each equal share.
+    interpolated where the running area reaches each equal share. ``weights`` (one per band)
+    makes the shares proportional to them instead.
     """
     low = min(p[1] for p in points)
     high = max(p[1] for p in points)
@@ -185,10 +193,13 @@ def band_edges(points: Sequence[Point], count: int, step: float) -> List[float]:
     total = cumulative[-1]
     if total <= 0.0:
         raise SectionError('the area has no extent')
+    if weights is None:
+        weights = [1.0] * count
+    shares = [sum(weights[:b]) / sum(weights) for b in range(count + 1)]
     edges = [low]
     k = 0
     for b in range(1, count):
-        target = total * b / count
+        target = total * shares[b]
         while k < steps - 1 and cumulative[k + 1] < target:
             k += 1
         span = cumulative[k + 1] - cumulative[k]
@@ -232,6 +243,71 @@ def band_lines(points: Sequence[Point], v_low: float, v_high: float, spacing: fl
         if segments:
             lines.append(segments)
     return lines
+
+
+def clip_band(points: Sequence[Point], v_low: float, v_high: float) -> List[Point]:
+    """
+    Return the part of the polygon with ``v_low <= v <= v_high``, as a ring.
+
+    Sutherland-Hodgman against the two edges of the band. A concave outline that leaves the
+    band and comes back gives one ring joined along the band's edge; that edge lies on the cut,
+    so the crossings of a survey line pair up as they would on the separate pieces.
+    """
+    def clip(ring, keep, cut):
+        out = []
+        for i, current in enumerate(ring):
+            previous = ring[i - 1]
+            if keep(current):
+                if not keep(previous):
+                    out.append(cut(previous, current))
+                out.append(current)
+            elif keep(previous):
+                out.append(cut(previous, current))
+        return out
+
+    def at(v):
+        def cut(a, b):
+            t = (v - a[1]) / (b[1] - a[1])
+            return (a[0] + t * (b[0] - a[0]), v)
+        return cut
+
+    ring = clip(list(points), lambda p: p[1] >= v_low, at(v_low))
+    return clip(ring, lambda p: p[1] <= v_high, at(v_high)) if ring else []
+
+
+def grid_rows(count: int) -> List[int]:
+    """Return the cells per row of the checkerboard for ``count`` boats (4: ``[2, 2]``)."""
+    columns = int(math.ceil(math.sqrt(count)))
+    rows = int(math.ceil(count / columns))
+    return [columns] * (rows - 1) + [count - columns * (rows - 1)]
+
+
+def grid_cell(rotated: Sequence[Point], index: int, count: int,
+              step: float) -> Tuple[List[Point], bool]:
+    """
+    Return cell ``index`` of the checkerboard, in the frame of ``rotated``, and whether it turns.
+
+    The rows are bands across ``v`` with areas in proportion to their cells, each row is cut
+    along ``u`` into cells of equal area, so every cell has the same share; cells count along
+    the rows. A cell whose row and column add up to an odd number runs its lines square to the
+    rest (``True``): neighbours never share a direction.
+    """
+    rows = grid_rows(count)
+    edges = band_edges(rotated, len(rows), step, rows)
+    row = 0
+    while index >= sum(rows[:row + 1]):
+        row += 1
+    column = index - sum(rows[:row])
+    strip = clip_band(rotated, edges[row], edges[row + 1])
+    if len(strip) < 3 or polygon_area(strip) <= 0.0:
+        raise SectionError('row %d of the grid has no extent' % (row + 1))
+    # a quarter turn makes u the band axis: (u, v) -> (-v, u)
+    turned = [rotate(p, math.pi / 2.0) for p in strip]
+    cuts = band_edges(turned, rows[row], step)
+    cell = clip_band(turned, cuts[column], cuts[column + 1])
+    if len(cell) < 3 or polygon_area(cell) <= 0.0:
+        raise SectionError('cell %d of the grid has no extent' % (index + 1))
+    return [rotate(p, -math.pi / 2.0) for p in cell], (row + column) % 2 == 1
 
 
 def _flip(line: List[Tuple[float, float, float]]) -> List[Tuple[float, float, float]]:
@@ -430,12 +506,16 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
                  start: Optional[Point] = None,
                  depth_at: Optional[Depth] = None, min_depth_m: float = 0.0,
                  shore_margin_m: float = 0.0,
-                 navigable_at: Optional[Navigable] = None) -> Section:
+                 navigable_at: Optional[Navigable] = None,
+                 layout: str = 'bands') -> Section:
     """
     Return section ``index`` (0-based) of ``count`` of the ``area`` (a ring of (lat, lon)).
 
     ``heading_deg`` is the compass heading of the survey lines; ``None`` picks the long side of
-    the area's smallest bounding box. ``start`` is where the boat is (lat, lon): the lines are
+    the area's smallest bounding box. ``layout`` ``bands`` (the default) cuts the area across the
+    lines into ``count`` bands of equal area; ``grid`` cuts it into a checkerboard of ``count``
+    cells of equal area (``grid_cell``) whose lines turn a quarter from cell to cell, the
+    heading being that of the even cells. ``start`` is where the boat is (lat, lon): the lines are
     then run from the end of the band nearer the boat, the first line beginning at the end
     nearer the boat, alternating from there (``nearest_first``); ``None`` keeps the fixed
     order. ``depth_at(lat, lon)`` (metres, positive down, ``None`` off the grid) clips every
@@ -455,6 +535,8 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
         raise SectionError('spacing, margin and minimum length must be finite numbers')
     if heading_deg is not None and not math.isfinite(heading_deg):
         raise SectionError('the heading must be a finite number')
+    if layout not in LAYOUTS:
+        raise SectionError('layout %r is not one of %s' % (layout, ', '.join(LAYOUTS)))
     if start is not None:
         if not (len(start) == 2 and all(math.isfinite(v) for v in start)
                 and -90 <= start[0] <= 90 and -180 <= start[1] <= 180):
@@ -482,8 +564,21 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
         # compass heading (clockwise from north) to the mathematical angle of the east axis
         angle = (math.pi / 2.0 - math.radians(heading_deg)) % math.pi
     rotated = [rotate(p, -angle) for p in xy]
-    edges = band_edges(rotated, count, spacing / _SAMPLES_PER_SPACING)
-    v_low, v_high = edges[index], edges[index + 1]
+    step = spacing / _SAMPLES_PER_SPACING
+    if layout == 'bands':
+        edges = band_edges(rotated, count, step)
+        v_low, v_high = edges[index], edges[index + 1]
+        band_area = sum(covered_length(rotated, v_low + (k + 0.5) * (v_high - v_low) / 50.0)
+                        for k in range(50)) * (v_high - v_low) / 50.0
+    else:
+        cell, turns = grid_cell(rotated, index, count, step)
+        band_area = polygon_area(cell)
+        if turns:
+            # the cell's lines run along the base frame's v: work in the frame turned with them
+            angle -= math.pi / 2.0
+            cell = [rotate(p, math.pi / 2.0) for p in cell]
+        rotated = cell
+        v_low, v_high = min(p[1] for p in cell), max(p[1] for p in cell)
     raw = band_lines(rotated, v_low, v_high, spacing, edge_margin, min_length)
     if raw and depth_at is not None:
         raw = clip_to_water(raw, lambda u, v: plane.to_latlon(*rotate((u, v), angle)),
@@ -507,9 +602,8 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
             b = plane.to_latlon(*rotate((u1, v), angle))
             out.append((a, b))
         lines.append(out)
-    band_area = sum(covered_length(rotated, v_low + (k + 0.5) * (v_high - v_low) / 50.0)
-                    for k in range(50)) * (v_high - v_low) / 50.0
-    return Section(index, count, lines, (v_low, v_high), math.degrees(angle), band_area)
+    return Section(index, count, lines, (v_low, v_high), math.degrees(angle % math.pi),
+                   band_area)
 
 
 class AreaBook:
