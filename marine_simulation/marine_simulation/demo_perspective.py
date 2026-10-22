@@ -97,6 +97,11 @@ SIM_RESET_TOPIC = '/asv_sim/sim_reset'
 CUBE_RESET_SERVICE = '/demo/mbes/cube_bathymetry/reset'
 SCORER_RESET_SERVICE = '/coverage_assessment/reset'
 SIM_TIDE_CONFIRM_SECONDS = 0.0
+# The tide plot's span: 7 minutes of history and one cycle ahead (3.0 min at the demo's tide
+# speed factor 248), about 10 minutes in all. The plugin's 30 min default drew some eleven
+# cycles at that speed, too many to read as one rising and falling tide.
+SIM_TIDE_HISTORY_MINUTES = 7.0
+SIM_TIDE_LOOKAHEAD_CYCLES = 1.0
 # 0 to 30 m of water below the transducer. CAMP's bathymetry grid layer shows the same 30 m
 # of water at Portsmouth, but in ellipsoid heights (demo_camp_profile.conf), so the numbers differ.
 DEPTH_MIN = 0.0
@@ -184,12 +189,15 @@ def sim_tide_config() -> str:
     Return the YAML ``rqt_sim_tide`` keeps in ``config_yaml``; the rest are defaults.
 
     The reset topic is pinned explicitly next to the two services it precedes, so the
-    whole reset sequence of the demo reads from this one place.
+    whole reset sequence of the demo reads from this one place; the plot's span is pinned
+    to about ten minutes (``SIM_TIDE_HISTORY_MINUTES``).
     """
     return yaml.safe_dump({'reset_topic': SIM_RESET_TOPIC,
                            'cube_reset_service': CUBE_RESET_SERVICE,
                            'scorer_reset_service': SCORER_RESET_SERVICE,
-                           'confirm_seconds': SIM_TIDE_CONFIRM_SECONDS}, sort_keys=True)
+                           'confirm_seconds': SIM_TIDE_CONFIRM_SECONDS,
+                           'history_minutes': SIM_TIDE_HISTORY_MINUTES,
+                           'lookahead_cycles': SIM_TIDE_LOOKAHEAD_CYCLES}, sort_keys=True)
 
 
 def build_perspective(boat_names: Sequence[str], mainwindow: Optional[dict] = None) -> dict:

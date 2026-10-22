@@ -125,7 +125,8 @@ def test_the_tide_panel_resets_boats_grid_and_score_on_one_click():
     assert config == {'reset_topic': '/asv_sim/sim_reset',
                       'cube_reset_service': '/demo/mbes/cube_bathymetry/reset',
                       'scorer_reset_service': '/coverage_assessment/reset',
-                      'confirm_seconds': 0.0}
+                      'confirm_seconds': 0.0,
+                      'history_minutes': 7.0, 'lookahead_cycles': 1.0}
     # the node and the tide topic stay on the plugin's defaults
     assert 'node_name' not in config and 'tide_topic' not in config
 
