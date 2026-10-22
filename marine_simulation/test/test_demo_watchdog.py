@@ -155,6 +155,7 @@ def test_the_demo_file_sizes_the_survey_for_60_m_lines_at_20_m_per_s():
     assert speed <= 20.0
     assert values['idle_timeout'] == 10.0           # a pad left alone 10 s hands over
     assert values['section_layout'] == 'grid'       # the boats survey two ways, not one
+    assert sorted(values['grid_cells']) == [0, 1, 2, 3]
 
 
 def test_the_scripts_section_defaults_are_the_demo_files():
@@ -396,6 +397,48 @@ def test_an_unknown_section_layout_is_refused_at_start(monkeypatch):
                      '-p', 'section_layout:=spiral'])
     try:
         with pytest.raises(ValueError, match='section_layout'):
+            module.DemoWatchdog()
+    finally:
+        rclpy.try_shutdown()
+
+
+def _watchdog_with(monkeypatch, name, *params):
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(1 + os.getpid() % 100))
+    monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
+    spec = importlib.util.spec_from_file_location(name, SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    args = ['--ros-args', '-p', 'boat:=testboat', '-p', 'map_frame:=testboat/map']
+    for p in params:
+        args += ['-p', p]
+    rclpy.init(args=args)
+    return module
+
+
+@pytest.mark.parametrize('params, cell', [
+    (('section_layout:=grid', 'section_count:=4', 'section_index:=1',
+      'grid_cells:=[2, 0, 3, 1]'), 0),
+    (('section_layout:=grid', 'section_count:=3', 'section_index:=1',
+      'grid_cells:=[2, 0, 3, 1]'), 1),             # another number of boats: natural order
+    (('section_layout:=bands', 'section_count:=4', 'section_index:=1',
+      'grid_cells:=[2, 0, 3, 1]'), 1),             # bands ignore it
+    (('section_layout:=grid', 'section_count:=4', 'section_index:=2'), 2),
+])
+def test_grid_cells_choose_the_cell_a_section_surveys(monkeypatch, params, cell):
+    module = _watchdog_with(monkeypatch, 'demo_watchdog_cells', *params)
+    try:
+        watchdog = module.DemoWatchdog()
+        assert watchdog.cell_index == cell
+        watchdog.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_grid_cells_that_are_not_a_permutation_are_refused(monkeypatch):
+    module = _watchdog_with(monkeypatch, 'demo_watchdog_badcells', 'section_layout:=grid',
+                            'section_count:=4', 'grid_cells:=[0, 0, 1, 2]')
+    try:
+        with pytest.raises(ValueError, match='grid_cells'):
             module.DemoWatchdog()
     finally:
         rclpy.try_shutdown()

@@ -146,8 +146,13 @@
 # default_speed; the boat model's top speed is 100 m/s); line_heading_deg NaN means along
 # the long side of the area. section_layout grid: the area is a 2 by 2 checkerboard of equal
 # areas instead of four parallel bands, and neighbouring cells run their lines square to each
-# other, so the boats do not all survey the same way (boats 1 and 4 along the long side, 2
-# and 3 across it). idle_timeout 10 s: a pad left alone that long hands its boat to the survey
+# other, so the boats do not all survey the same way. The cuts share out surveyable water
+# (2 m deep and free on the costmap map), not the polygon, which takes in land: an equal
+# share of the polygon left the fourth boat one 105 m line (2026-10-22). grid_cells puts the
+# boats, which start in a row west to east, on the cells NW, SW, NE, SE (cells count along the
+# rows from the south-west), the one order of the 24 in which no two transits from the starts
+# cross (the second and third boats collided at 23 m/s on the way out in the natural order); with
+# another number of boats the natural order is used. idle_timeout 10 s: a pad left alone that long hands its boat to the survey
 # (5 s for the nav rehearsal; 30 s is what a real pad-less boat would want). A finished
 # section repeats after
 # repeat_delay seconds (on_complete: hold stays), or failed_repeat_delay seconds when every
@@ -184,6 +189,7 @@
     pad_lost_timeout: 3.0
     activity_threshold: 0.05
     section_layout: grid
+    grid_cells: [2, 0, 3, 1]
     line_spacing: 60.0
     edge_margin: 40.0
     min_line_length: 30.0

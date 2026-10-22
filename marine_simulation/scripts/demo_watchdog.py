@@ -60,7 +60,10 @@ Parameters: ``boat`` (the name used in task labels), ``section_index`` and ``sec
 ``watchdog_core.Params`` and ``line_spacing``, ``edge_margin``, ``min_line_length``,
 ``survey_speed_knots``, ``line_heading_deg`` (NaN: the long side of the area),
 ``section_layout`` (``bands``: parallel bands across the lines; ``grid``: a checkerboard whose
-neighbouring cells run square to each other, ``survey_sections.plan_section``), and
+neighbouring cells run square to each other, ``survey_sections.plan_section``), ``grid_cells``
+(with ``grid``: the cell of each section index, a permutation of ``0 .. section_count - 1``, so
+the boats' transits from their starts do not cross; empty, or a list for another number of
+boats, is the natural order), and
 ``grid_file`` (a bathymetry GeoTIFF, the one the sonars sample: the lines are clipped to water
 at least ``min_depth_m`` deep with ``shore_margin_m`` of it to spare; empty: the polygon is
 trusted), and ``costmap_yaml`` (the nav2 map_server map both costmaps read, built at
@@ -133,6 +136,7 @@ class DemoWatchdog(Node):
         for name, value in SECTION_DEFAULTS.items():
             self.declare_parameter(name, value)
         self.declare_parameter('section_layout', 'bands')
+        self.declare_parameter('grid_cells', [-1])
         self.declare_parameter('grid_file', '')
         self.declare_parameter('costmap_yaml', '')
         self.declare_parameter('costmap_origin_latitude', float('nan'))
@@ -153,6 +157,13 @@ class DemoWatchdog(Node):
         if self.section_layout not in survey_sections.LAYOUTS:
             raise ValueError('section_layout %r is not one of %s'
                              % (self.section_layout, ', '.join(survey_sections.LAYOUTS)))
+        self.cell_index = self.section_index
+        cells = [int(c) for c in self.get_parameter('grid_cells').value if int(c) >= 0]
+        if self.section_layout == 'grid' and len(cells) == self.section_count:
+            if sorted(cells) != list(range(self.section_count)):
+                raise ValueError('grid_cells %r is not a permutation of 0 to %d'
+                                 % (cells, self.section_count - 1))
+            self.cell_index = cells[self.section_index]
         self.grid_file = str(self.get_parameter('grid_file').value)
         self.depth_at = None            # loaded at the first plan (GDAL, a few seconds)
         self.costmap_yaml = str(self.get_parameter('costmap_yaml').value)
@@ -209,8 +220,10 @@ class DemoWatchdog(Node):
         self.create_timer(STATE_SECONDS, self.publish_state)
         self._published_changes = -1
         self.get_logger().info(
-            'watchdog for %s: section %d of %d (%s), idle %g s, missing-pad grace %g s, lines %s'
+            'watchdog for %s: section %d of %d (%s, cell %d), idle %g s, missing-pad grace %g s, '
+            'lines %s'
             % (self.boat, self.section_index + 1, self.section_count, self.section_layout,
+               self.cell_index + 1,
                params.idle_timeout,
                params.missing_pad_grace,
                'clipped to %g m of water by %s' % (self.section_settings['min_depth_m'],
@@ -289,7 +302,7 @@ class DemoWatchdog(Node):
         navigable_at = self.load_map()
         try:
             section = survey_sections.plan_section(
-                first[1], self.section_index, self.section_count, s['line_spacing'],
+                first[1], self.cell_index, self.section_count, s['line_spacing'],
                 s['edge_margin'], s['min_line_length'], heading, self.position,
                 depth_at, s['min_depth_m'], s['shore_margin_m'], navigable_at,
                 self.section_layout)

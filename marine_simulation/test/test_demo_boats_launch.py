@@ -1204,7 +1204,7 @@ def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
     known = set(watchdog_core.Params.__dataclass_fields__) | {
         'line_spacing', 'edge_margin', 'min_line_length', 'survey_speed_knots',
         'line_heading_deg', 'min_depth_m', 'shore_margin_m', 'map_clearance_m',
-        'section_layout'}
+        'section_layout', 'grid_cells'}
     assert params['min_depth_m'] == 2.0 and params['shore_margin_m'] == 50.0
     assert params['map_clearance_m'] == 120.0      # a 20 m/s boat plus current coasts ~100 m
     # six tries of six seconds: a 35 m hull at ~2.7 m/s2 astern backs off some 50 m each
