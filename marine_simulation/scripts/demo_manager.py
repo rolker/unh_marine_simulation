@@ -367,7 +367,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--auto-reset', action=argparse.BooleanOptionalAction, default=True,
                         help='with --nav and the watchdog, reset the demo by itself (the tide '
                              "panel's Reset: boats to their starts, grid and score cleared) "
-                             'once the survey covers half the target area and every boat has '
+                             'once the survey covers 70 % of the target area and every boat has '
                              'been autonomous for 30 s, at most every 120 s '
                              '(scripts/demo_auto_reset.py; the numbers are '
                              'config/demo_params.yaml, or auto_reset_coverage_threshold:=, '

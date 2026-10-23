@@ -661,7 +661,7 @@ The venue is Portsmouth Harbour. The simulated multibeams sample the demo truth 
 | `nav_composition` | `true` | With `enable_nav`: compose each boat's nav2 servers into one container (`demo_nav2_composed_launch.py`) instead of one process per server (`ben_project11`'s bring-up with `use_composition: False`, as on the boat). |
 | `enable_ais` | `true` | With `enable_nav`: the boats see each other as simulated AIS targets (`/demo/demo_ais`) in both costmaps of every boat (`ais_layer`); planned transits go around them, survey lines do not. See [The boats see each other: simulated AIS](#the-boats-see-each-other-simulated-ais). |
 | `enable_auto_reset` | `true` | With `enable_nav` and `enable_watchdog`: run the automatic reset (`/demo/demo_auto_reset`). See [Automatic reset when nobody is playing](#automatic-reset-when-nobody-is-playing). |
-| `auto_reset_coverage_threshold` | empty | The covered fraction of the target area (0 to 1) at or above which the automatic reset may fire. Empty: `config/demo_params.yaml` (0.5). |
+| `auto_reset_coverage_threshold` | empty | The covered fraction of the target area (0 to 1) at or above which the automatic reset may fire. Empty: `config/demo_params.yaml` (0.7). |
 | `auto_reset_hold_s` | empty | Seconds every boat must have been autonomous without a break. Empty: `config/demo_params.yaml` (30). |
 | `auto_reset_min_interval_s` | empty | Seconds at least between two resets. Empty: `config/demo_params.yaml` (120). |
 | `charted_objects` | `true` | The piers, pontoons, piles, buoys, beacons, rocks and wrecks of the ENC cells installed with `asv_sim` (`share/asv_sim/enc`) block the boats; `false` leaves them out. |
@@ -860,8 +860,8 @@ It resets when **all** of these hold:
   back), and the log says what is missing.
 
 Every change of decision is logged on the node's log, and the current one again every minute,
-for example `not resetting: urchin MANUAL`, `not resetting yet: coverage 52 %, all 4 boats
-autonomous for 12 s of 30 s` and `coverage 52 % and all 4 boats autonomous for 30 s: resetting
+for example `not resetting: urchin MANUAL`, `not resetting yet: coverage 72 %, all 4 boats
+autonomous for 12 s of 30 s` and `coverage 72 % and all 4 boats autonomous for 30 s: resetting
 the demo`, then each step (`reset grid: ok`) and `automatic reset 1 done: boats reset; grid
 cleared; score cleared`. Its status is `/demo/demo_auto_reset/state` (`std_msgs/String`,
 latched JSON: the parameters, the coverage, each boat's state and seconds autonomous, the
@@ -871,7 +871,7 @@ records.
 The values are in `config/demo_params.yaml` (`/**/demo_auto_reset`), and all of them are live:
 
 ```bash
-ros2 param set /demo/demo_auto_reset coverage_threshold 0.6
+ros2 param set /demo/demo_auto_reset coverage_threshold 0.8
 ros2 param set /demo/demo_auto_reset enabled false        # off for the rest of the run
 ```
 

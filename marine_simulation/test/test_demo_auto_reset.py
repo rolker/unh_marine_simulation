@@ -86,7 +86,7 @@ def _all(c, now, state='AUTONOMOUS', boats=None):
         c.on_state(b, _state(state), now)
 
 
-def _ready(c, start=0.0, hold=30.0, covered=0.6):
+def _ready(c, start=0.0, hold=30.0, covered=0.8):
     """Every boat AUTONOMOUS from ``start``, kept fresh up to ``start + hold``; coverage."""
     t = start
     while t <= start + hold + 1e-9:
@@ -101,7 +101,7 @@ def _ready(c, start=0.0, hold=30.0, covered=0.6):
 def test_the_defaults_are_the_users_spec():
     p = core.Params()
     assert (p.enabled, p.coverage_threshold, p.all_auto_hold_s, p.min_interval_s) == \
-        (True, 0.5, 30.0, 120.0)
+        (True, 0.7, 30.0, 120.0)
     p.validate()
 
 
@@ -110,7 +110,7 @@ def test_the_demo_params_file_holds_exactly_the_defaults():
     values = data['/**/demo_auto_reset']['ros__parameters']
     assert set(values) == set(core.PARAM_NAMES)
     assert core.params_from(values) == core.Params()
-    assert values['coverage_threshold'] == 0.5 and values['all_auto_hold_s'] == 30.0
+    assert values['coverage_threshold'] == 0.7 and values['all_auto_hold_s'] == 30.0
     assert values['min_interval_s'] == 120.0 and values['enabled'] is True
     # floats in the file: a ROS parameter declared from them stays a double
     for name in ('coverage_threshold', 'all_auto_hold_s', 'min_interval_s', 'state_timeout_s'):
@@ -266,7 +266,7 @@ def test_no_coverage_yet_blocks():
 
 
 @pytest.mark.parametrize('covered, key', [
-    (499.9, core.KEY_COVERAGE_LOW), (500.0, core.KEY_RESET), (500.1, core.KEY_RESET),
+    (699.9, core.KEY_COVERAGE_LOW), (700.0, core.KEY_RESET), (700.1, core.KEY_RESET),
     (1000.0, core.KEY_RESET), (0.0, core.KEY_COVERAGE_LOW)])
 def test_the_threshold_is_at_or_above(covered, key):
     c, _ = _core()
@@ -279,7 +279,7 @@ def test_the_coverage_text_is_whole_percent():
     c, _ = _core()
     end = _ready(c)
     c.on_coverage('target', 1000.0, 314.9)
-    assert c.evaluate(end).text == 'not resetting: coverage 31 %, below 50 %'
+    assert c.evaluate(end).text == 'not resetting: coverage 31 %, below 70 %'
 
 
 def test_the_coverage_is_the_panels_covered_fraction_pooled_over_the_areas():
@@ -314,11 +314,11 @@ def test_the_hold_edge():
     _ready(c, hold=30.0)
     d = c.evaluate(29.9)
     assert d.key == core.KEY_HOLD
-    assert d.text == ('not resetting yet: coverage 60 %, all 4 boats autonomous for 29 s of '
+    assert d.text == ('not resetting yet: coverage 80 %, all 4 boats autonomous for 29 s of '
                       '30 s')
     d = c.evaluate(30.0)
     assert d.reset and d.key == core.KEY_RESET
-    assert d.text == ('coverage 60 % and all 4 boats autonomous for 30 s: resetting the demo')
+    assert d.text == ('coverage 80 % and all 4 boats autonomous for 30 s: resetting the demo')
 
 
 def test_the_hold_is_the_shortest_boat():
@@ -337,14 +337,14 @@ def test_the_hold_is_the_shortest_boat():
 def test_one_boat_reads_as_the_boat():
     c, _ = _core(boats=['a'])
     end = _ready(c)
-    assert c.evaluate(end).text == 'coverage 60 % and the boat autonomous for 30 s: ' \
+    assert c.evaluate(end).text == 'coverage 80 % and the boat autonomous for 30 s: ' \
         'resetting the demo'
 
 
 def test_a_zero_hold_resets_at_once():
     c, _ = _core(all_auto_hold_s=0.0)
     _all(c, 5.0)
-    c.on_coverage('target', 10.0, 6.0)
+    c.on_coverage('target', 10.0, 8.0)
     assert c.evaluate(5.0).reset
 
 
@@ -389,8 +389,8 @@ def test_a_failed_scorer_reset_cannot_retrigger_before_the_interval():
     end = _ready(c)
     c.begin_reset(end)
     c.end_reset()
-    # the scorer did not reset: its next assessment still says 60 %
-    c.on_coverage('target', 1000.0, 600.0)
+    # the scorer did not reset: its next assessment still says 80 %
+    c.on_coverage('target', 1000.0, 800.0)
     for t in range(int(end), int(end) + 130):
         _all(c, float(t))
     assert c.evaluate(end + 60.0).key == core.KEY_INTERVAL
@@ -419,7 +419,7 @@ def test_a_due_reset_waits_for_what_it_needs():
     end = _ready(c)
     d = c.evaluate(end, ['/demo/mbes/cube_bathymetry/reset is not available'])
     assert not d.reset and d.key == core.KEY_UNAVAILABLE
-    assert d.text == ('coverage 60 % and all 4 boats autonomous for 30 s, but not resetting: '
+    assert d.text == ('coverage 80 % and all 4 boats autonomous for 30 s, but not resetting: '
                       '/demo/mbes/cube_bathymetry/reset is not available')
     assert c.evaluate(end).reset
 
@@ -429,9 +429,9 @@ def test_the_snapshot_is_json_with_the_decision():
     end = _ready(c)
     d = c.evaluate(end)
     snap = json.loads(core.snapshot_json(c.snapshot(end, d)))
-    assert snap['coverage'] == 0.6 and snap['decision'] == 'reset'
+    assert snap['coverage'] == 0.8 and snap['decision'] == 'reset'
     assert snap['boats']['a'] == {'state': 'AUTONOMOUS', 'autonomous_s': 30.0}
-    assert snap['params']['coverage_threshold'] == 0.5
+    assert snap['params']['coverage_threshold'] == 0.7
     assert snap['since_reset_s'] is None and snap['resets'] == 0
     assert snap['reason'] == d.text and snap['in_progress'] is False
 
@@ -566,7 +566,7 @@ def _subscription(node, topic):
     return sub
 
 
-def _feed(node, clock, seconds, state='AUTONOMOUS', boats=('a', 'b'), covered=600.0):
+def _feed(node, clock, seconds, state='AUTONOMOUS', boats=('a', 'b'), covered=800.0):
     """Every boat's watchdog state every second for ``seconds``, then one assessment."""
     end = clock.now + seconds
     while clock.now <= end + 1e-9:
@@ -742,7 +742,7 @@ def test_the_status_is_latched_json(ros, monkeypatch):
     _feed(node, clock, 10.0)
     node.tick()
     status = json.loads(sent[-1].data)
-    assert status['decision'] == core.KEY_HOLD and status['coverage'] == 0.6
+    assert status['decision'] == core.KEY_HOLD and status['coverage'] == 0.8
     assert set(status['boats']) == {'a', 'b'}
 
 

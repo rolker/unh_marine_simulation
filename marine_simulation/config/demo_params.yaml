@@ -300,14 +300,14 @@
 # break for all_auto_hold_s (a pad touch makes that boat MANUAL and restarts its clock; a boat
 # with no state, or one older than state_timeout_s, blocks), AND min_interval_s have passed
 # since the last reset (the operator's too). enabled false switches it off. All five are live:
-#   ros2 param set /demo/demo_auto_reset coverage_threshold 0.6
+#   ros2 param set /demo/demo_auto_reset coverage_threshold 0.8
 # The boats come from the launch (the ones that run); the launch arguments
 # auto_reset_coverage_threshold, auto_reset_hold_s and auto_reset_min_interval_s override the
 # values here for one run.
 /**/demo_auto_reset:
   ros__parameters:
     enabled: true
-    coverage_threshold: 0.5
+    coverage_threshold: 0.7
     all_auto_hold_s: 30.0
     min_interval_s: 120.0
     state_timeout_s: 5.0

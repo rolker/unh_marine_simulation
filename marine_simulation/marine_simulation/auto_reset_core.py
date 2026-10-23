@@ -92,7 +92,7 @@ class Params:
     """The automatic reset's live parameters (the demo values: ``config/demo_params.yaml``)."""
 
     enabled: bool = True
-    coverage_threshold: float = 0.5     # covered fraction of the target area (0, 1]
+    coverage_threshold: float = 0.7     # covered fraction of the target area (0, 1]
     all_auto_hold_s: float = 30.0       # s every boat must have been AUTONOMOUS without a break
     min_interval_s: float = 120.0       # s at least between two resets
     state_timeout_s: float = 5.0        # s after which a boat's watchdog state counts as missing
