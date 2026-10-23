@@ -21,6 +21,7 @@ install(PROGRAMS
   scripts/demo_auto_reset.py
   scripts/demo_boat_keeper.py
   scripts/demo_boats_selftest.py
+  scripts/demo_depth_contour.py
   scripts/demo_manager.py
   scripts/demo_record.py
   scripts/demo_watchdog.py
@@ -48,6 +49,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_demo_ais test/test_demo_ais.py)
   ament_add_pytest_test(test_demo_auto_reset test/test_demo_auto_reset.py)
   ament_add_pytest_test(test_depth_contour test/test_depth_contour.py)
+  ament_add_pytest_test(test_demo_depth_contour test/test_demo_depth_contour.py)
   ament_add_pytest_test(test_demo_boats_selftest test/test_demo_boats_selftest.py)
   ament_add_pytest_test(test_demo_manager test/test_demo_manager.py)
   ament_add_pytest_test(test_demo_record test/test_demo_record.py)
