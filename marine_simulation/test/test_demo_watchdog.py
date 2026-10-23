@@ -34,6 +34,7 @@ import importlib.util
 import os
 import pathlib
 
+from marine_simulation import demo_costmap
 import pytest
 
 try:
@@ -49,7 +50,8 @@ pytestmark = pytest.mark.skipif(not HAVE_ROS, reason='ROS 2 is not sourced')
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / 'scripts' / 'demo_watchdog.py'
 CONFIG = pathlib.Path(__file__).resolve().parents[1] / 'config' / 'demo_params.yaml'
 POLYGON = pathlib.Path(__file__).resolve().parents[1] / 'config' / 'demo_target_polygon_camp.json'
-TRUTH_GRID = pathlib.Path(os.path.expanduser('~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif'))
+# The grid the demo runs on (its land raised above the tide).
+TRUTH_GRID = pathlib.Path(os.path.expanduser(demo_costmap.DEMO_GRID))
 RING = [(43.0, -70.7), (43.0, -70.6), (43.1, -70.6)]
 BIGGER = [(43.0, -70.7), (43.0, -70.5), (43.2, -70.5)]
 

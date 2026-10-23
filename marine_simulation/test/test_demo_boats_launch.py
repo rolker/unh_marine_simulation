@@ -1326,53 +1326,78 @@ def test_the_guard_declares_its_launch_argument():
 # --- mbes grid resolution ---------------------------------------------------------------
 
 def _grids(tmp_path):
-    demo_grid, chart, other = (tmp_path / n for n in ('demo.tif', 'chart.tif', 'other.tif'))
-    for path in (demo_grid, chart, other):
+    demo_grid, chart, other, unraised = (tmp_path / n for n in (
+        'demo.tif', 'chart.tif', 'other.tif', 'unraised.tif'))
+    for path in (demo_grid, chart, other, unraised):
         path.write_bytes(b'x')
-    return str(demo_grid), str(chart), str(other)
+    return str(demo_grid), str(chart), str(other), str(unraised)
 
 
 def test_an_explicit_grid_argument_wins_over_everything(tmp_path):
-    demo_grid, chart, other = _grids(tmp_path)
-    path, message = demo.resolve_mbes_grid(other, {'MBES_DEMO_GRID': demo_grid}, demo_grid, chart)
+    demo_grid, chart, other, unraised = _grids(tmp_path)
+    path, message = demo.resolve_mbes_grid(other, {'MBES_DEMO_GRID': demo_grid}, demo_grid, chart,
+                                           unraised)
     assert path == other and 'argument' in message
 
 
 def test_an_explicit_grid_that_is_not_a_file_is_refused(tmp_path):
-    demo_grid, chart, _ = _grids(tmp_path)
+    demo_grid, chart, _, unraised = _grids(tmp_path)
     with pytest.raises(ValueError, match='is not a file'):
-        demo.resolve_mbes_grid(str(tmp_path / 'missing.tif'), {}, demo_grid, chart)
+        demo.resolve_mbes_grid(str(tmp_path / 'missing.tif'), {}, demo_grid, chart, unraised)
 
 
 def test_the_environment_grid_is_next_and_must_exist(tmp_path):
-    demo_grid, chart, other = _grids(tmp_path)
-    path, message = demo.resolve_mbes_grid('', {'MBES_DEMO_GRID': other}, demo_grid, chart)
+    demo_grid, chart, other, unraised = _grids(tmp_path)
+    path, message = demo.resolve_mbes_grid('', {'MBES_DEMO_GRID': other}, demo_grid, chart,
+                                           unraised)
     assert path == other and 'MBES_DEMO_GRID' in message
     with pytest.raises(ValueError, match='MBES_DEMO_GRID'):
         gone = {'MBES_DEMO_GRID': str(tmp_path / 'gone.tif')}
-        demo.resolve_mbes_grid('', gone, demo_grid, chart)
+        demo.resolve_mbes_grid('', gone, demo_grid, chart, unraised)
 
 
 def test_the_demo_grid_is_used_when_it_exists(tmp_path):
-    demo_grid, chart, _ = _grids(tmp_path)
-    path, message = demo.resolve_mbes_grid('', {}, demo_grid, chart)
+    demo_grid, chart, _, unraised = _grids(tmp_path)
+    path, message = demo.resolve_mbes_grid('', {}, demo_grid, chart, unraised)
     assert path == demo_grid and 'demo truth grid' in message
+    assert 'WARNING' not in message
+
+
+def test_without_the_raised_grid_the_grid_as_built_is_used_with_a_warning(tmp_path):
+    _, chart, _, unraised = _grids(tmp_path)
+    absent = str(tmp_path / 'absent.tif')
+    path, message = demo.resolve_mbes_grid('', {}, absent, chart, unraised)
+    assert path == unraised
+    assert message.startswith('WARNING') and absent in message and 'floods' in message
+    assert 'raise_demo_land' in message and '--out ' + absent in message
 
 
 def test_without_a_demo_grid_the_chart_grid_is_used_and_the_command_is_named(tmp_path):
-    _, chart, _ = _grids(tmp_path)
-    path, message = demo.resolve_mbes_grid('', {}, str(tmp_path / 'absent.tif'), chart)
+    _, chart, _, _ = _grids(tmp_path)
+    absent = str(tmp_path / 'absent.tif')
+    path, message = demo.resolve_mbes_grid('', {}, absent, chart, str(tmp_path / 'gone.tif'))
     assert path == chart
     assert 'not found' in message and 'falling back' in message
-    assert 'build_demo_bathy' in message and str(tmp_path / 'absent.tif') in message
+    assert 'build_demo_bathy' in message and absent in message
+    assert '--land-elevation 20' in message
 
 
-def test_the_shipped_default_is_the_demo_location_and_the_launch_argument_is_empty():
-    assert demo.DEMO_GRID == '~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif'
+def test_the_shipped_default_is_the_raised_grid_and_the_launch_argument_is_empty():
+    assert demo.DEMO_GRID == '~/data/sim/mbes_truth/portsmouth_demo_utm19n_land20.tif'
+    assert demo.DEMO_GRID_UNRAISED == '~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif'
+    assert demo.DEMO_GRID == demo.demo_costmap.DEMO_GRID
     declared = {a.name: a for a in demo.generate_launch_description().entities
                 if hasattr(a, 'name')}
     default = declared['mbes_grid_file'].default_value
     assert default is not None and ''.join(s.text for s in default) == ''
+
+
+def test_the_map_server_launch_resolves_with_the_same_defaults():
+    """``demo_nav_map_launch`` calls ``demo_costmap.resolve_grid`` with its defaults."""
+    import inspect
+    params = inspect.signature(demo.demo_costmap.resolve_grid).parameters
+    assert params['demo_grid'].default == demo.DEMO_GRID
+    assert params['unraised_grid'].default == demo.DEMO_GRID_UNRAISED
 
 
 # --- mbes grid sanity ---------------------------------------------------------------------

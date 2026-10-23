@@ -116,9 +116,11 @@ GUARD_SETTLE_SECONDS = 3.0
 # starting nodes for a while after the first ones are up.
 GUARD_QUIET_SECONDS = 15.0
 GUARD_TIMEOUT_SECONDS = 240.0
-# The demo truth grid built by `ros2 run mbes_sim build_demo_bathy` (see the README). The
-# launch uses it when it exists and otherwise falls back to the packaged chart grid.
+# The demo truth grid built by `ros2 run mbes_sim build_demo_bathy` with its land raised
+# (see the README and demo_costmap). The launch uses it when it exists, else the grid as
+# built (with a warning), and otherwise falls back to the packaged chart grid.
 DEMO_GRID = demo_costmap.DEMO_GRID
+DEMO_GRID_UNRAISED = demo_costmap.DEMO_GRID_UNRAISED
 DEMO_GRID_ENV = demo_costmap.DEMO_GRID_ENV
 BUILD_COMMAND = demo_costmap.BUILD_COMMAND
 
@@ -837,16 +839,18 @@ def nav_parameter_files(boats: Sequence[Boat], directory: str, map_yaml: str,
             for b in boats}
 
 
-def resolve_mbes_grid(requested: str, env, demo_grid: str, chart_grid: str) -> Tuple[str, str]:
+def resolve_mbes_grid(requested: str, env, demo_grid: str, chart_grid: str,
+                      unraised_grid: str) -> Tuple[str, str]:
     """
     Choose the ground-truth grid and say why (``demo_costmap.resolve_grid``).
 
     An explicit argument wins and must be a file. Otherwise ``$MBES_DEMO_GRID``, then the
-    demo grid when it exists, then the packaged chart grid. Returns ``(path, message)``.
+    demo grid when it exists, then the grid as built before its land was raised (with a
+    warning), then the packaged chart grid. Returns ``(path, message)``.
     The rule lives in ``demo_costmap`` because the map server launch must choose the same
     file.
     """
-    return demo_costmap.resolve_grid(requested, env, demo_grid, chart_grid)
+    return demo_costmap.resolve_grid(requested, env, demo_grid, chart_grid, unraised_grid)
 
 
 def check_mbes_grid(path: str, boats: Sequence[Boat]) -> List[str]:
@@ -909,7 +913,7 @@ def launch_setup(context, *args, **kwargs):
 
     chart_grid = os.path.join(get_package_share_directory('mbes_sim'), 'data', 'US5NH02M.tiff')
     mbes_grid_file, grid_message = resolve_mbes_grid(
-        arg('mbes_grid_file'), os.environ, DEMO_GRID, chart_grid)
+        arg('mbes_grid_file'), os.environ, DEMO_GRID, chart_grid, DEMO_GRID_UNRAISED)
     print('[demo_boats_launch] ' + grid_message, file=sys.stderr, flush=True)
     for warning in check_mbes_grid(mbes_grid_file, boats):
         print('[demo_boats_launch] ' + warning, file=sys.stderr, flush=True)
@@ -1136,7 +1140,8 @@ def generate_launch_description():
         declare('mbes_grid_file', TextSubstitution(text=''),
                 'Ground-truth bathymetry GeoTIFF sampled by the simulated multibeams. Empty '
                 '(default): $MBES_DEMO_GRID, else the demo truth grid at %s when it exists, '
-                'else the packaged 5 m chart grid.' % DEMO_GRID),
+                'else the grid as built at %s (its land floods at high water), else the '
+                'packaged 5 m chart grid.' % (DEMO_GRID, DEMO_GRID_UNRAISED)),
         declare('ping_interval', TextSubstitution(text='0.1'),
                 'Seconds between simulated multibeam pings. 0.1 (10 Hz): along-track spacing is '
                 'speed times interval, so a boat leaves a ping every 2 m (one CUBE cell) up to '

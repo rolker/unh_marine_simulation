@@ -132,7 +132,8 @@ def generate_launch_description():
             'mbes_grid_file', default_value=TextSubstitution(text=''),
             description='The ground-truth grid the map is built from, chosen as the boats '
                         'launch chooses it (empty: $MBES_DEMO_GRID, else the demo truth grid, '
-                        'else the packaged chart grid).'),
+                        'else the grid as built before its land was raised, else the packaged '
+                        'chart grid).'),
         DeclareLaunchArgument(
             'costmap_min_depth',
             default_value=TextSubstitution(text=repr(demo_costmap.DEFAULT_MIN_DEPTH_M)),

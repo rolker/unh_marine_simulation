@@ -120,12 +120,17 @@ DEFAULT_RESOLUTION_M = 2.5
 # map get the same list, so the planner and the boats agree on what is solid.
 ENC_FOOTPRINTS = ('BOYCAR=0', 'BOYINB=0', 'BOYISD=0', 'BOYLAT=0', 'BOYSAW=0', 'BOYSPP=0')
 
-# The demo truth grid built by `ros2 run mbes_sim build_demo_bathy` (see the README). The
-# launches use it when it exists and otherwise fall back to the packaged chart grid.
-DEMO_GRID = '~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif'
+# The demo truth grid: the one `ros2 run mbes_sim build_demo_bathy` builds (see the README),
+# with its land raised 20 m above MLLW by `raise_demo_land`. The chart grid that fills it
+# maps all land as one plateau 2 m above MLLW, which the tide (up to +3.2 m) floods: boats
+# drove over the shore (2026-10-23). The launches use it when it exists, else the grid as
+# built (DEMO_GRID_UNRAISED, with a warning: land floods at high water), else the packaged
+# chart grid.
+DEMO_GRID = '~/data/sim/mbes_truth/portsmouth_demo_utm19n_land20.tif'
+DEMO_GRID_UNRAISED = '~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif'
 DEMO_GRID_ENV = 'MBES_DEMO_GRID'
 BUILD_COMMAND = ('ros2 run mbes_sim build_demo_bathy --bbox -70.7405 43.0537 -70.6695 43.0937 '
-                 '--out ' + DEMO_GRID)
+                 '--land-elevation 20 --out ' + DEMO_GRID)
 
 # What a source cell with no data is turned into before the warp (shallower than any
 # threshold, so the minimum resample carries it), and what the warp writes outside the
@@ -176,12 +181,15 @@ def chart_grid_path() -> str:
 
 
 def resolve_grid(requested: str, env, demo_grid: str = DEMO_GRID,
-                 chart_grid: str = None) -> Tuple[str, str]:
+                 chart_grid: str = None, unraised_grid: str = DEMO_GRID_UNRAISED
+                 ) -> Tuple[str, str]:
     """
     Choose the ground-truth grid and say why; one rule for every launch of the demo.
 
     An explicit argument wins and must be a file. Otherwise ``$MBES_DEMO_GRID``, then the
-    demo grid when it exists, then the packaged chart grid. Returns ``(path, message)``.
+    demo grid when it exists, then the grid as built before its land was raised (a host
+    that has not run ``raise_demo_land`` still runs, with a warning), then the packaged
+    chart grid. Returns ``(path, message)``.
     The boats launch (the sonars, the collision terrain, the costmap map) and the map
     server launch (the same costmap map, served) must agree on the file, or the map the
     planners read is not the one the survey planner weighed its cuts (or clipped its lines) by.
@@ -200,6 +208,13 @@ def resolve_grid(requested: str, env, demo_grid: str = DEMO_GRID,
     demo = os.path.expanduser(demo_grid)
     if os.path.isfile(demo):
         return demo, 'mbes_grid_file: %s (demo truth grid)' % demo
+    unraised = os.path.expanduser(unraised_grid) if unraised_grid else ''
+    if unraised and os.path.isfile(unraised):
+        return unraised, (
+            'WARNING: mbes_grid_file: demo truth grid not found at %s; using the grid as built, '
+            '%s, whose land is 2 m above MLLW and floods at high water (boats can drive over '
+            'it). Raise its land with: ros2 run mbes_sim raise_demo_land --land-elevation 20 '
+            '--in %s --out %s' % (demo, unraised, unraised, demo))
     if chart_grid is None:
         chart_grid = chart_grid_path()
     return chart_grid, (

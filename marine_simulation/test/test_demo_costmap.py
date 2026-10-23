@@ -313,15 +313,15 @@ def test_the_yaml_is_what_nav2s_map_server_reads(tmp_path, grid):
     assert 'image: ' + os.path.basename(yaml_path)[:-5] + '.pgm' in text
 
 
-@pytest.mark.skipif(not os.path.isfile(os.path.expanduser(
-    '~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif')), reason='the demo truth grid is absent')
+@pytest.mark.skipif(not os.path.isfile(os.path.expanduser(demo_costmap.DEMO_GRID)),
+                    reason='the demo truth grid is absent')
 def test_the_shipped_grid_keeps_the_starting_line_and_the_channel_free(tmp_path):
     from marine_simulation import demo_cube
     from marine_simulation import roster as roster_module
     package = pathlib.Path(__file__).resolve().parents[1]
     bounds = demo_cube.target_bounds(str(package / 'config' / 'demo_target_polygon_camp.json'))
     lat, lon = demo_cube.centre(bounds)
-    grid = os.path.expanduser('~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif')
+    grid = os.path.expanduser(demo_costmap.DEMO_GRID)
     yaml_path = demo_costmap.write_occupancy_map(grid, str(tmp_path), lat, lon)
     land, caution, resolution, origin = _read_levels(yaml_path)
     occupied = land | caution                  # the band keeps the hull off the shore too
@@ -431,8 +431,8 @@ def test_without_cells_the_map_is_the_bathymetry_alone_and_cached_apart(tmp_path
                                          enc_dir=str(tmp_path / 'absent'))
 
 
-@pytest.mark.skipif(not os.path.isfile(os.path.expanduser(
-    '~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif')), reason='the demo truth grid is absent')
+@pytest.mark.skipif(not os.path.isfile(os.path.expanduser(demo_costmap.DEMO_GRID)),
+                    reason='the demo truth grid is absent')
 def test_the_shipped_cells_add_the_piers_and_keep_the_starts_free(tmp_path):
     from ament_index_python.packages import get_package_share_directory
     from marine_simulation import demo_cube
@@ -443,7 +443,7 @@ def test_the_shipped_cells_add_the_piers_and_keep_the_starts_free(tmp_path):
     package = pathlib.Path(__file__).resolve().parents[1]
     lat, lon = demo_cube.centre(demo_cube.target_bounds(
         str(package / 'config' / 'demo_target_polygon_camp.json')))
-    grid = os.path.expanduser('~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif')
+    grid = os.path.expanduser(demo_costmap.DEMO_GRID)
     plain = _read_levels(demo_costmap.write_occupancy_map(grid, str(tmp_path), lat, lon))
     with_cells = _read_levels(demo_costmap.write_occupancy_map(grid, str(tmp_path), lat, lon,
                                                                enc_dir=enc))

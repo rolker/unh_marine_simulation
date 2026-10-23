@@ -34,6 +34,7 @@ import math
 import os
 import pathlib
 
+from marine_simulation import demo_costmap
 from marine_simulation import survey_sections as ss
 import pytest
 
@@ -502,7 +503,8 @@ def test_a_bad_depth_setting_is_refused(bad):
         ss.plan_section(square(), 0, 1, 100.0, depth_at=lambda a, b: 10.0, **bad)
 
 
-TRUTH_GRID = pathlib.Path(os.path.expanduser('~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif'))
+# The grid the demo runs on (its land raised above the tide).
+TRUTH_GRID = pathlib.Path(os.path.expanduser(demo_costmap.DEMO_GRID))
 
 
 @pytest.mark.skipif(not TRUTH_GRID.is_file(), reason='the demo truth grid is not provisioned')
