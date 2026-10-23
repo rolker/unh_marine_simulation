@@ -183,7 +183,18 @@
 # boats, which start in a row west to east, on the cells NW, SW, NE, SE (cells count along the
 # rows from the south-west), the one order of the 24 in which no two transits from the starts
 # cross (the second and third boats collided at 23 m/s on the way out in the natural order); with
-# another number of boats the natural order is used. idle_timeout 10 s: a pad left alone that long hands its boat to the survey
+# another number of boats the natural order is used. grid_extend_east/west/north/south (one
+# value per boat in roster order, like grid_cells; metres) grow a boat's cell past its cuts
+# that way, into its neighbours' cells, so the surveys overlap (asked for on 2026-10-23,
+# Ocean Discovery Day): the cuts do not move, the grown cell stays inside the polygon, and a
+# direction goes to the cell side facing nearest it. The first boat (NW, north-south lines)
+# gets 60 m east, one more line, over the NE boat's west ends, and 200 m south, so its lines
+# run down to the west lobe's southern edge instead of stopping at the row cut (160 m is the
+# least that reaches it; nothing changes from there to about 450 m, and at 500 m the
+# polygon's eastern arm comes into the NW cell's columns as a stray piece of line); the
+# second (SW, east-west lines) gets 60 m east, its lines ending about 30 m past the SE boat's
+# first line. The lines are spaced across the grown cell, so they shift a few metres; the NE
+# and SE cells are as before. Zeros, or a list for another number of boats, extend nothing. idle_timeout 10 s: a pad left alone that long hands its boat to the survey
 # (5 s for the nav rehearsal; 30 s is what a real pad-less boat would want). A finished
 # section repeats after
 # repeat_delay seconds (on_complete: hold stays), or failed_repeat_delay seconds when every
@@ -266,6 +277,8 @@
     rest_relearn_bound: 0.2
     section_layout: grid
     grid_cells: [2, 0, 3, 1]
+    grid_extend_east: [60.0, 60.0, 0.0, 0.0]
+    grid_extend_south: [200.0, 0.0, 0.0, 0.0]
     line_spacing: 60.0
     edge_margin: 0.0
     min_line_length: 30.0

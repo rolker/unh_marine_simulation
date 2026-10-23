@@ -197,6 +197,12 @@ def test_the_demo_file_sizes_the_survey_for_60_m_lines_at_20_m_per_s():
     assert values['idle_timeout'] == 10.0           # a pad left alone 10 s hands over
     assert values['section_layout'] == 'grid'       # the boats survey two ways, not one
     assert sorted(values['grid_cells']) == [0, 1, 2, 3]
+    # the surveys overlap (2026-10-23): bluefin one line east and down to the west lobe's
+    # southern edge, clownfish's lines over beluga's first; one value per boat
+    assert values['grid_extend_east'] == [60.0, 60.0, 0.0, 0.0]
+    assert values['grid_extend_south'] == [200.0, 0.0, 0.0, 0.0]
+    assert all(len(values[k]) == len(values['grid_cells'])
+               for k in values if k.startswith('grid_extend_'))
 
 
 def test_the_scripts_section_defaults_are_the_demo_files():

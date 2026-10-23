@@ -1301,7 +1301,18 @@ segment wholly on obstacles dropped). The avoidance controller's corridor is pin
 line's ends, so an end on an obstacle is one it cannot avoid (the nav section, "Lines that run
 onto land"), and NavFn refuses a transit to a start on one. The grid's cuts still share out
 surveyable water (`weight_cells_by_water`, below), so each boat gets a fair share of what can
-be surveyed.
+be surveyed. `grid_cells` picks each boat's cell (NW, SW, NE, SE in roster order, the order in
+which no two transits from the starts cross), and `grid_extend_east`, `grid_extend_west`,
+`grid_extend_north` and `grid_extend_south` (one value per boat in roster order, metres;
+`survey_sections.plan_section`'s `extend`) grow a boat's cell past its cuts into its
+neighbours', so the boats' surveys overlap: the cuts, and so the other cells, do not move, the
+grown cell is still clipped to the polygon, and each direction goes to the cell side facing
+nearest it. The demo (since 2026-10-23) gives bluefin 60 m east (one more line, over urchin's
+west ends) and 200 m south (its lines run down to the west lobe's southern edge rather than
+stopping at the row cut), and clownfish 60 m east (its lines end about 30 m past beluga's first
+line); the lines are spaced across the grown cell, so they move a few metres. Zeros, or a list
+for another number of boats, extend nothing; a negative or non-finite value stops the watchdog
+at start.
 
 What the files are for, and the clips the demo has switched off (kept, with their tests, for a
 demo that wants them back). The watchdog is handed the sonars' bathymetry grid (`grid_file`,

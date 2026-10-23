@@ -1285,7 +1285,8 @@ def test_the_demo_values_of_the_watchdog_are_in_the_params_file():
     known = set(watchdog_core.Params.__dataclass_fields__) | {
         'line_spacing', 'edge_margin', 'min_line_length', 'survey_speed_knots',
         'line_heading_deg', 'min_depth_m', 'shore_margin_m', 'map_clearance_m',
-        'section_layout', 'grid_cells', 'clip_lines_to_water', 'clip_lines_to_map',
+        'section_layout', 'grid_cells', 'grid_extend_east', 'grid_extend_west',
+        'grid_extend_north', 'grid_extend_south', 'clip_lines_to_water', 'clip_lines_to_map',
         'weight_cells_by_water', 'trim_line_ends_to_map', 'line_end_clearance_m',
         'free_water_clearance_m'}
     # the costmap map's threshold (the launch passes its costmap_min_depth; this is the value
