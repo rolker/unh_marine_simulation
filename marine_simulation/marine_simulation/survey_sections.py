@@ -46,7 +46,7 @@ kilometres across, so the error is well under a metre); nothing here needs ROS.
 
 import json
 import math
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 EARTH_RADIUS_M = 6371008.8
 KNOTS_TO_MS = 0.514444
@@ -68,6 +68,9 @@ LAYOUTS = ('bands', 'grid')
 # them: coarse, since they only share the work out (the lines themselves clip at CLIP_STEP_M)
 GRID_WEIGHT_STEP_M = 20.0
 GRID_WEIGHT_SAMPLE_M = 10.0
+# the compass directions a grid cell can be extended in (plan_section's ``extend``), in the
+# order of their maths angles: east 0, north a quarter turn, and so on
+COMPASS = ('east', 'north', 'west', 'south')
 
 
 class SectionError(ValueError):
@@ -312,8 +315,8 @@ def grid_rows(count: int) -> List[int]:
 
 
 def grid_cell(rotated: Sequence[Point], index: int, count: int, step: float,
-              usable: Optional[Callable[[float, float], bool]] = None
-              ) -> Tuple[List[Point], bool]:
+              usable: Optional[Callable[[float, float], bool]] = None,
+              extend: Optional[Sequence[float]] = None) -> Tuple[List[Point], bool]:
     """
     Return cell ``index`` of the checkerboard, in the frame of ``rotated``, and whether it turns.
 
@@ -323,7 +326,11 @@ def grid_cell(rotated: Sequence[Point], index: int, count: int, step: float,
     usable water instead (``surveyable_length``, measured every ``GRID_WEIGHT_STEP_M``): the
     area's polygon takes in land and shallows, and an equal share of it left a corner cell a
     single line (2026-10-22). A cell whose row and column add up to an odd number runs its
-    lines square to the rest (``True``): neighbours never share a direction.
+    lines square to the rest (``True``): neighbours never share a direction. ``extend``
+    (``u_low, u_high, v_low, v_high``, metres, ``grid_extension``) grows the cell past its
+    cuts on those sides, into its neighbours: the cuts are made as without it, so no other
+    cell moves, and the grown cell is still clipped to the area (an outer side of the grid has
+    no cut and follows the area). ``None`` or all zeros is the cell as cut.
     """
     rows = grid_rows(count)
     if usable is not None:
@@ -347,10 +354,51 @@ def grid_cell(rotated: Sequence[Point], index: int, count: int, step: float,
     cuts = band_edges(turned, rows[row], step, None, water(
         turned, None if usable is None
         else lambda u, v: usable(*rotate((u, v), -math.pi / 2.0))))
-    cell = clip_band(turned, cuts[column], cuts[column + 1])
+    if extend is not None and any(extend):
+        u_low, u_high, v_low, v_high = extend
+        strip = clip_band(rotated, edges[row] - v_low, edges[row + 1] + v_high)
+        turned = [rotate(p, math.pi / 2.0) for p in strip]
+        # the grown strip can reach past the row's own ends: an outer side stays open
+        cell = clip_band(turned, cuts[column] - u_low if column > 0 else -math.inf,
+                         cuts[column + 1] + u_high if column < rows[row] - 1 else math.inf)
+    else:
+        cell = clip_band(turned, cuts[column], cuts[column + 1])
     if len(cell) < 3 or polygon_area(cell) <= 0.0:
         raise SectionError('cell %d of the grid has no extent' % (index + 1))
     return [rotate(p, -math.pi / 2.0) for p in cell], (row + column) % 2 == 1
+
+
+def grid_extension(extend: Optional[Mapping[str, float]], angle: float
+                   ) -> Tuple[float, float, float, float]:
+    """
+    Return ``extend`` (metres by compass direction) as ``(u_low, u_high, v_low, v_high)``.
+
+    ``angle`` is the maths angle of the base frame's ``u`` axis (east 0, counter-clockwise):
+    ``+u`` points at ``angle``, ``+v`` a quarter turn on, ``-u`` a half, ``-v`` three
+    quarters. Each direction goes to the side whose outward normal is nearest it; the four
+    are a quarter turn apart, as the sides are, so one shift maps them all and no two share a
+    side (a base frame 45 degrees off, a tie, takes east to the side counter-clockwise of it).
+    Raises ``SectionError`` for a direction that is not one of ``COMPASS`` or a distance that
+    is negative or not a finite number. ``None`` or ``{}`` is no extension.
+    """
+    sides = [0.0] * 4                   # +u, +v, -u, -v
+    if extend is None:
+        return (0.0, 0.0, 0.0, 0.0)
+    if not isinstance(extend, Mapping):
+        raise SectionError('the extension must map compass directions to metres, got %r'
+                           % (extend,))
+    # the side east falls on; north, west and south follow a quarter turn apart
+    shift = int(math.floor(((-angle) % (2.0 * math.pi)) / (math.pi / 2.0) + 0.5))
+    for direction, metres in extend.items():
+        if direction not in COMPASS:
+            raise SectionError('extension %r is not one of %s'
+                               % (direction, ', '.join(COMPASS)))
+        if isinstance(metres, bool) or not isinstance(metres, (int, float)) \
+                or not math.isfinite(metres) or metres < 0.0:
+            raise SectionError('the %s extension must be a finite number of metres, not '
+                               'negative, got %r' % (direction, metres))
+        sides[(shift + COMPASS.index(direction)) % 4] = float(metres)
+    return (sides[2], sides[0], sides[3], sides[1])
 
 
 def _flip(line: List[Tuple[float, float, float]]) -> List[Tuple[float, float, float]]:
@@ -625,7 +673,8 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
                  navigable_at: Optional[Navigable] = None,
                  layout: str = 'bands', clip_to_depth: bool = True,
                  clip_to_navigable: bool = True, weight_cells: bool = True,
-                 trim_ends_at: Optional[Navigable] = None) -> Section:
+                 trim_ends_at: Optional[Navigable] = None,
+                 extend: Optional[Dict[str, float]] = None) -> Section:
     """
     Return section ``index`` (0-based) of ``count`` of the ``area`` (a ring of (lat, lon)).
 
@@ -650,8 +699,13 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
     then cross is the navigator's business. ``trim_ends_at`` (a ``navigable_at`` of its own,
     usually with a smaller clearance: a turning room, not a coasting distance) cuts back the
     ends of every segment that lie on the map's obstacles and keeps the rest whole, mid-line
-    obstacles included (``trim_ends_to_map``), after any clip; ``None`` skips it. Raises
-    ``SectionError`` for a bad request or an area that leaves this section no line.
+    obstacles included (``trim_ends_to_map``), after any clip; ``None`` skips it. ``extend``
+    (``grid`` only) grows the cell past its cuts by so many metres per compass direction
+    (``east``, ``west``, ``north``, ``south``), each on the cell side facing nearest that way
+    (``grid_extension``), so neighbouring boats' surveys overlap; the cuts, and so the other
+    cells, do not move, and the grown cell stays inside the area. ``None``, ``{}`` or zeros is
+    the cell as cut. Raises ``SectionError`` for a bad request or an area that leaves this
+    section no line.
     """
     if count > MAX_BOATS:
         raise SectionError('%d sections; the limit is %d' % (count, MAX_BOATS))
@@ -673,6 +727,9 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
     if not all(math.isfinite(v) and v >= 0.0 for v in (min_depth_m, shore_margin_m)):
         raise SectionError('the minimum depth and the shore margin must be finite and not '
                            'negative')
+    grow = grid_extension(extend, 0.0)  # checked now; mapped below, once the angle is known
+    if any(grow) and layout != 'grid':
+        raise SectionError('only the grid layout extends a section, not %r' % layout)
     ring = list(dict.fromkeys(tuple(p) for p in area))
     if len(ring) < 3:
         raise SectionError('an area needs at least three distinct vertices, got %d' % len(ring))
@@ -706,7 +763,8 @@ def plan_section(area: Sequence[Point], index: int, count: int, spacing: float,
             return navigable_at is None or bool(navigable_at(lat, lon))
         usable = water if weight_cells and (depth_at is not None or navigable_at is not None) \
             else None
-        cell, turns = grid_cell(rotated, index, count, step, usable)
+        cell, turns = grid_cell(rotated, index, count, step, usable,
+                                grid_extension(extend, angle))
         band_area = polygon_area(cell)
         if turns:
             # the cell's lines run along the base frame's v: work in the frame turned with them

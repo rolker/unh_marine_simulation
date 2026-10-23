@@ -898,3 +898,152 @@ def test_surveyable_length_counts_only_the_usable_samples():
     assert ss.surveyable_length(ring, 5.0, lambda u, v: True) == pytest.approx(100.0)
     assert ss.surveyable_length(ring, 5.0, lambda u, v: u < 40.0) == pytest.approx(40.0)
     assert ss.surveyable_length(ring, 50.0, lambda u, v: True) == 0.0
+
+
+# -- a grid cell grown past its cuts: neighbouring boats' surveys overlap ----------------------
+
+def _spans(section, plane, axis):
+    """Return each segment's (low, high) along ``axis`` (0: x, east; 1: y, north)."""
+    out = []
+    for s, e in section.segments():
+        a, b = plane.to_xy(*s)[axis], plane.to_xy(*e)[axis]
+        out.append((min(a, b), max(a, b)))
+    return out
+
+
+@pytest.mark.parametrize('angle_deg, expected', [
+    # (u_low, u_high, v_low, v_high) for east 1, north 2, west 3, south 4
+    (0.0, (3.0, 1.0, 4.0, 2.0)),            # u east, v north
+    (30.0, (3.0, 1.0, 4.0, 2.0)),           # still nearest: +u at 30, +v at 120 degrees
+    (60.0, (4.0, 2.0, 1.0, 3.0)),           # u nearer north, v nearer west
+    (90.0, (4.0, 2.0, 1.0, 3.0)),           # u north, v west
+    (135.0, (4.0, 2.0, 1.0, 3.0)),          # a tie: east to the side counter-clockwise of it
+    (179.0, (1.0, 3.0, 2.0, 4.0)),          # u west, v south
+])
+def test_a_compass_extension_goes_to_the_side_facing_nearest_it(angle_deg, expected):
+    extend = {'east': 1.0, 'north': 2.0, 'west': 3.0, 'south': 4.0}
+    assert ss.grid_extension(extend, math.radians(angle_deg)) == expected
+
+
+@pytest.mark.parametrize('angle_deg', [k * 7.5 for k in range(24)] + [45.0, 135.0])
+def test_every_compass_direction_gets_a_side_of_its_own(angle_deg):
+    for direction in ss.COMPASS:
+        sides = ss.grid_extension({direction: 1.0}, math.radians(angle_deg))
+        assert sorted(sides) == [0.0, 0.0, 0.0, 1.0]
+    together = ss.grid_extension({'east': 1.0, 'north': 2.0, 'west': 3.0, 'south': 4.0},
+                                 math.radians(angle_deg))
+    assert sorted(together) == [1.0, 2.0, 3.0, 4.0]
+
+
+def test_an_extension_grows_the_cell_and_adds_lines():
+    # a 2 km square, lines east-west: four 1 km cells, the SW one (0) runs east-west, the SE
+    # one (1) north-south
+    ring = square(side=2000.0)
+    plane = ss.LocalPlane(43.0, -70.7)
+    plain = ss.plan_section(ring, 0, 4, 50.0, 0.0, 10.0, 90.0, layout='grid')
+    assert len(plain.lines) == 20
+    for lo, hi in _spans(plain, plane, 0):
+        assert (lo, hi) == (pytest.approx(-1000.0, abs=0.5), pytest.approx(0.0, abs=0.5))
+    east = ss.plan_section(ring, 0, 4, 50.0, 0.0, 10.0, 90.0, layout='grid',
+                           extend={'east': 100.0})
+    assert len(east.lines) == 20                    # the same lines, longer ...
+    for lo, hi in _spans(east, plane, 0):
+        assert (lo, hi) == (pytest.approx(-1000.0, abs=0.5), pytest.approx(100.0, abs=0.5))
+    assert east.area_m2 == pytest.approx(1100.0 * 1000.0, rel=1e-3)
+    north = ss.plan_section(ring, 0, 4, 50.0, 0.0, 10.0, 90.0, layout='grid',
+                            extend={'north': 100.0})
+    assert len(north.lines) == 22                   # ... or more of them, into the next row
+    assert max(hi for _, hi in _spans(north, plane, 1)) == pytest.approx(75.0, abs=0.5)
+    # the SE cell's lines run north-south: west of it is across them, one more line each 50 m
+    across = ss.plan_section(ring, 1, 4, 50.0, 0.0, 10.0, 90.0, layout='grid',
+                             extend={'west': 100.0})
+    assert len(across.lines) == len(ss.plan_section(
+        ring, 1, 4, 50.0, 0.0, 10.0, 90.0, layout='grid').lines) + 2
+    assert min(lo for lo, _ in _spans(across, plane, 0)) == pytest.approx(-75.0, abs=0.5)
+
+
+def test_an_extension_follows_the_compass_on_a_turned_area():
+    # lines north-south: the base frame's u runs north and v west, so the first cell (low u,
+    # low v) is the SE one and its lines run north-south
+    ring = square(side=2000.0)
+    plane = ss.LocalPlane(43.0, -70.7)
+
+    def plan(**extend):
+        return ss.plan_section(ring, 0, 4, 50.0, 0.0, 10.0, 0.0, layout='grid',
+                               extend=extend)
+
+    plain = plan()
+    xs = [plane.to_xy(*s)[0] for s, _ in plain.segments()]
+    assert min(xs) > 0.0 and max(xs) < 1000.0       # the SE cell
+    for lo, hi in _spans(plain, plane, 1):
+        assert (lo, hi) == (pytest.approx(-1000.0, abs=0.5), pytest.approx(0.0, abs=0.5))
+    west = plan(west=100.0)                         # across the lines: two more of them
+    assert len(west.lines) == len(plain.lines) + 2
+    assert min(plane.to_xy(*s)[0] for s, _ in west.segments()) == pytest.approx(-75.0, abs=0.5)
+    north = plan(north=100.0)                       # along them: longer lines
+    for lo, hi in _spans(north, plane, 1):
+        assert (lo, hi) == (pytest.approx(-1000.0, abs=0.5), pytest.approx(100.0, abs=0.5))
+    # east and south are the area's edges here: nothing to grow into
+    assert plan(east=100.0, south=100.0).segments() == plain.segments()
+
+
+def test_no_extension_is_the_plan_as_cut():
+    area = shipped_area()
+    for index in range(4):
+        plain = ss.plan_section(area, index, 4, 60.0, 0.0, 30.0, layout='grid')
+        for extend in (None, {}, {'east': 0.0, 'west': 0, 'north': 0.0, 'south': 0.0}):
+            same = ss.plan_section(area, index, 4, 60.0, 0.0, 30.0, layout='grid',
+                                   extend=extend)
+            assert same.segments() == plain.segments()
+            assert same.area_m2 == plain.area_m2 and same.band == plain.band
+    # the bands layout takes a zero extension too
+    assert ss.plan_section(area, 1, 4, 60.0, extend={'east': 0.0}).segments() == \
+        ss.plan_section(area, 1, 4, 60.0).segments()
+
+
+def test_an_extension_stays_inside_the_area():
+    ring = square(side=2000.0)
+    plane = ss.LocalPlane(43.0, -70.7)
+    huge = ss.plan_section(ring, 0, 4, 50.0, 0.0, 10.0, 90.0, layout='grid',
+                           extend={'east': 1e6, 'north': 1e6, 'west': 1e6, 'south': 1e6})
+    assert huge.area_m2 == pytest.approx(2000.0 * 2000.0, rel=1e-3)
+    assert len(huge.lines) == 40
+    for lo, hi in _spans(huge, plane, 0):
+        assert lo >= -1000.5 and hi <= 1000.5
+    for lo, hi in _spans(huge, plane, 1):
+        assert lo >= -1000.5 and hi <= 1000.5
+
+
+def test_the_demo_extension_gives_the_shipped_areas_nw_cell_a_line_and_a_longer_reach():
+    area = shipped_area()
+    plane = ss.LocalPlane(sum(p[0] for p in area) / len(area), sum(p[1] for p in area) / len(area))
+    # a metre of margin keeps the ends off the boundary, where the ray cast is undecided
+    plain = ss.plan_section(area, 2, 4, 60.0, 1.0, 30.0, layout='grid')
+    grown = ss.plan_section(area, 2, 4, 60.0, 1.0, 30.0, layout='grid',
+                            extend={'east': 60.0, 'south': 200.0})
+    assert len(grown.lines) == len(plain.lines) + 1
+    assert max(hi for _, hi in _spans(grown, plane, 0)) > \
+        max(hi for _, hi in _spans(plain, plane, 0)) + 30.0
+    assert min(lo for lo, _ in _spans(grown, plane, 1)) < \
+        min(lo for lo, _ in _spans(plain, plane, 1)) - 100.0
+    for start, end in grown.segments():
+        assert inside(area, start, plane) and inside(area, end, plane)
+
+
+@pytest.mark.parametrize('extend, match', [
+    ({'east': -1.0}, 'east extension'),
+    ({'north': float('nan')}, 'north extension'),
+    ({'south': float('inf')}, 'south extension'),
+    ({'west': True}, 'west extension'),
+    ({'west': '10'}, 'west extension'),
+    ({'up': 10.0}, "'up' is not one of east, north, west, south"),
+    ([10.0, 0.0, 0.0, 0.0], 'compass directions'),
+])
+def test_a_bad_extension_is_refused(extend, match):
+    with pytest.raises(ss.SectionError, match=match):
+        ss.plan_section(square(), 0, 4, 50.0, layout='grid', extend=extend)
+
+
+def test_only_the_grid_extends_a_section():
+    with pytest.raises(ss.SectionError, match='only the grid'):
+        ss.plan_section(square(), 0, 4, 50.0, extend={'east': 10.0})
