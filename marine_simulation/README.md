@@ -668,7 +668,7 @@ The venue is Portsmouth Harbour. The simulated multibeams sample the demo truth 
 | `charted_objects` | `true` | The piers, pontoons, piles, buoys, beacons, rocks and wrecks of the ENC cells installed with `asv_sim` (`share/asv_sim/enc`) block the boats; `false` leaves them out. |
 | `tide_speed_factor` | `248` | Multiplier on the tidal constituent speeds. 248 = one M2 cycle every 3.0 minutes (M2 is 28.984 degrees per hour, a 745.2 minute cycle; 745.2 / 248 = 3.005 min), so an audience sees a whole tide; 10 = about 75 minutes; 1 = real time; 0 = a frozen tide. A 3 minute tide floods and dries the flats of the truth grid in that rhythm (a boat grounds where depth plus tide is under its draft); the boat keeper and the joystick watchdog do not look at the tide; the rqt tide panel shows the cycle. |
 | `current_speed` | `0.0` | Water current in m/s. `asv_sim` itself defaults to 1.0 m/s toward 090, which drifts an undriven boat east at about 2 knots. |
-| `mbes_grid_file` | empty | Ground-truth bathymetry the simulated multibeams sample. Empty means `$MBES_DEMO_GRID`, else `~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif` when it exists, else `mbes_sim/data/US5NH02M.tiff` (the launch prints which and why, on stderr). An explicit path must be a file. |
+| `mbes_grid_file` | empty | Ground-truth bathymetry the simulated multibeams sample. Empty means `$MBES_DEMO_GRID`, else `~/data/sim/mbes_truth/portsmouth_demo_utm19n_land20.tif` (the demo truth grid, land raised above the tide) when it exists, else `~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif` (the grid as built, whose land floods at high water; with a warning naming `raise_demo_land`), else `mbes_sim/data/US5NH02M.tiff` (the launch prints which and why, on stderr). An explicit path must be a file. See [Demo truth bathymetry](#demo-truth-bathymetry). |
 | `ping_interval` | `0.1` | Seconds between simulated multibeam pings (10 Hz: a ping every 2 m, one CUBE cell, up to 20 m/s; faster driving leaves visible gaps, on purpose). |
 | `beam_count` | `60` | Beams per ping. At the demo's 2 m CUBE cells a 150 degree swath is about 96 m wide in 13 m of water, so 60 beams is 1.6 m across-track spacing, still finer than a cell everywhere shallower than about 25 m, and it halves the sounding rate into the one CUBE. |
 | `attitude_latency` | `0.1` | Seconds the attitude and heading `mbes_sim` lays its swath from lag the truth (its `attitude_latency`; 0 = none, must not be negative). The sonar is positioned from the simulator's true pose (`<boat>/sim/truth_pose`, every dynamics update, 30 Hz in the demo) while the navigation fixes come every 3rd update (10 Hz, `asv_sim` `nav_update_divisor`): the soundings projection sees only the fixes and interpolates between them, so a hard turn at speed costs data quality through navigation error, and with a latency the outer beams move by about yaw rate times latency times range. |
@@ -936,9 +936,12 @@ One node, `/demo/demo_depth_contour` (`scripts/demo_depth_contour.py`, its logic
   and the pieces shorter than `min_length_m` (20 m) dropped: 445 to 1552 points over the
   demo's tide range, 12 ms on average and 27 ms at worst per line (measured 2026-10-23 on the
   demo computer with the demo running, every 5 cm from -0.35 to +3.2 m), plus about 4 ms to
-  build the marker. At high water most of the truth grid's land is under more than 1 m of
-  water (its land is rarely 2.2 m above MLLW), so the line shrinks to the higher islands and
-  rocks, which is where the simulator grounds the boats then too.
+  build the marker (on the grid as built, before its land was raised). On that grid most of
+  the land was the chart's plateau 2 m above MLLW, under more than 1 m of water at high water,
+  so the line shrank to the higher islands and rocks and the boats drove over the rest. The
+  demo truth grid's land is 20 m above MLLW (see
+  [Demo truth bathymetry](#demo-truth-bathymetry)), so at high water the line follows the
+  shore and the drying flats.
 - **When.** Nothing before the first tide. Then again when the tide has moved
   `min_tide_change_m` (5 cm), not sooner than `min_period_s` (1 s) after the last line, and
   every `max_period_s` (30 s) whatever the tide. At the demo's tide speed (248, a whole tide
@@ -1603,8 +1606,21 @@ committed. Build it once per machine (about 10 seconds, needs network access to
 
 ```bash
 ros2 run mbes_sim build_demo_bathy --bbox -70.7405 43.0537 -70.6695 43.0937 \
-    --out ~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif
+    --land-elevation 20 --out ~/data/sim/mbes_truth/portsmouth_demo_utm19n_land20.tif
 ```
+
+The demo runs on `portsmouth_demo_utm19n_land20.tif`. A machine that already has the grid as
+built without `--land-elevation` (`portsmouth_demo_utm19n.tif`) raises its land into a new
+file instead, offline in under a second; the source is only read:
+
+```bash
+ros2 run mbes_sim raise_demo_land --land-elevation 20 \
+    --in ~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif \
+    --out ~/data/sim/mbes_truth/portsmouth_demo_utm19n_land20.tif
+```
+
+Without the raised grid the launches fall back to `portsmouth_demo_utm19n.tif` with a warning,
+and without either to the chart grid.
 
 The box is `WEST SOUTH EAST NORTH` in degrees, about 5.9 km by 4.6 km. The output is a
 UTM 19N GeoTIFF, depth positive down, 2 m cells by default (`--resolution` overrides), tiled
@@ -1621,6 +1637,25 @@ cells are negative depths, which `mbes_sim` does not ping, and they stay negativ
 grid. The grid's nodata value (-9999) appears only outside the chart extent, and `mbes_sim`
 returns no sounding for such a cell. Each `mbes_sim` node loads the whole grid (about 27 MB
 for the box above); keep the box to the demo area.
+
+**Land.** The chart grid has no land heights: every cell it maps as land is exactly -2.0
+(2 m above MLLW), and that plateau filled 3,510,334 of the demo grid's 6,697,016 cells (the
+build of 2026-10-14). The simulated tide reaches +3.2 m above MLLW, so for much of every
+cycle the whole shore had 1.2 m of water over it: boats drove over land, the sonars mapped it
+as shallows and the 1 m contour ran across it. `--land-elevation M` (and `raise_demo_land`)
+raise the land to M metres above MLLW by one rule (`demo_bathy.LAND_RULE`, recorded in the
+provenance): a cell at or above the plateau (depth <= -2.0) is land; a cell within 0.1 m below
+it (-2.0 < depth <= -1.9) is land only when its nearest chart cell is the chart's land value.
+The second clause separates the two things in that band: the bilinear resample of the 5 m chart
+onto 2 m cells blends the plateau into its neighbours (land), and the chart itself carries a
+drying ramp in 0.01 m steps from -1.99 to -1.90 (real flats, left alone). Land is raised to
+`min(depth, -M)`, so nothing is lowered; every cell shallower than 1.9 m above MLLW and every
+nodata cell is untouched. On the 2026-10-14 grid that raised 3,544,900 cells: the plateau
+(3,510,334), the compilation's measured ground above it (16,742, up to 3.3 m above MLLW, which
+the 3.2 m tide also covered), and 17,824 plateau-edge cells; it left 9,355 cells of the chart's
+ramp and 510,560 drying cells as they were. `raise_demo_land` writes
+`<out>.provenance.json` with the source grid's (and its provenance's) SHA-256, the chart grid's,
+the rule and these counts.
 
 Sources and attribution: Bathymetry: WGOM, LI, SNE Bathymetry and Backscatter Compilation, UNH
 Center for Coastal and Ocean Mapping / Joint Hydrographic Center, via the CCOM GIS image services

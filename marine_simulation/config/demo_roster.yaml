@@ -19,7 +19,8 @@
 # of the line, west to east, 48.6 m apart (the 15 m hulls leave 33 m between
 # them), all heading 19 degrees: square to the line, facing the survey area.
 # Depth from the demo truth grid ~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif
-# (metres, positive down), sampled with mbes_sim.bathy_grid at each start and as
+# (the grid as built; its land-raised copy portsmouth_demo_utm19n_land20.tif, which the
+# demo runs on, has the same water) (metres, positive down), sampled with mbes_sim.bathy_grid at each start and as
 # the shallowest of an 11 x 11 grid at +-25 m around it:
 #   bluefin    8.8 m here, >= 5.5 m within 25 m
 #   clownfish  6.0 m here, >= 5.1 m within 25 m

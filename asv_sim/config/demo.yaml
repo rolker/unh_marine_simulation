@@ -224,7 +224,9 @@ asv_sim:
 
     # Tidal current (git-bug 4f8744a, spatial form): three stations on the
     # channel axis, traced 2026-10-21 from the demo truth grid
-    # (~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif: cells deeper than 14 m
+    # (~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif, the grid as built; the
+    # demo now runs on its copy with the land raised, portsmouth_demo_utm19n_land20.tif,
+    # whose water is the same: cells deeper than 14 m
     # inside the survey area, depth-weighted centreline, flood direction = the
     # local channel axis pointing upriver, from the harbour mouth east of
     # Portsmouth Harbor Light north-west then west). Speed and direction are
