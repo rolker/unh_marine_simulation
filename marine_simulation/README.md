@@ -661,6 +661,7 @@ The venue is Portsmouth Harbour. The simulated multibeams sample the demo truth 
 | `nav_composition` | `true` | With `enable_nav`: compose each boat's nav2 servers into one container (`demo_nav2_composed_launch.py`) instead of one process per server (`ben_project11`'s bring-up with `use_composition: False`, as on the boat). |
 | `enable_ais` | `true` | With `enable_nav`: the boats see each other as simulated AIS targets (`/demo/demo_ais`) in both costmaps of every boat (`ais_layer`); planned transits go around them, survey lines do not. See [The boats see each other: simulated AIS](#the-boats-see-each-other-simulated-ais). |
 | `enable_auto_reset` | `true` | With `enable_nav` and `enable_watchdog`: run the automatic reset (`/demo/demo_auto_reset`). See [Automatic reset when nobody is playing](#automatic-reset-when-nobody-is-playing). |
+| `enable_depth_contour` | `true` | Draw in CAMP the line where the truth grid holds 1 m of water at the current tide (`/demo/demo_depth_contour`, layer `/demo/depth_contour`). See [The 1 m line follows the tide](#the-1-m-line-follows-the-tide). |
 | `auto_reset_coverage_threshold` | empty | The covered fraction of the target area (0 to 1) at or above which the automatic reset may fire. Empty: `config/demo_params.yaml` (0.7). |
 | `auto_reset_hold_s` | empty | Seconds every boat must have been autonomous without a break. Empty: `config/demo_params.yaml` (30). |
 | `auto_reset_min_interval_s` | empty | Seconds at least between two resets. Empty: `config/demo_params.yaml` (120). |
@@ -903,6 +904,69 @@ back) and never holds up a reset. A single boat's reset (`/asv_sim/<boat>/sim_re
 keeper's) clears nothing, and with `--no-auto-reset` (no node) nothing clears CAMP's tracks
 on a reset: CAMP's **Settings > Clear tracks**, or
 `ros2 service call /camp/clear_tracks std_srvs/srv/Trigger`, does it by hand.
+
+### The 1 m line follows the tide
+
+CAMP shows one orange-red line, the layer `/demo/depth_contour`: where the water is 1 m deep
+**now**, over the simulator's truth bathymetry (the resolved `mbes_grid_file`, not the boats'
+survey). It moves with the simulated tide, so an audience sees the flats flood and dry, and it
+is where a boat touches bottom: `asv_sim` grounds a boat where grid depth plus tide is less
+than its draft (0.4 m), so the 1 m line has 0.6 m under the keel.
+
+One node, `/demo/demo_depth_contour` (`scripts/demo_depth_contour.py`, its logic in
+`marine_simulation/depth_contour.py`, no ROS), started by the boats launch with or without
+`--nav` (`enable_depth_contour:=false` leaves it out):
+
+- **The datum.** The truth grid is metres below MLLW, positive down (land and drying ground
+  negative). `asv_sim` publishes its tide on `/asv_sim/environment/tide_level`
+  (`std_msgs/Float64`, metres above MLLW: `Environment.getTide`, `msl_above_mllw` 1.43 m plus
+  the M2, N2 and S2 constituents, -0.35 to +3.2 m), and its grounding test uses the same tide
+  at the same moment: `collision.py`'s `TerrainSource._depth` is `grid depth + tide`. So the
+  line is the grid depth `contour_depth_m - tide`: 1.35 m below MLLW at the lowest tide, MLLW
+  itself at a 1 m tide, the land 2.2 m above MLLW at high water. A rising tide moves it toward
+  the shore. (The grid's own vertical datum is treated as MLLW; see the caveat under
+  [Demo truth bathymetry](#demo-truth-bathymetry). The boats' `chart_datum` node only
+  publishes TF frames and plays no part in a grounding.)
+- **The grid** is read once at start (0.1 s): the target area's bounding box plus
+  `crop_margin_m` (300 m) around its centre, resampled onto the `demo_survey` plane (east and
+  north metres of the target's centre, the frame the fused CUBE grid uses) in 2 m cells,
+  1188 by 1188.
+- **The line** is contourpy's marching squares (`python3-contourpy`, which
+  `python3-matplotlib` brings), each piece simplified to `simplify_m` (2 m, Douglas-Peucker)
+  and the pieces shorter than `min_length_m` (20 m) dropped: 445 to 1552 points over the
+  demo's tide range, 12 ms on average and 27 ms at worst per line (measured 2026-10-23 on the
+  demo computer with the demo running, every 5 cm from -0.35 to +3.2 m), plus about 4 ms to
+  build the marker. At high water most of the truth grid's land is under more than 1 m of
+  water (its land is rarely 2.2 m above MLLW), so the line shrinks to the higher islands and
+  rocks, which is where the simulator grounds the boats then too.
+- **When.** Nothing before the first tide. Then again when the tide has moved
+  `min_tide_change_m` (5 cm), not sooner than `min_period_s` (1 s) after the last line, and
+  every `max_period_s` (30 s) whatever the tide. At the demo's tide speed (248, a whole tide
+  in 3 minutes) that is about one line a second at mid tide and fewer near high and low water.
+  A tide that jumps (a whole-demo reset, a changed tide setting) shows within about a second.
+- **What CAMP gets.** `/demo/depth_contour`, `visualization_msgs/MarkerArray`, reliable and
+  transient local: one `LINE_LIST` marker (namespace `depth_contour`, id 0, so every line
+  replaces the last) in the `demo_survey` frame (`demo_cube_launch.py`'s static
+  `earth -> demo_survey`; CAMP places a marker through TF and needs an east-north-up frame),
+  `scale.x` = `line_width` (3 m; CAMP also draws a 2 px line, so it shows at every zoom),
+  `color` r, g, b, a. A `DELETE` of that marker when there is no line or it is switched off.
+  CAMP makes a layer of every marker topic it discovers, named by the topic; the demo's CAMP
+  profile hides discovered layers by default, so `demo_support` writes this one visible
+  (`SHOWN_MARKER_TOPICS`). CAMP subscribes volatile: a CAMP started after the node gets the
+  line with the next one, within `max_period_s`.
+
+The values are in `config/demo_params.yaml` (`/**/demo_depth_contour`). All but
+`crop_margin_m` and `resolution_m` are live, and a change draws the line again at once:
+
+```bash
+ros2 param set /demo/demo_depth_contour contour_depth_m 2.0
+ros2 param set /demo/demo_depth_contour color "[1.0, 1.0, 0.0, 1.0]"
+ros2 param set /demo/demo_depth_contour enabled false      # the line goes away
+```
+
+The first line is logged with its tide, grid depth, pieces, point count and compute time,
+then a summary every minute: the lines drawn, the mean and worst compute time, the tide and
+point count of the latest line.
 
 ### Self-test and graph check
 

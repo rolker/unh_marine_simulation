@@ -900,6 +900,7 @@ def _setup_context(tmp_path, **overrides):
         'enable_auto_reset': 'true', 'auto_reset_coverage_threshold': '',
         'auto_reset_hold_s': '', 'auto_reset_min_interval_s': '',
         'line_spacing': '',
+        'enable_depth_contour': 'true',
         'charted_objects': 'false',
         'target_file': str(TARGET), 'costmap_min_depth': '1.0', 'costmap_margin': '30.0',
     }
@@ -1719,3 +1720,43 @@ def test_no_auto_reset_without_nav_without_the_watchdogs_or_with_the_flag_off(
 def test_enable_auto_reset_garbage_is_an_error_not_off(tmp_path, no_host_checks, value):
     with pytest.raises(ValueError, match='enable_auto_reset'):
         demo.launch_setup(_setup_context(tmp_path, enable_auto_reset=value))
+
+
+# -- the depth contour ------------------------------------------------------------------------
+
+def _depth_contour_nodes(actions):
+    return [a for a in actions
+            if isinstance(a, demo.Node) and a.node_executable == 'demo_depth_contour.py']
+
+
+def test_enable_depth_contour_is_declared_on():
+    description = demo.generate_launch_description()
+    declared = {e.name: e for e in description.entities if hasattr(e, 'default_value')}
+    assert ''.join(t.text for t in declared['enable_depth_contour'].default_value) == 'true'
+
+
+def test_one_depth_contour_node_reads_the_resolved_grid_and_the_target(
+        tmp_path, no_host_checks):
+    context = _setup_context(tmp_path)
+    (node,) = _depth_contour_nodes(demo.launch_setup(context))
+    assert node.node_package == 'marine_simulation'
+    assert node._Node__node_name == 'demo_depth_contour'
+    assert node._Node__node_namespace == '/demo'
+    params = _node_parameters(node)
+    # only the two files: the contour's values are config/demo_params.yaml's
+    assert params == {'grid_file': context.launch_configurations['mbes_grid_file'],
+                      'target_file': str(TARGET)}
+
+
+def test_the_depth_contour_runs_with_nav_too_and_not_with_the_flag_off(
+        tmp_path, no_host_checks, nav_state, included):
+    assert len(_depth_contour_nodes(demo.launch_setup(_setup_context(
+        tmp_path, enable_nav='true')))) == 1
+    assert _depth_contour_nodes(demo.launch_setup(_setup_context(
+        tmp_path, enable_depth_contour='false'))) == []
+
+
+@pytest.mark.parametrize('value', ['ture', '', 'maybe'])
+def test_enable_depth_contour_garbage_is_an_error_not_off(tmp_path, no_host_checks, value):
+    with pytest.raises(ValueError, match='enable_depth_contour'):
+        demo.launch_setup(_setup_context(tmp_path, enable_depth_contour=value))

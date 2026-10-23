@@ -65,6 +65,7 @@ from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 from marine_simulation import demo_cube
+from marine_simulation import depth_contour
 import yaml
 
 # Where a launch keeps what it generates. It is rebuilt from nothing on every
@@ -233,6 +234,12 @@ HIDDEN_GRID_TOPICS = (demo_cube.TILES_TOPIC, demo_cube.COVERAGE_GRID_TOPIC)
 # ``demo_camp_launch.py`` shows it again.
 AIS_LAYER_KEY = 'CAMP\\Layers\\AIS'
 CAMP_HIDE_AIS = True
+# The depth contour's marker topic (scripts/demo_depth_contour.py): CAMP's MarkersManager makes
+# one ``Markers`` layer per MarkerArray topic it discovers, named by the topic directly under
+# the layer list (camp_map ros/markers), so its settings group is the same as a GridMap
+# topic's (``grid_layer_key``). Written visible: the template's default_visible=false would
+# hide it. Its namespace and marker are children of that layer and follow it.
+SHOWN_MARKER_TOPICS = (depth_contour.TOPIC,)
 
 
 def colour_layer_defaults(lines: Sequence[str], section: str = GRID_LAYER_SECTION) -> List[str]:
@@ -384,7 +391,8 @@ def build_profile(template: str, boats: Sequence, view_lat: Optional[float] = No
     section, the colormap and fixed range of the one fused grid's layer; this adds the map
     view, that layer (visible, seeded with those; CAMP makes the layer itself from the
     ``/demo/mbes/grid`` topic, the settings only wait for it), the other GridMap layers CAMP
-    would make hidden (``HIDDEN_GRID_TOPICS``) and the CUBE's live coverage layer switched off
+    would make hidden (``HIDDEN_GRID_TOPICS``), the depth contour's marker layer visible
+    (``SHOWN_MARKER_TOPICS``) and the CUBE's live coverage layer switched off
     and hidden (the demo does not use the tile path); the template's ``[RosLayers]``
     ``default_visible=false`` makes every OTHER discovered layer start hidden too, so what shows
     is predefined here, not by what happens to be published. Nothing is seeded per boat. Everything
@@ -438,6 +446,8 @@ def build_profile(template: str, boats: Sequence, view_lat: Optional[float] = No
     items.extend('%s\\%s' % (grid, line) for line in colour)
     for topic in HIDDEN_GRID_TOPICS:
         items.append('%s\\visible=false' % grid_layer_key(topic))
+    for topic in SHOWN_MARKER_TOPICS:
+        items.append('%s\\visible=true' % grid_layer_key(topic))
     live = live_layer_key(LIVE_SOURCE_NAMESPACE)
     items.append('%s\\live_enabled=false' % live)
     items.append('%s\\visible=false' % live)

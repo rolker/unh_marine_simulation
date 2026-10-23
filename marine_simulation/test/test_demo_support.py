@@ -192,8 +192,10 @@ def test_profile_has_the_view_and_the_one_grid_layer_and_nothing_per_boat():
     assert 'one' not in text and 'two' not in text        # nothing is seeded per boat
     # The fixed part is still there.
     assert 'openstreetmap\\visible=true' in sections['MapItem']
+    # the depth contour's marker layer is shown (default_visible=false would hide it)
+    assert _layer_values(text, demo.grid_layer_key('/demo/depth_contour')) == {'visible': 'true'}
     assert len(sections['MapItem']) == 4 + 1 + (1 + len(GRID_DEFAULTS)) + \
-        len(demo.HIDDEN_GRID_TOPICS) + 2
+        len(demo.HIDDEN_GRID_TOPICS) + len(demo.SHOWN_MARKER_TOPICS) + 2
 
 
 def test_the_ais_layer_key_is_camps_item_id_of_its_top_level_ais_layer():

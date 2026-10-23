@@ -79,6 +79,7 @@ from marine_simulation import demo_costmap
 from marine_simulation import demo_cube
 from marine_simulation import demo_nav
 from marine_simulation import demo_support
+from marine_simulation import depth_contour
 from marine_simulation.roster import Boat
 from marine_simulation.roster import load_roster
 from marine_simulation.roster import number
@@ -799,6 +800,24 @@ def auto_reset_node(boats: Sequence[Boat], overrides: dict) -> Node:
         parameters=[auto_reset_parameters(boats, overrides)])
 
 
+def depth_contour_node(grid_file: str, target_file: str) -> Node:
+    """
+    Build the demo's depth contour node (``scripts/demo_depth_contour.py``, ``/demo``).
+
+    The line where the truth grid (``grid_file``, the resolved ``mbes_grid_file`` the simulator
+    grounds the boats on) holds ``contour_depth_m`` of water at the simulator's current tide,
+    for CAMP (``marine_simulation.depth_contour``). It reads the grid around the target area's
+    centre, the ``demo_survey`` origin, so it needs the target file too; the rest of its
+    parameters are ``config/demo_params.yaml``'s. Outside every boat's namespace, like the AIS
+    node; respawned (a respawn reads the grid again, a tenth of a second).
+    """
+    return Node(
+        package='marine_simulation', executable='demo_depth_contour.py',
+        name=depth_contour.NODE_NAME, namespace=depth_contour.NODE_NAMESPACE,
+        emulate_tty=True, respawn=True, respawn_delay=2.0,
+        parameters=[{'grid_file': grid_file, 'target_file': target_file}])
+
+
 def nav_parameter_files(boats: Sequence[Boat], directory: str, map_yaml: str,
                         enable_ais: bool, write=None) -> Dict[str, str]:
     """
@@ -881,6 +900,7 @@ def launch_setup(context, *args, **kwargs):
         'min_interval_s': optional_float(arg('auto_reset_min_interval_s'),
                                          'auto_reset_min_interval_s'),
     }
+    enable_depth_contour = parse_bool(arg('enable_depth_contour'), 'enable_depth_contour')
     enable_joysticks = parse_bool(arg('enable_joysticks'), 'enable_joysticks')
     lifecycle_guard = parse_bool(arg('lifecycle_guard'), 'lifecycle_guard')
 
@@ -1007,6 +1027,9 @@ def launch_setup(context, *args, **kwargs):
         if enable_watchdog and enable_auto_reset:
             # reset the demo when the survey is mostly done and nobody is playing
             actions.append(auto_reset_node(boats, auto_reset_overrides))
+    if enable_depth_contour:
+        # the line of 1 m of water at the current tide over the truth grid, for CAMP
+        actions.append(depth_contour_node(mbes_grid_file, arg('target_file')))
     if lifecycle_guard:
         executable = os.path.join(get_package_prefix('launch_manager_proto'), 'lib',
                                   'launch_manager_proto', 'launch_manager_proto')
@@ -1076,6 +1099,11 @@ def generate_launch_description():
                 'every boat has been autonomous for auto_reset_hold_s, at most once every '
                 'auto_reset_min_interval_s (scripts/demo_auto_reset.py). Ignored without '
                 'enable_nav or enable_watchdog.'),
+        declare('enable_depth_contour', TextSubstitution(text='true'),
+                'Draw in CAMP the line where the truth grid (mbes_grid_file) holds '
+                "contour_depth_m (1 m) of water at the simulator's current tide, moved with the "
+                'tide (scripts/demo_depth_contour.py, /demo/depth_contour; its values are '
+                'config/demo_params.yaml).'),
         declare('auto_reset_coverage_threshold', TextSubstitution(text=''),
                 'Automatic reset: the covered fraction of the target area (0 to 1, the '
                 "coverage panel's covered figure) at or above which the demo may be reset. "

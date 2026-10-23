@@ -36,11 +36,13 @@ points and the recompute thresholds. The node is ``test_demo_depth_contour.py``'
 """
 
 import math
+import pathlib
 
 from marine_simulation import demo_cube
 from marine_simulation import depth_contour as dc
 import numpy as np
 import pytest
+import yaml
 
 try:
     from osgeo import gdal, osr
@@ -49,6 +51,8 @@ except ImportError:             # pragma: no cover
     HAVE_GDAL = False
 
 needs_gdal = pytest.mark.skipif(not HAVE_GDAL, reason='GDAL is not installed')
+
+PARAMS = pathlib.Path(__file__).resolve().parents[1] / 'config' / 'demo_params.yaml'
 
 
 def _slope_grid(slope=0.1, offset=0.0, size=201, resolution=1.0):
@@ -79,6 +83,17 @@ def test_the_defaults():
 def test_a_bad_parameter_is_refused(values):
     with pytest.raises(ValueError):
         dc.params_from(values)
+
+
+def test_the_demo_params_file_holds_exactly_the_defaults():
+    data = yaml.safe_load(PARAMS.read_text())
+    params = dict(data['/**/demo_depth_contour']['ros__parameters'])
+    # read once by the node (scripts/demo_depth_contour.py), not core parameters
+    assert params.pop('crop_margin_m') == 300.0 and params.pop('resolution_m') == 2.0
+    assert set(params) == set(dc.PARAM_NAMES)
+    assert dc.params_from(params) == dc.Params()
+    # floats only: an integer list would be another parameter type than the node declares
+    assert all(isinstance(c, float) for c in params['color'])
 
 
 def test_ints_become_floats_and_a_colour_list_a_tuple():

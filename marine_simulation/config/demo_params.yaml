@@ -324,3 +324,39 @@
     all_auto_hold_s: 30.0
     min_interval_s: 120.0
     state_timeout_s: 5.0
+
+# demo_depth_contour (scripts/demo_depth_contour.py, /demo/demo_depth_contour, started by the
+# boats launch; enable_depth_contour:=false on it, or enabled false here, turns it off): CAMP's
+# /demo/depth_contour layer, the line where the water is contour_depth_m deep NOW over the
+# simulator's truth grid (the launch's resolved mbes_grid_file, MLLW depth, positive down),
+# moved with the tide. asv_sim grounds a boat where grid depth + tide (above MLLW,
+# /asv_sim/environment/tide_level) is less than its draft (collision.py TerrainSource), so the
+# line is the grid depth contour_depth_m - tide (marine_simulation.depth_contour): at the
+# lowest tide (-0.35 m) the 1.35 m grid depth, at high water (+3.2 m) the land 2.2 m above
+# MLLW. It is drawn again when the tide has moved min_tide_change_m, not sooner than
+# min_period_s after the last line (a tide that jumps, a whole-demo reset or a changed tide
+# speed, shows within about a second), and every max_period_s whatever the tide (CAMP
+# subscribes volatile, so a CAMP started late gets the line then). At the demo's tide speed
+# (248) the tide moves up to about 6 cm a second, so about one line a second at mid tide;
+# one costs 12 ms on average, 27 ms at worst, on the 2 m grid (1188 x 1188 cells, read once in
+# 0.1 s; measured 2026-10-23 with the demo running). simplify_m is the Douglas-Peucker
+# tolerance (2 m: 445 to 1552 points over the tide range), min_length_m drops the
+# pieces shorter than that (the specks of single shoal cells); line_width is metres (CAMP
+# also draws a 2 px line under it, so the line shows at every zoom) and color r, g, b, a
+# (floats, 0 to 1; orange-red over the grid's viridis and the chart). crop_margin_m is the
+# grid read around the target area's bounding box, resolution_m its cell (the truth grid's
+# own 2 m); both are read once. Everything but those two is live:
+#   ros2 param set /demo/demo_depth_contour contour_depth_m 2.0
+/**/demo_depth_contour:
+  ros__parameters:
+    enabled: true
+    contour_depth_m: 1.0
+    min_tide_change_m: 0.05
+    min_period_s: 1.0
+    max_period_s: 30.0
+    simplify_m: 2.0
+    min_length_m: 20.0
+    line_width: 3.0
+    color: [1.0, 0.3, 0.0, 1.0]
+    crop_margin_m: 300.0
+    resolution_m: 2.0
