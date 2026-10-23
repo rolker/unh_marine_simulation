@@ -43,6 +43,13 @@ The names are ``marine_simulation.demo_perspective``'s, the ones the panel is co
 A due reset is not started while the simulator does not subscribe to the reset topic or a
 reset service is not up: half a reset would trigger the next one.
 
+Every whole-demo reset, this node's or one seen on ``/asv_sim/sim_reset`` (the panel's), also
+clears the boats' tracks in CAMP: ``CAMP_CLEAR_DELAY_S`` after it (the boats are back at their
+starts by then, so the jump there is cleared too) it calls CAMP's ``std_srvs/Trigger``
+``/camp/clear_tracks``, without waiting and logging CAMP's answer. CAMP not running is not a
+problem for the reset: it is logged once (and once when it is back), never waited for. A
+boat's own ``/asv_sim/<boat>/sim_reset`` (the keeper's) clears nothing.
+
 Topics:
 
 - in: ``/<boat>/demo_watchdog/state`` (``std_msgs/String``, latched JSON, ``state``) of every
@@ -50,7 +57,7 @@ Topics:
   reliable and transient local, the latest per ``area.id``); ``/asv_sim/sim_reset``
   (``std_msgs/Bool``: a reset by somebody else, the operator's panel, also starts the minimum
   interval and forgets the assessments held).
-- out: ``/asv_sim/sim_reset`` and the two ``Trigger`` calls above; ``demo_auto_reset/state``
+- out: ``/asv_sim/sim_reset`` and the three ``Trigger`` calls above; ``demo_auto_reset/state``
   (``std_msgs/String``, latched JSON: the parameters, the coverage, each boat's state and
   how long it has been autonomous, the time since the last reset, the decision and its
   reason), every second and on a change of decision.
@@ -87,6 +94,12 @@ SIM_RESET_TOPIC = demo_perspective.SIM_RESET_TOPIC
 CUBE_RESET_SERVICE = demo_perspective.CUBE_RESET_SERVICE
 SCORER_RESET_SERVICE = demo_perspective.SCORER_RESET_SERVICE
 COVERAGE_TOPIC = '/' + demo_perspective.COVERAGE_TOPIC.lstrip('/')
+# CAMP's node-private ~/clear_tracks (camp PlatformManager); the demo starts CAMP as node
+# ``camp`` in the root namespace (demo_support.CAMP_NODE_NAME).
+CAMP_CLEAR_TRACKS_SERVICE = '/camp/clear_tracks'
+# CAMP's tracks are cleared this long after a whole-demo reset: the boats have been put back
+# by then, so the line from where a boat was to its start goes with the rest of its track.
+CAMP_CLEAR_DELAY_S = 2.0
 
 # the panel's reset publisher (rqt_sim_tide tide_widget.RESET_QOS); asv_sim subscribes reliable
 RESET_QOS = QoSProfile(reliability=ReliabilityPolicy.RELIABLE,
@@ -134,6 +147,7 @@ class DemoAutoReset(Node):
         self.create_subscription(Bool, SIM_RESET_TOPIC, self.on_sim_reset, RESET_QOS)
         self.cube_client = self.create_client(Trigger, CUBE_RESET_SERVICE)
         self.scorer_client = self.create_client(Trigger, SCORER_RESET_SERVICE)
+        self.camp_client = self.create_client(Trigger, CAMP_CLEAR_TRACKS_SERVICE)
         self.status_pub = self.create_publisher(String, core_module.STATUS_TOPIC, LATCHED)
 
         self.decision = None
@@ -143,6 +157,8 @@ class DemoAutoReset(Node):
         self._pending = None            # (generation, step, started) of the call under way
         self._steps = []
         self._own_reset_at = None
+        self._camp_clear_at = None      # when CAMP's tracks are due to be cleared
+        self._camp_missing = False      # CAMP's absence is logged once, not every reset
         self.create_timer(TICK_S, self.tick)
         self.create_timer(STATUS_S, self.publish_status)
         p = self.core.params
@@ -161,6 +177,7 @@ class DemoAutoReset(Node):
         if not msg.data:
             return
         now = self._monotonic()
+        self.schedule_camp_clear(now)   # ours or the panel's: either clears CAMP's tracks
         if self.core.in_progress or (self._own_reset_at is not None
                                      and now - self._own_reset_at < CALL_TIMEOUT_S):
             return                      # our own, already counted
@@ -228,6 +245,9 @@ class DemoAutoReset(Node):
                 self.get_logger().info(decision.text)
         if decision.reset:
             self.start_reset(now)
+        if self._camp_clear_at is not None and now >= self._camp_clear_at:
+            self._camp_clear_at = None
+            self.clear_camp_tracks()
         if changed:
             self.publish_status()
 
@@ -252,6 +272,7 @@ class DemoAutoReset(Node):
             self._steps.append((core_module.STEP_BOATS, True, ''))
             self.get_logger().info('sim reset sent on %s: every boat back to its start'
                                    % SIM_RESET_TOPIC)
+            self.schedule_camp_clear(now)   # not left to our own reset coming back to us
         # as the panel: the grid after the boats are back, the score after the grid
         self._call(core_module.STEP_GRID, self.cube_client, CUBE_RESET_SERVICE)
 
@@ -297,6 +318,46 @@ class DemoAutoReset(Node):
         self.get_logger().info('automatic reset %d done: %s'
                                % (self.core.resets, core_module.report(self._steps)))
         self.publish_status()
+
+    # -- CAMP's tracks: cleared after every whole-demo reset, never waited for -------------------
+
+    def schedule_camp_clear(self, now):
+        """Clear CAMP's tracks ``CAMP_CLEAR_DELAY_S`` from ``now`` (one clear per reset)."""
+        self._camp_clear_at = now + CAMP_CLEAR_DELAY_S
+
+    def clear_camp_tracks(self):
+        """Ask CAMP to clear every boat's track; the answer is logged when it comes."""
+        if not self.camp_client.service_is_ready():
+            if not self._camp_missing:
+                self._camp_missing = True
+                self.get_logger().info(
+                    'CAMP tracks not cleared: %s is not available (CAMP not running, or one '
+                    'without the service); said once, until it is back'
+                    % CAMP_CLEAR_TRACKS_SERVICE)
+            return
+        if self._camp_missing:
+            self._camp_missing = False
+            self.get_logger().info('%s is available again' % CAMP_CLEAR_TRACKS_SERVICE)
+        try:
+            future = self.camp_client.call_async(Trigger.Request())
+        except Exception as error:      # noqa: BLE001 - reported, the reset is not affected
+            self.get_logger().warning('CAMP tracks not cleared: %s call failed: %r'
+                                      % (CAMP_CLEAR_TRACKS_SERVICE, error))
+            return
+        future.add_done_callback(self._camp_answered)
+
+    def _camp_answered(self, future):
+        try:
+            response = future.result()
+        except Exception as error:      # noqa: BLE001 - reported, not raised
+            response, detail = None, 'call failed: %r' % (error,)
+        else:
+            detail = 'returned nothing' if response is None else str(response.message)
+        if response is not None and response.success:
+            self.get_logger().info('CAMP tracks: %s' % detail)
+        else:
+            self.get_logger().warning('CAMP tracks not cleared: %s %s'
+                                      % (CAMP_CLEAR_TRACKS_SERVICE, detail))
 
 
 def main(args=None):

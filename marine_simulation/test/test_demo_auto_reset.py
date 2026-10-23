@@ -31,10 +31,10 @@
 Tests of the demo's automatic reset: ``marine_simulation.auto_reset_core`` and its node.
 
 The core tests need no ROS. The node tests run ``scripts/demo_auto_reset.py`` in-process on a
-private ROS domain (never the live demo's), with its reset publisher and the two reset service
-clients replaced by recorders, so nothing is published or called on a real graph; the clock
-is a fake one. The launch wiring is ``test_demo_boats_launch.py``'s and the manager's option
-``test_demo_manager.py``'s.
+private ROS domain (never the live demo's), with its reset publisher and the three service
+clients (the two reset services, CAMP's clear_tracks) replaced by recorders, so nothing is
+published or called on a real graph; the clock is a fake one. The launch wiring is
+``test_demo_boats_launch.py``'s and the manager's option ``test_demo_manager.py``'s.
 """
 
 import importlib.util
@@ -45,6 +45,7 @@ import pathlib
 
 from marine_simulation import auto_reset_core as core
 from marine_simulation import demo_perspective
+from marine_simulation import demo_support
 import pytest
 import yaml
 
@@ -552,6 +553,8 @@ def ros(monkeypatch):
         node.reset_pub = FakePublisher(module.SIM_RESET_TOPIC, events)
         node.cube_client = FakeClient(module.CUBE_RESET_SERVICE, events)
         node.scorer_client = FakeClient(module.SCORER_RESET_SERVICE, events)
+        # its own record: the reset's steps above are not changed by CAMP's track clearing
+        node.camp_client = FakeClient(module.CAMP_CLEAR_TRACKS_SERVICE, [])
         node.unavailable_real = node.unavailable
         node.unavailable = lambda: []
         return module, node, clock, events
@@ -767,3 +770,163 @@ def test_a_bad_start_parameter_refuses_the_start(monkeypatch, args, match):
             module.DemoAutoReset()
     finally:
         rclpy.try_shutdown()
+
+
+# -- CAMP's tracks -----------------------------------------------------------------------------
+
+class FakeLogger:
+
+    def __init__(self):
+        self.lines = []
+
+    def info(self, text):
+        self.lines.append(('info', text))
+
+    def warning(self, text):
+        self.lines.append(('warning', text))
+
+    def error(self, text):
+        self.lines.append(('error', text))
+
+
+def _camp_lines(logger):
+    return [line for line in logger.lines if 'CAMP' in line[1] or 'clear_tracks' in line[1]]
+
+
+def test_the_camp_service_is_camps_own_clear_tracks():
+    module = _load()
+    # camp PlatformManager: node-private ~/clear_tracks; the demo starts CAMP as node camp
+    assert module.CAMP_CLEAR_TRACKS_SERVICE == '/%s/clear_tracks' % demo_support.CAMP_NODE_NAME
+    assert module.CAMP_CLEAR_TRACKS_SERVICE == '/camp/clear_tracks'
+    assert module.CAMP_CLEAR_DELAY_S > 0.0
+
+
+@needs_ros
+def test_our_reset_clears_camps_tracks_once_after_the_delay(ros):
+    module, node, clock, events = ros()
+    camp = node.camp_client
+    assert node.camp_client.service == '/camp/clear_tracks'
+    _feed(node, clock, 30.0)
+    node.tick()
+    assert node.core.in_progress and camp.events == []     # not at once: boats first
+    _subscription(node, '/asv_sim/sim_reset').callback(Bool(data=True))   # our echo
+    clock.now += module.CAMP_CLEAR_DELAY_S - 0.1
+    node.tick()
+    assert camp.events == []
+    clock.now += 0.2
+    node.tick()
+    assert camp.events == [('call', '/camp/clear_tracks')]
+    clock.now += 10.0
+    node.tick()
+    assert len(camp.events) == 1                           # once per reset, echo or not
+    # the reset's own steps are untouched
+    assert events == [('publish', '/asv_sim/sim_reset', True),
+                      ('call', '/demo/mbes/cube_bathymetry/reset'),
+                      ('call', '/coverage_assessment/reset')]
+
+
+@needs_ros
+def test_our_reset_clears_camps_tracks_without_its_echo(ros):
+    module, node, clock, events = ros()
+    _feed(node, clock, 30.0)
+    node.tick()
+    clock.now += module.CAMP_CLEAR_DELAY_S
+    node.tick()
+    assert node.camp_client.events == [('call', '/camp/clear_tracks')]
+
+
+@needs_ros
+def test_the_operators_reset_clears_camps_tracks_too(ros):
+    module, node, clock, events = ros()
+    reset = _subscription(node, '/asv_sim/sim_reset')
+    reset.callback(Bool(data=False))                       # not a reset
+    clock.now += module.CAMP_CLEAR_DELAY_S + 1.0
+    node.tick()
+    assert node.camp_client.events == []
+    reset.callback(Bool(data=True))                        # the panel's Reset
+    clock.now += module.CAMP_CLEAR_DELAY_S
+    node.tick()
+    assert node.camp_client.events == [('call', '/camp/clear_tracks')]
+    assert events == []                                    # nothing of ours is sent
+
+
+@needs_ros
+def test_a_reset_while_disabled_still_clears_camps_tracks(ros):
+    module, node, clock, events = ros('enabled:=false')
+    _subscription(node, '/asv_sim/sim_reset').callback(Bool(data=True))
+    clock.now += module.CAMP_CLEAR_DELAY_S
+    node.tick()
+    assert node.camp_client.events == [('call', '/camp/clear_tracks')]
+
+
+@needs_ros
+def test_camps_answer_is_logged(ros, monkeypatch):
+    module, node, clock, events = ros()
+    logger = FakeLogger()
+    monkeypatch.setattr(node, 'get_logger', lambda: logger)
+    reset = _subscription(node, '/asv_sim/sim_reset')
+    for success, message in ((True, 'cleared 412 track points from 4 nav sources on 4 '
+                                    'platforms'), (False, 'busy')):
+        reset.callback(Bool(data=True))
+        clock.now += 200.0
+        node.tick()
+        node.camp_client.futures[-1].answer(success, message)
+    lines = _camp_lines(logger)
+    assert ('info', 'CAMP tracks: cleared 412 track points from 4 nav sources on 4 '
+            'platforms') in lines
+    assert ('warning', 'CAMP tracks not cleared: /camp/clear_tracks busy') in lines
+
+
+@needs_ros
+def test_a_failed_camp_call_is_logged_and_not_raised(ros, monkeypatch):
+    module, node, clock, events = ros()
+    logger = FakeLogger()
+    monkeypatch.setattr(node, 'get_logger', lambda: logger)
+
+    class Broken(FakeFuture):
+        def result(self):
+            raise RuntimeError('gone')
+
+    future = Broken()
+    monkeypatch.setattr(node.camp_client, 'call_async', lambda request: future)
+    node.schedule_camp_clear(clock.now)
+    clock.now += module.CAMP_CLEAR_DELAY_S
+    node.tick()
+    future.answer()
+    assert ('warning', 'CAMP tracks not cleared: /camp/clear_tracks call failed: %r'
+            % (RuntimeError('gone'),)) in _camp_lines(logger)
+
+    def refuse(request):
+        raise RuntimeError('context invalid')
+    monkeypatch.setattr(node.camp_client, 'call_async', refuse)
+    node.schedule_camp_clear(clock.now)
+    clock.now += module.CAMP_CLEAR_DELAY_S
+    node.tick()
+    assert ('warning', 'CAMP tracks not cleared: /camp/clear_tracks call failed: %r'
+            % (RuntimeError('context invalid'),)) in _camp_lines(logger)
+
+
+@needs_ros
+def test_camp_not_running_is_said_once_and_never_blocks_a_reset(ros, monkeypatch):
+    module, node, clock, events = ros()
+    logger = FakeLogger()
+    monkeypatch.setattr(node, 'get_logger', lambda: logger)
+    node.camp_client.ready = False
+    for _ in range(3):
+        _feed(node, clock, 30.0)
+        node.tick()
+        node.cube_client.futures[-1].answer(True, '')
+        node.scorer_client.futures[-1].answer(True, '')
+        clock.now += module.CAMP_CLEAR_DELAY_S
+        node.tick()
+        clock.now += 200.0
+    assert node.core.resets == 3 and node.camp_client.events == []
+    missing = [line for line in _camp_lines(logger) if 'not available' in line[1]]
+    assert len(missing) == 1 and missing[0][0] == 'info'
+    # back: said once, and cleared
+    node.camp_client.ready = True
+    node.schedule_camp_clear(clock.now)
+    clock.now += module.CAMP_CLEAR_DELAY_S
+    node.tick()
+    assert node.camp_client.events == [('call', '/camp/clear_tracks')]
+    assert ('info', '/camp/clear_tracks is available again') in logger.lines
