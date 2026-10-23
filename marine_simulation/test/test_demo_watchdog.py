@@ -512,6 +512,61 @@ def test_grid_cells_that_are_not_a_permutation_are_refused(monkeypatch):
         rclpy.try_shutdown()
 
 
+@pytest.mark.parametrize('params, extend', [
+    (('section_layout:=grid', 'section_count:=4', 'section_index:=1',
+      'grid_extend_east:=[60.0, 30.0, 0.0, 0.0]', 'grid_extend_south:=[150.0, 0.0, 0.0, 5.0]'),
+     {'east': 30.0}),                               # this section's values, zeros left out
+    (('section_layout:=grid', 'section_count:=4', 'section_index:=0',
+      'grid_extend_east:=[60.0, 30.0, 0.0, 0.0]', 'grid_extend_south:=[150.0, 0.0, 0.0, 5.0]'),
+     {'east': 60.0, 'south': 150.0}),
+    (('section_layout:=grid', 'section_count:=4', 'section_index:=2',
+      'grid_extend_east:=[60.0, 30.0, 0.0, 0.0]'), None),
+    (('section_layout:=grid', 'section_count:=3', 'section_index:=0',
+      'grid_extend_east:=[60.0, 30.0, 0.0, 0.0]'), None),     # another number of boats
+    (('section_layout:=bands', 'section_count:=4', 'section_index:=0',
+      'grid_extend_east:=[60.0, 30.0, 0.0, 0.0]'), None),     # bands ignore them
+    (('section_layout:=grid', 'section_count:=4', 'section_index:=0'), None),
+])
+def test_grid_extensions_are_the_sections_own_values(monkeypatch, params, extend):
+    module = _watchdog_with(monkeypatch, 'demo_watchdog_extend', *params)
+    try:
+        watchdog = module.DemoWatchdog()
+        assert watchdog.grid_extend == extend
+        watchdog.destroy_node()
+    finally:
+        rclpy.try_shutdown()
+
+
+@pytest.mark.parametrize('value', ['[60.0, -1.0, 0.0, 0.0]', '[.nan, 0.0, 0.0, 0.0]',
+                                   '[-5.0]'])
+def test_a_negative_or_non_finite_grid_extension_is_refused(monkeypatch, value):
+    module = _watchdog_with(monkeypatch, 'demo_watchdog_badextend', 'section_layout:=grid',
+                            'section_count:=4', 'grid_extend_west:=' + value)
+    try:
+        with pytest.raises(ValueError, match='grid_extend_west'):
+            module.DemoWatchdog()
+    finally:
+        rclpy.try_shutdown()
+
+
+def test_the_grid_extension_reaches_the_section_planner(node, monkeypatch):
+    seen = {}
+    real = node.module.survey_sections.plan_section
+
+    def spy(*args, **kwargs):
+        seen['extend'] = kwargs.get('extend')
+        return real(*args, **kwargs)
+    monkeypatch.setattr(node.module.survey_sections, 'plan_section', spy)
+    node.on_area(area('a', BIGGER, 1))
+    node.grid_extend = {'east': 60.0}
+    node.make_mission(1)
+    assert seen['extend'] is None                   # bands: never extended
+    node.section_layout = 'grid'
+    node.section_count, node.cell_index = 4, 0
+    node.make_mission(2)
+    assert seen['extend'] == {'east': 60.0}
+
+
 # -- the demo: lines from edge to edge, the grid's cuts weighted by water ---------------------
 
 def _spy_plan(node, monkeypatch):

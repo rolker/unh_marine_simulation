@@ -63,7 +63,10 @@ Parameters: ``boat`` (the name used in task labels), ``section_index`` and ``sec
 neighbouring cells run square to each other, ``survey_sections.plan_section``), ``grid_cells``
 (with ``grid``: the cell of each section index, a permutation of ``0 .. section_count - 1``, so
 the boats' transits from their starts do not cross; empty, or a list for another number of
-boats, is the natural order), and
+boats, is the natural order), ``grid_extend_east``, ``grid_extend_west``, ``grid_extend_north``
+and ``grid_extend_south`` (with ``grid``: metres each section index's cell grows past its cuts
+that way, into its neighbours, so the boats' surveys overlap; one value per section index,
+``[0.0]`` or a list for another number of boats is no extension), and
 ``grid_file`` (a bathymetry GeoTIFF, the one the sonars sample: water at least
 ``min_depth_m`` deep is surveyable) and ``costmap_yaml`` (the nav2 map_server map both costmaps
 read, built at ``costmap_origin_latitude``/``longitude``: its free cells ``map_clearance_m``
@@ -196,6 +199,9 @@ class DemoWatchdog(Node):
             self.declare_parameter(name, value)
         self.declare_parameter('section_layout', 'bands')
         self.declare_parameter('grid_cells', [-1])
+        for direction in survey_sections.COMPASS:
+            # [0.0]: no extension (a list parameter cannot be declared empty)
+            self.declare_parameter('grid_extend_' + direction, [0.0])
         self.declare_parameter('grid_file', '')
         self.declare_parameter('costmap_yaml', '')
         self.declare_parameter('costmap_origin_latitude', float('nan'))
@@ -229,6 +235,7 @@ class DemoWatchdog(Node):
                 raise ValueError('grid_cells %r is not a permutation of 0 to %d'
                                  % (cells, self.section_count - 1))
             self.cell_index = cells[self.section_index]
+        self.grid_extend = self._grid_extension()
         self.grid_file = str(self.get_parameter('grid_file').value)
         self.depth_at = None            # loaded at the first plan (GDAL, a few seconds)
         self.costmap_yaml = str(self.get_parameter('costmap_yaml').value)
@@ -295,9 +302,11 @@ class DemoWatchdog(Node):
         self.create_timer(STATE_SECONDS, self.publish_state)
         self._published_changes = -1
         self.get_logger().info(
-            'watchdog for %s: section %d of %d (%s, cell %d), idle %g s, missing-pad grace %g s'
+            'watchdog for %s: section %d of %d (%s, cell %d%s), idle %g s, missing-pad grace %g s'
             % (self.boat, self.section_index + 1, self.section_count, self.section_layout,
-               self.cell_index + 1, params.idle_timeout, params.missing_pad_grace))
+               self.cell_index + 1,
+               ''.join(', %g m %s' % (m, d) for d, m in (self.grid_extend or {}).items()),
+               params.idle_timeout, params.missing_pad_grace))
         self.get_logger().info(self.describe_lines())
 
     # -- the mission ---------------------------------------------------------------------------
@@ -327,6 +336,34 @@ class DemoWatchdog(Node):
     def weights_cells(self):
         """Return whether the section planner weighs the grid's cuts by surveyable water."""
         return self.section_layout == 'grid' and self.section_switches['weight_cells_by_water']
+
+    def _grid_extension(self):
+        """
+        Return this section's ``grid_extend_<direction>`` metres for ``plan_section``, or ``None``.
+
+        Each parameter holds one value per section index, like ``grid_cells``, and like it a
+        list for another number of boats is not used (the same file runs fewer boats; with
+        ``grid_cells`` in the natural order the values would land on the wrong cells), with a
+        warning when it asks for any extension. Bands ignore them. A negative or non-finite
+        value is a ``ValueError`` at start, whatever the list's length.
+        """
+        extend = {}
+        for direction in survey_sections.COMPASS:
+            name = 'grid_extend_' + direction
+            values = [float(v) for v in self.get_parameter(name).value]
+            if not all(math.isfinite(v) and v >= 0.0 for v in values):
+                raise ValueError('%s %r: every value must be a finite number of metres, not '
+                                 'negative' % (name, values))
+            if self.section_layout != 'grid' or not any(values):
+                continue
+            if len(values) != self.section_count:
+                self.get_logger().warning(
+                    '%s %r has %d values for %d boats: not used (one per section index)'
+                    % (name, values, len(values), self.section_count))
+                continue
+            if values[self.section_index] > 0.0:
+                extend[direction] = values[self.section_index]
+        return extend or None
 
     def describe_lines(self):
         """Return one log line that says what the lines are clipped to and the cuts weigh."""
@@ -490,7 +527,8 @@ class DemoWatchdog(Node):
                 clip_to_depth=self.section_switches['clip_lines_to_water'],
                 clip_to_navigable=self.section_switches['clip_lines_to_map'],
                 weight_cells=self.section_switches['weight_cells_by_water'],
-                trim_ends_at=trim_ends_at)
+                trim_ends_at=trim_ends_at,
+                extend=self.grid_extend if self.section_layout == 'grid' else None)
         except survey_sections.SectionError as error:
             raise ValueError(str(error)) from None
         self.section = section
