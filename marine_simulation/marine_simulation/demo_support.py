@@ -905,6 +905,9 @@ def write_scorer_parameters(template_path: str, boats: Sequence, out_dir: str) -
 # --- CAMP and window placement ------------------------------------------------------
 
 CAMP_HIDE_LEFT_PANEL = '--hide-left-panel'   # CAMP's only option (camp main.cpp)
+# CAMP's node name (root namespace): its node-private services are /camp/..., e.g. the
+# /camp/clear_tracks the automatic reset calls (scripts/demo_auto_reset.py).
+CAMP_NODE_NAME = 'camp'
 
 
 def camp_node(settings_home: str, project_file: str = '', hide_left_panel: bool = False) -> Node:
@@ -922,7 +925,7 @@ def camp_node(settings_home: str, project_file: str = '', hide_left_panel: bool 
         arguments.append(CAMP_HIDE_LEFT_PANEL)
     if project_file:
         arguments.append(project_file)  # main.cpp opens an argument ending in .json
-    return Node(package='camp', executable='CCOMAutonomousMissionPlanner', name='camp',
+    return Node(package='camp', executable='CCOMAutonomousMissionPlanner', name=CAMP_NODE_NAME,
                 arguments=arguments, emulate_tty=True,
                 additional_env={'XDG_CONFIG_HOME': settings_home})
 
