@@ -13,6 +13,11 @@ Fill precedence per cell: the 2 m compilation, then the 4 m compilation, then th
 chart grid has no nodata value (land and drying cells are negative depths), so the
 output carries its nodata value (-9999) only outside the chart extent.
 
+The chart grid maps all land as one plateau 2 m above MLLW, which the simulated tide
+(up to +3.2 m) floods. ``--land-elevation`` raises the land of a new build, and
+``raise_demo_land`` (``raise_land_file``) writes a copy of an existing grid with its land
+raised; ``LAND_RULE`` says which cells count as land.
+
 The numeric steps are plain functions (tiling, retry, fill, coverage,
 provenance) so they can be tested without a network.  See
 ``marine_simulation/README.md`` for the command that builds the demo grid.
@@ -85,6 +90,17 @@ MAX_BODY_BYTES = 128 * 1024 * 1024
 MAX_SERVICE_STEP_M = 1000.0
 MAX_TILES = 2000
 MAX_OUTPUT_CELLS = 50_000_000
+
+# The packaged chart grid has no land heights: every cell it maps as land holds exactly this
+# depth (2 m above MLLW), a flat plateau the demo's tide (up to +3.2 m) covers with 1.2 m of
+# water. ``--land-elevation`` / ``raise_demo_land`` lift it (see ``land_mask``).
+CHART_LAND_DEPTH = -2.0
+# How far above the plateau value a cell may be and still count as plateau when the chart
+# maps its nearest cell as land: the bilinear resample of the 5 m chart onto the 2 m output
+# blends the plateau into its neighbours, and the chart's own drying ramp reaches -1.99.
+LAND_EDGE_BAND_M = 0.1
+# The land height the demo's grid is raised to (metres above MLLW): far above any tide.
+DEFAULT_LAND_ELEVATION_M = 20.0
 
 SOURCE_2M = '2m_compilation'
 SOURCE_4M = '4m_compilation'
@@ -475,6 +491,101 @@ def _fmt(value: Optional[float]) -> str:
 
 
 # ----------------------------------------------------------------------------------------
+# Land
+# ----------------------------------------------------------------------------------------
+
+LAND_RULE = (
+    'A cell is land, and is raised to the land elevation (never lowered: the new depth is '
+    'min(depth, -elevation)), when its depth is at or above the chart grid land plateau '
+    "(depth <= %g m, which includes the compilation's measured ground above the plateau), "
+    'or when its depth is within %g m of the plateau (%g < depth <= %g m) AND the nearest '
+    "cell of the chart grid is the chart's land value %g m. The second clause takes the "
+    'bilinear blends of the plateau into its neighbours (and compilation cells within the '
+    "band that the chart maps as land), and leaves the chart's own drying ramp (-1.99 .. "
+    '-1.90 m) and every shallower drying flat untouched. Nodata stays nodata.'
+    % (CHART_LAND_DEPTH, LAND_EDGE_BAND_M, CHART_LAND_DEPTH,
+       CHART_LAND_DEPTH + LAND_EDGE_BAND_M, CHART_LAND_DEPTH))
+
+
+def chart_land_mask(chart_grid: str, grid: Dict) -> np.ndarray:
+    """
+    Return the cells of ``grid`` whose NEAREST chart grid cell holds the chart's land value.
+
+    Nearest, not bilinear: a blended cell is land when the chart sample it lies in is land.
+    Cells outside the chart are not land.
+    """
+    warped = gdal.Warp('', chart_grid, format='MEM', outputBounds=grid['bounds'],
+                       width=grid['width'], height=grid['height'],
+                       dstSRS='EPSG:%d' % grid['epsg'], resampleAlg='near',
+                       dstNodata=float('nan'), outputType=gdal.GDT_Float32)
+    array = warped.GetRasterBand(1).ReadAsArray()
+    return array == np.float32(CHART_LAND_DEPTH)
+
+
+def land_mask(depth: np.ndarray, chart_land: np.ndarray) -> Dict[str, np.ndarray]:
+    """
+    Split the cells ``LAND_RULE`` raises by why: plateau, higher ground, plateau edge.
+
+    ``depth`` is NaN on nodata; ``chart_land`` is ``chart_land_mask`` on the same grid.
+    """
+    valid = ~np.isnan(depth)
+    plateau_value = np.float32(CHART_LAND_DEPTH)
+    edge_top = np.float32(CHART_LAND_DEPTH + LAND_EDGE_BAND_M)
+    return {'plateau': valid & (depth == plateau_value),
+            'higher_ground': valid & (depth < plateau_value),
+            'plateau_edge': (valid & (depth > plateau_value) & (depth <= edge_top)
+                             & chart_land)}
+
+
+def raise_land(depth: np.ndarray, chart_land: np.ndarray, elevation_m: float
+               ) -> Tuple[np.ndarray, Dict]:
+    """Return ``depth`` with ``LAND_RULE`` applied, and the counts of what it changed."""
+    check_land_elevation(elevation_m)
+    parts = land_mask(depth, chart_land)
+    raised = depth.copy()
+    land = parts['plateau'] | parts['higher_ground'] | parts['plateau_edge']
+    raised[land] = np.minimum(depth[land], np.float32(-elevation_m))
+    valid = ~np.isnan(depth)
+    edge_band = (valid & (depth > np.float32(CHART_LAND_DEPTH))
+                 & (depth <= np.float32(CHART_LAND_DEPTH + LAND_EDGE_BAND_M)))
+    counts = {name: int(np.count_nonzero(mask)) for name, mask in parts.items()}
+    counts.update({
+        'cells_raised': int(np.count_nonzero(land)),
+        'cells_changed': int(np.count_nonzero(valid & (raised != depth))),
+        'plateau_edge_band_left': int(np.count_nonzero(edge_band & ~land)),
+        'drying_left': int(np.count_nonzero(
+            valid & (depth > np.float32(CHART_LAND_DEPTH + LAND_EDGE_BAND_M)) & (depth < 0))),
+        'cells_nodata': int(np.count_nonzero(~valid))})
+    return raised, counts
+
+
+def check_land_elevation(elevation_m: float) -> None:
+    """Refuse a land elevation that is not above the chart's plateau."""
+    if not (math.isfinite(elevation_m) and elevation_m > -CHART_LAND_DEPTH):
+        raise DemoBathyError('the land elevation must be a number of metres above MLLW higher '
+                             'than the chart plateau (%g m), got %r'
+                             % (-CHART_LAND_DEPTH, elevation_m))
+
+
+def land_record(elevation_m: float, chart_path: str, counts: Dict) -> Dict:
+    """Return the provenance entry of a land raise."""
+    return {'elevation_m_above_mllw': elevation_m, 'depth': -elevation_m, 'rule': LAND_RULE,
+            'chart_land_depth': CHART_LAND_DEPTH, 'edge_band_m': LAND_EDGE_BAND_M,
+            'chart_grid': {'path': chart_path, 'sha256': sha256_of(chart_path)},
+            'counts': counts}
+
+
+def format_land(counts: Dict, elevation_m: float) -> str:
+    """Format the land raise summary the tools print."""
+    return ('land raised to %g m above MLLW: %d cells (plateau %d, higher ground %d, plateau '
+            'edge %d); left alone: %d edge-band cells the chart does not call land, %d drying '
+            'cells, %d nodata'
+            % (elevation_m, counts['cells_raised'], counts['plateau'], counts['higher_ground'],
+               counts['plateau_edge'], counts['plateau_edge_band_left'], counts['drying_left'],
+               counts['cells_nodata']))
+
+
+# ----------------------------------------------------------------------------------------
 # Output
 # ----------------------------------------------------------------------------------------
 
@@ -518,10 +629,48 @@ def verify_grid(path: str, depth: np.ndarray, grid: Dict) -> None:
         raise DemoBathyError('%s does not read back as written' % path)
 
 
+def publish(out: str, depth: np.ndarray, grid: Dict,
+            provenance_for: Callable[[str], Dict]) -> Dict:
+    """
+    Write the grid and its provenance (``provenance_for(grid sha256)``) next to it, atomically.
+
+    Both are written under unique temporary names in the output directory, the grid is read
+    back, and only then are they renamed into place. Returns the provenance.
+    """
+    out_dir = os.path.dirname(out)
+    os.makedirs(out_dir, exist_ok=True)
+    # Unique names, so two builds into one directory never share a half-written file.
+    partials = []
+    try:
+        for suffix in ('.partial', '.provenance.partial'):
+            handle, name = tempfile.mkstemp(dir=out_dir, prefix='.build_demo_bathy_',
+                                            suffix=suffix)
+            partials.append(name)
+            os.close(handle)
+            os.chmod(name, 0o644)  # mkstemp makes it 0600; the product is for everyone
+        partial, partial_provenance = partials
+        write_grid(partial, depth, grid)
+        verify_grid(partial, depth, grid)
+        provenance = provenance_for(sha256_of(partial))
+        with open(partial_provenance, 'w') as handle:
+            json.dump(provenance, handle, indent=1)
+            handle.write('\n')
+        # The grid goes first: provenance records the grid's SHA-256, so a torn pair
+        # (killed between the two renames) is detectable by that checksum.
+        os.replace(partial, out)
+        os.replace(partial_provenance, out + '.provenance.json')
+    finally:
+        for leftover in partials:
+            if os.path.exists(leftover):
+                os.unlink(leftover)
+    return provenance
+
+
 def build_provenance(*, args: Dict, grid: Dict, services: Dict, tiles: Dict, chart_path: str,
-                     output_sha256: str, coverage: Dict, seam: Dict, fetched: str) -> Dict:
+                     output_sha256: str, coverage: Dict, seam: Dict, fetched: str,
+                     land: Optional[Dict] = None) -> Dict:
     """Assemble the provenance record written next to the grid."""
-    return {
+    record = {
         'tool': 'mbes_sim.demo_bathy', 'format_version': 1, 'fetched': fetched,
         'options': args,
         'output_grid': {'epsg': grid['epsg'], 'resolution_m': grid['resolution'],
@@ -535,6 +684,9 @@ def build_provenance(*, args: Dict, grid: Dict, services: Dict, tiles: Dict, cha
         'coverage': coverage, 'compilation_minus_chart': seam,
         'vertical_datum': DATUM_CAVEAT, 'attribution': ATTRIBUTION,
     }
+    if land is not None:
+        record['land'] = land
+    return record
 
 
 def default_chart_grid() -> str:
@@ -548,13 +700,19 @@ def build(*, bbox: Sequence[float], out: str, resolution: float = DEFAULT_RESOLU
           chart_grid: Optional[str] = None, tile_px: int = DEFAULT_TILE_PX,
           work_dir: Optional[str] = None, force: bool = False, opener: Opener = urllib_opener,
           service_2m: str = SERVICE_2M, service_4m: str = SERVICE_4M,
-          service_16m: str = SERVICE_16M,
+          service_16m: str = SERVICE_16M, land_elevation: Optional[float] = None,
           log: Callable[[str], None] = print) -> Dict:
-    """Fetch, mosaic, fill and write the grid; returns the provenance record."""
+    """
+    Fetch, mosaic, fill and write the grid; returns the provenance record.
+
+    With ``land_elevation`` (metres above MLLW) the land is raised to it (``raise_land``).
+    """
     out = os.path.abspath(out)
     provenance_path = out + '.provenance.json'
     if (os.path.exists(out) or os.path.exists(provenance_path)) and not force:
         raise DemoBathyError('%s already exists; use --force to replace it' % out)
+    if land_elevation is not None:
+        check_land_elevation(land_elevation)
     chart_grid = chart_grid or default_chart_grid()
     if not os.path.isfile(chart_grid):
         raise DemoBathyError('chart grid %s is not a file' % chart_grid)
@@ -596,44 +754,28 @@ def build(*, bbox: Sequence[float], out: str, resolution: float = DEFAULT_RESOLU
         layers.append((SOURCE_CHART, chart))
 
         depth, source, names = fill_layers(layers)
+        land = None
+        if land_elevation is not None:
+            depth, counts = raise_land(depth, chart_land_mask(chart_grid, grid), land_elevation)
+            land = land_record(land_elevation, os.path.abspath(chart_grid), counts)
         coverage = coverage_summary(depth, source, names)
         compilation, _, _ = fill_layers(layers[:2])
         seam = seam_statistics(compilation, chart)
 
-        out_dir = os.path.dirname(out)
-        os.makedirs(out_dir, exist_ok=True)
-        # Unique names, so two builds into one directory never share a half-written file.
-        partials = []
-        try:
-            for suffix in ('.partial', '.provenance.partial'):
-                handle, name = tempfile.mkstemp(dir=out_dir, prefix='.build_demo_bathy_',
-                                                suffix=suffix)
-                partials.append(name)
-                os.close(handle)
-                os.chmod(name, 0o644)  # mkstemp makes it 0600; the product is for everyone
-            partial, partial_provenance = partials
-            write_grid(partial, depth, grid)
-            verify_grid(partial, depth, grid)
-            provenance = build_provenance(
-                args={'bbox': list(bbox), 'resolution': resolution, 'regional': regional,
-                      'tile_px': tile_px, 'out': out}, grid=grid, services=services, tiles=tiles,
-                chart_path=os.path.abspath(chart_grid), output_sha256=sha256_of(partial),
-                coverage=coverage, seam=seam, fetched=fetched)
-            with open(partial_provenance, 'w') as handle:
-                json.dump(provenance, handle, indent=1)
-                handle.write('\n')
-            # The grid goes first: provenance records the grid's SHA-256, so a torn pair
-            # (killed between the two renames) is detectable by that checksum.
-            os.replace(partial, out)
-            os.replace(partial_provenance, provenance_path)
-        finally:
-            for leftover in partials:
-                if os.path.exists(leftover):
-                    os.unlink(leftover)
+        args = {'bbox': list(bbox), 'resolution': resolution, 'regional': regional,
+                'tile_px': tile_px, 'out': out}
+        if land_elevation is not None:
+            args['land_elevation'] = land_elevation
+        provenance = publish(out, depth, grid, lambda sha: build_provenance(
+            args=args, grid=grid, services=services, tiles=tiles,
+            chart_path=os.path.abspath(chart_grid), output_sha256=sha,
+            coverage=coverage, seam=seam, fetched=fetched, land=land))
     finally:
         if own_work_dir:
             shutil.rmtree(work_dir, ignore_errors=True)
     log(format_summary(coverage, seam))
+    if land is not None:
+        log(format_land(land['counts'], land_elevation))
     log('wrote %s' % out)
     log('wrote %s' % provenance_path)
     return provenance
@@ -660,6 +802,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         help='request tile size in pixels, at most %d' % MAX_REQUEST_HEIGHT)
     parser.add_argument('--work-dir', default=None,
                         help='keep fetched tiles here so a rerun resumes (default: a temp dir)')
+    parser.add_argument('--land-elevation', type=float, default=None, metavar='M',
+                        help='raise the land to M metres above MLLW (the demo uses %g; '
+                             "default: keep the chart's 2 m plateau)"
+                             % DEFAULT_LAND_ELEVATION_M)
     parser.add_argument('--force', action='store_true', help='replace an existing output')
     return parser.parse_args(argv)
 
@@ -670,9 +816,122 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         build(bbox=args.bbox, out=args.out, resolution=args.resolution, regional=args.regional,
               chart_grid=args.chart_grid, tile_px=args.tile_px, work_dir=args.work_dir,
-              force=args.force)
+              force=args.force, land_elevation=args.land_elevation)
     except DemoBathyError as error:
         print('build_demo_bathy: %s' % error, file=sys.stderr)
+        return 1
+    return 0
+
+
+# ----------------------------------------------------------------------------------------
+# Raising the land of a grid already built
+# ----------------------------------------------------------------------------------------
+
+def read_grid(path: str) -> Tuple[np.ndarray, Dict]:
+    """
+    Read a grid this tool wrote: (depth with NaN for nodata, grid description).
+
+    Refuses a file that is not a north-up, square-celled, EPSG-coded single band raster with
+    the tool's nodata value, since ``write_grid`` could not write it back the same way.
+    """
+    try:
+        dataset = gdal.Open(path)
+        band = dataset.GetRasterBand(1)
+        data = band.ReadAsArray().astype(np.float32)
+    except RuntimeError as error:
+        raise DemoBathyError('%s is not a readable raster: %s' % (path, error)) from error
+    gt = dataset.GetGeoTransform()
+    epsg = osr.SpatialReference(wkt=dataset.GetProjection()).GetAuthorityCode(None)
+    if (dataset.RasterCount != 1 or gt[2] != 0.0 or gt[4] != 0.0 or gt[1] <= 0
+            or gt[5] != -gt[1] or epsg is None or band.GetNoDataValue() != OUTPUT_NODATA):
+        raise DemoBathyError('%s is not a grid build_demo_bathy wrote (one band, north up, '
+                             'square cells, an EPSG code, nodata %g)' % (path, OUTPUT_NODATA))
+    width, height = dataset.RasterXSize, dataset.RasterYSize
+    grid = {'epsg': int(epsg), 'resolution': gt[1], 'width': width, 'height': height,
+            'bounds': (gt[0], gt[3] + height * gt[5], gt[0] + width * gt[1], gt[3])}
+    return np.where(data == np.float32(OUTPUT_NODATA), np.float32(np.nan), data), grid
+
+
+def raise_land_file(*, source: str, out: str, elevation_m: float = DEFAULT_LAND_ELEVATION_M,
+                    chart_grid: Optional[str] = None, force: bool = False,
+                    log: Callable[[str], None] = print) -> Dict:
+    """
+    Write a copy of the grid ``source`` with its land raised (``raise_land``) to ``out``.
+
+    The source and its provenance are only read. The new provenance records the source's
+    SHA-256 (and its provenance's), the rule, the chart grid and the counts; returns it.
+    """
+    source, out = os.path.abspath(source), os.path.abspath(out)
+    provenance_path = out + '.provenance.json'
+    check_land_elevation(elevation_m)
+    if not os.path.isfile(source):
+        raise DemoBathyError('source grid %s is not a file' % source)
+    if out in (source, source + '.provenance.json'):
+        raise DemoBathyError('the output must be a new file, not the source %s' % source)
+    if (os.path.exists(out) or os.path.exists(provenance_path)) and not force:
+        raise DemoBathyError('%s already exists; use --force to replace it' % out)
+    chart_grid = os.path.abspath(chart_grid or default_chart_grid())
+    if not os.path.isfile(chart_grid):
+        raise DemoBathyError('chart grid %s is not a file' % chart_grid)
+    source_sha256 = sha256_of(source)
+    depth, grid = read_grid(source)
+    raised, counts = raise_land(depth, chart_land_mask(chart_grid, grid), elevation_m)
+    source_record = {'path': source, 'sha256': source_sha256}
+    source_provenance = source + '.provenance.json'
+    upstream = {}
+    if os.path.isfile(source_provenance):
+        source_record['provenance'] = {'path': source_provenance,
+                                       'sha256': sha256_of(source_provenance)}
+        try:
+            with open(source_provenance) as handle:
+                upstream = json.load(handle)
+        except (OSError, ValueError):
+            upstream = {}
+    created = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+    provenance = publish(out, raised, grid, lambda sha: {
+        'tool': 'mbes_sim.demo_bathy raise_demo_land', 'format_version': 1,
+        'created': created, 'source': source_record,
+        'output_grid': {'epsg': grid['epsg'], 'resolution_m': grid['resolution'],
+                        'bounds': list(grid['bounds']), 'width': grid['width'],
+                        'height': grid['height'], 'nodata': OUTPUT_NODATA,
+                        'values': 'depth, metres, positive down; negative = land or drying'},
+        'output_sha256': sha,
+        'land': land_record(elevation_m, chart_grid, counts),
+        'vertical_datum': upstream.get('vertical_datum', DATUM_CAVEAT),
+        'attribution': upstream.get('attribution', ATTRIBUTION)})
+    log(format_land(counts, elevation_m))
+    log('wrote %s' % out)
+    log('wrote %s' % provenance_path)
+    return provenance
+
+
+def parse_raise_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    """Command line of ``raise_demo_land``."""
+    parser = argparse.ArgumentParser(
+        prog='raise_demo_land',
+        description='Copy a demo truth grid with its land raised above any tide: the chart '
+                    "grid's 2 m land plateau, the ground above it and the plateau's resampled "
+                    'edge go to the land elevation; drying flats and nodata are unchanged.')
+    parser.add_argument('--in', dest='source', required=True, help='the grid to read')
+    parser.add_argument('--out', required=True, help='the new GeoTIFF (never the input)')
+    parser.add_argument('--land-elevation', type=float, default=DEFAULT_LAND_ELEVATION_M,
+                        metavar='M', help='metres above MLLW (default %g)'
+                        % DEFAULT_LAND_ELEVATION_M)
+    parser.add_argument('--chart-grid', default=None,
+                        help='the chart grid that says where land is (default: the packaged '
+                             'US5NH02M.tiff, the one the demo grid was filled from)')
+    parser.add_argument('--force', action='store_true', help='replace an existing output')
+    return parser.parse_args(argv)
+
+
+def raise_main(argv: Optional[Sequence[str]] = None) -> int:
+    """Entry point for ``raise_demo_land``."""
+    args = parse_raise_args(argv)
+    try:
+        raise_land_file(source=args.source, out=args.out, elevation_m=args.land_elevation,
+                        chart_grid=args.chart_grid, force=args.force)
+    except DemoBathyError as error:
+        print('raise_demo_land: %s' % error, file=sys.stderr)
         return 1
     return 0
 
