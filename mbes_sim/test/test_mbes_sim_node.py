@@ -22,6 +22,7 @@ import pytest
 import rclpy
 from rclpy.parameter import Parameter
 from rclpy.time import Time
+from std_msgs.msg import Float64
 
 gdal.UseExceptions()
 
@@ -207,6 +208,19 @@ def test_no_ping_without_a_pose_or_over_land(truth_node):
     truth_node.truth_callback(truth_msg(1.0, lat=LAT + 500.0 / 111320.0))
     assert not truth_node.ping(truth_node.pose_for_ping(1.0), Time(nanoseconds=10**9))
     assert truth_node.detections_publisher.messages == []
+
+
+def test_ground_above_low_water_pings_when_the_tide_covers_it(truth_node):
+    # the test grid's land is 2 m above MLLW: a 3 m tide leaves 1 m of water over it
+    over_flats = truth_msg(1.0, lat=LAT + 500.0 / 111320.0)
+    truth_node.tide_callback(Float64(data=2.0))
+    truth_node.truth_callback(over_flats)
+    assert not truth_node.ping(truth_node.pose_for_ping(1.0), Time(nanoseconds=10**9))
+    truth_node.tide_callback(Float64(data=3.0))
+    assert truth_node.ping(truth_node.pose_for_ping(1.0), Time(nanoseconds=10**9))
+    (depth,) = truth_node.depth_publisher.messages
+    assert depth.data == pytest.approx(1.0)
+    assert len(truth_node.detections_publisher.messages) == 1
 
 
 def test_the_odom_path_uses_the_latest_fix_and_latency_the_newest_before(ros, grid):
