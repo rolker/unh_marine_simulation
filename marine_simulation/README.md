@@ -889,6 +889,21 @@ abandoned, and a boat a pad drives is left to the pad, whose next hand-over send
 section. Until 2026-10-22 the watchdogs did not hear it, and a reset boat carried on with the
 rest of its old section into a cleared grid.
 
+Every whole-demo reset also clears the boats' tracks in CAMP (it keeps two hours of each boat's
+track, so without this the tracks of every earlier round pile up on the map). The same node
+does it, for its own resets and for any `true` it sees on `/asv_sim/sim_reset` (the tide
+panel's Reset, or a `ros2 topic pub` like the one above), and also while `enabled` is false:
+`CAMP_CLEAR_DELAY_S` (2 s) after the reset, once the boats are back at their starts, it calls
+CAMP's `std_srvs/Trigger` `/camp/clear_tracks` (CAMP's node-private `~/clear_tracks`; the
+manager starts CAMP as node `camp`) without waiting for it, and logs CAMP's answer, for example
+`CAMP tracks: cleared 412 track points from 4 nav sources on 4 platforms`. Each boat keeps its
+latest fix, so it stays drawn. CAMP not running, or one without the service, is logged once
+(`CAMP tracks not cleared: /camp/clear_tracks is not available ...`, and once more when it is
+back) and never holds up a reset. A single boat's reset (`/asv_sim/<boat>/sim_reset`, the boat
+keeper's) clears nothing, and with `--no-auto-reset` (no node) nothing clears CAMP's tracks
+on a reset: CAMP's **Settings > Clear tracks**, or
+`ros2 service call /camp/clear_tracks std_srvs/srv/Trigger`, does it by hand.
+
 ### Self-test and graph check
 
 `demo_boats_selftest.py` needs no gamepad. It publishes Xbox-shaped
