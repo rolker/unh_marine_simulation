@@ -195,6 +195,10 @@ Every start of the demo makes one new directory and records into it, unless `--n
   20261023-093005-2/               a second start within the same second
 ```
 
+What the 2026 Ocean Discovery Day recordings showed (visitor use, distance and coverage,
+autonomy failures, and findings for real operations) is in
+[`doc/ocean_discovery_day_2026.md`](doc/ocean_discovery_day_2026.md).
+
 **What is recorded** (`config/demo_record.yaml`, the boats from the roster): per boat the pad
 (`/<boat>/joy`), who drives (`piloting_mode` and its per-mode `active` flags, the watchdog's
 `demo_watchdog/state`), navigation (`sensors/nav/position`, `orientation`, `velocity`), the
