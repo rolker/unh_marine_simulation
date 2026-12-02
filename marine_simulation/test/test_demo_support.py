@@ -1264,6 +1264,7 @@ def _shm(tmp_path, now):
 
 
 class _Run:
+
     def __init__(self, stdout='', returncode=0, error=None):
         self.calls = []
         self.stdout, self.returncode, self.error = stdout, returncode, error

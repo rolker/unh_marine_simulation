@@ -39,6 +39,7 @@ from test_manager_core import World
 
 
 class _Guard:
+
     def __init__(self):
         self.armed = []
 

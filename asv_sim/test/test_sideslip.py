@@ -489,6 +489,7 @@ def test_another_boats_skid_is_its_velocity_in_a_contact(skid):
 # -- the published body velocity shows the sway -----------------------------
 
 class Recorder:
+
     def __init__(self):
         self.messages = []
 

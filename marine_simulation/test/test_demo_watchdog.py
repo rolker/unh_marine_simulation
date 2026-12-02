@@ -339,6 +339,7 @@ def test_a_repeated_mode_is_logged_at_a_change_and_then_once_a_minute(node, monk
     lines = []
 
     class Logger:
+
         def info(self, text):
             lines.append(text)
 

@@ -685,6 +685,7 @@ def test_unavailable_wants_asv_sim_on_the_topic_and_both_services(ros, monkeypat
     node.unavailable = node.unavailable_real
 
     class Info:
+
         def __init__(self, name):
             self.node_name = name
     infos = [Info('demo_auto_reset'), Info('demo_recorder')]
@@ -884,6 +885,7 @@ def test_a_failed_camp_call_is_logged_and_not_raised(ros, monkeypatch):
     monkeypatch.setattr(node, 'get_logger', lambda: logger)
 
     class Broken(FakeFuture):
+
         def result(self):
             raise RuntimeError('gone')
 

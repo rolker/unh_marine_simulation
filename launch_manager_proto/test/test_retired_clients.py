@@ -199,6 +199,7 @@ class Runner(mc.Runner):
 
 
 class Services(mc.Services):
+
     def __init__(self, backend, clock):
         self.backend = backend
         self.clock = clock
@@ -217,6 +218,7 @@ class Services(mc.Services):
 
 
 class World:
+
     def __init__(self):
         self.clock = FakeClock()
         self.node = FakeRclpyNode(block=True)

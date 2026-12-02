@@ -125,6 +125,7 @@ def test_a_closed_terminal_does_not_keep_the_guard_from_ending_the_process(monke
     fake = _Fake()
 
     class _GoneTerminal:
+
         def write(self, text):
             raise OSError(5, 'Input/output error')
 
@@ -142,6 +143,7 @@ def test_a_closed_terminal_does_not_keep_the_guard_from_ending_the_process(monke
 
 
 class _Context:
+
     def __init__(self):
         self.events = []
         self.asyncio_loop = None
@@ -151,6 +153,7 @@ class _Context:
 
 
 class _Service:
+
     def __init__(self):
         self.context = _Context()
 

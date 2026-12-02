@@ -239,6 +239,7 @@ def test_the_contact_footprint_and_dimensions_are_the_hull():
 # -- the node -------------------------------------------------------------------------------
 
 class Recorder:
+
     def __init__(self):
         self.sent = []
 
