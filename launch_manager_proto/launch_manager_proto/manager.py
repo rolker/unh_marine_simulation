@@ -128,7 +128,9 @@ class ExitGuard:
         self._hard_exit = hard_exit
         self._dump = dump or (lambda: faulthandler.dump_traceback(all_threads=True))
         self._log = log or LOG.error
-        self._lock = threading.Lock()
+        # reentrant: the signal handlers arm the guard on the main thread, which also arms
+        # and disarms it at teardown, so a signal can arrive while this thread holds the lock
+        self._lock = threading.RLock()
         self._timer: Optional[threading.Timer] = None
         self._reason = ''
 

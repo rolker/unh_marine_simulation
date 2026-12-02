@@ -90,6 +90,24 @@ def test_re_arming_restarts_the_deadline_with_the_new_reason():
     assert 'second' in fake.logs[0]
 
 
+def test_arming_from_a_signal_handler_while_the_lock_is_held_does_not_deadlock():
+    """A signal handler runs on the main thread, which may be inside arm() or disarm()."""
+    fake = _Fake()
+    guard = _guard(fake)
+    done = threading.Event()
+
+    def interrupted_disarm():
+        with guard._lock:                        # the main thread, inside disarm()
+            guard.arm(30.0, 'within 30 s of SIGTERM')   # the handler re-enters
+        done.set()
+
+    worker = threading.Thread(target=interrupted_disarm, daemon=True)
+    worker.start()
+    assert done.wait(5.0)
+    assert guard.armed
+    guard.disarm()
+
+
 def test_a_failing_dump_still_ends_the_process():
     fake = _Fake()
 
