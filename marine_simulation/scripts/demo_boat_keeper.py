@@ -35,7 +35,7 @@ harbour at full throttle leaves the map CAMP shows and is lost to its driver. Th
 watches every boat's navigation fix and, when a boat has been outside the allowed region for
 ``grace_s`` seconds, publishes ``true`` on the boat's ``sim_reset`` topic, which ``asv_sim``
 answers by placing the boat at its roster start pose, at rest, with any pending command
-dropped (``asv_sim.platform.Platform.reset_callback``). The start pose stays the roster's,
+dropped (``asv_sim.sim_platform.Platform.reset_callback``). The start pose stays the roster's,
 so there is one place that holds it.
 
 The region is the target survey area of the CAMP file the scorer uses, grown by ``margin_m``
