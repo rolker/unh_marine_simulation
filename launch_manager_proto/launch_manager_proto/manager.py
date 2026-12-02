@@ -716,8 +716,12 @@ class ManagerNode(Node):
         self.create_timer(TICK_PERIOD, self._tick)
 
     def _log(self, text: str) -> None:
-        logger = self.get_logger()
-        (logger.error if 'FAILED' in text else logger.info)(text)
+        # Two call sites: rclpy keys a logging context by the calling instruction and refuses
+        # a second severity from the same one (one shared call raises on Python 3.14).
+        if 'FAILED' in text:
+            self.get_logger().error(text)
+        else:
+            self.get_logger().info(text)
 
     def _on_command(self, message: String) -> None:
         watchdog = self.watchdog
