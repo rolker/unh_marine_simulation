@@ -223,6 +223,17 @@ def test_ground_above_low_water_pings_when_the_tide_covers_it(truth_node):
     assert len(truth_node.detections_publisher.messages) == 1
 
 
+def test_a_tide_that_is_not_a_number_pings_nothing(truth_node):
+    truth_node.truth_callback(truth_msg(1.0))
+    for bad in (float('nan'), float('inf')):
+        truth_node.tide_callback(Float64(data=bad))
+        assert not truth_node.ping(truth_node.pose_for_ping(1.0), Time(nanoseconds=10**9))
+    assert truth_node.depth_publisher.messages == []
+    assert truth_node.detections_publisher.messages == []
+    truth_node.tide_callback(Float64(data=0.0))
+    assert truth_node.ping(truth_node.pose_for_ping(1.0), Time(nanoseconds=10**9))
+
+
 def test_the_odom_path_uses_the_latest_fix_and_latency_the_newest_before(ros, grid):
     node = make_node(grid, attitude_latency=0.15)
     try:

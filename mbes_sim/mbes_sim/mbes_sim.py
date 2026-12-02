@@ -312,7 +312,9 @@ class SonarSim(Node):
         # (chart_depth < 0, intertidal) under enough tide is water like any other: the
         # beams already use the same chart depth + tide, and so does asv_sim's grounding,
         # so a boat there at high water used to run silent (the kids found it, 2026-10-23).
-        if chart_depth is None or chart_depth + self.tide_level <= 0:
+        # A tide that is not a finite number (NaN from a bad source) pings nothing, as before.
+        if (chart_depth is None or not math.isfinite(self.tide_level)
+                or chart_depth + self.tide_level <= 0):
             return False
         # Actual water depth = chart depth (MLLW) + tide above MLLW
         depth = float(chart_depth) + self.tide_level
