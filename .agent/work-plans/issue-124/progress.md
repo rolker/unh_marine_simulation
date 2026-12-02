@@ -82,3 +82,48 @@ The owner started this drive on 2026-12-02 with a standing go-ahead: "yes, keep 
 **Plan**: `.agent/work-plans/issue-124/plan.md` at `31eff6cca850bb6a4ce34cfa0d91a10d3ed8de15`
 
 One reviewed merge pull request to `jazzy`: `git merge --no-ff` of the field tip `404d105` by hash (156 commits, 127 files, +29,400 -1,120; merge clean on the real refs), then small follow-up commits (the `asv_sim.platform` test import repair first). The plan separates what was checked here on Rolling (Python tests; the three fixes' tests checked by reverting each fix: 34b217e and 2787c8d fail without the fix, 04aa7bd's own test covers only a helper and its real coverage is `test_sideslip`, which needs the import repair) from the list the Jazzy agent must build and run, and presents `demo_costmap.py` and `clean_shared_memory` to the owner with the risk and the follow-up commit for each choice.
+
+## Plan Review
+**Status**: complete
+**When**: 2026-12-02 11:04 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Verdict**: ready
+
+**Issue**: #124 — Field import: unh_marine_simulation (2026-10-26), simulator fixes and capabilities, launch manager hardening, and the Ocean Discovery Day demo package
+**Plan**: `.agent/work-plans/issue-124/plan.md` at `31eff6c`
+**Branch**: `feature/issue-124`
+**Serves**: None: the project has no registered goals or design document. In plain terms: get field-written simulator fixes and capabilities onto GitHub so the Jazzy and Rolling lines stop diverging.
+
+Checked independently in a scratch bare clone (field tip fetched read-only, removed afterwards): tip `404d1056`, merge base `423ff56`, 156 commits, `git merge-tree` of `e699a42` and the tip gives tree `22869ce` with exit 0, and of the branch head `c087fa4` and the tip is clean too (the field branch carries no `issue-124` records). The only `asv_sim.platform` uses outside `.agent/` history are the two tests and the `demo_boat_keeper.py` docstring the plan names; `04aa7bd` touched only `platform.py`, the README and `test_body_velocity.py`, and `test_body_velocity.py` tests only `enu_to_body`. `test_sideslip.py` imports `asv_sim.platform` at module level, so without the repair the whole file fails to collect; the plan's account of `04aa7bd`'s coverage is right.
+
+Rolling results from this review (not Jazzy): `test_tide_integration` run with `launch_test` against a scratch colcon build of `asv_sim_msgs` and `asv_sim` passes (4 tests OK) at both `e699a42` and the merged tree `22869ce`; the file is unchanged by the import and `asv_sim/test/conftest.py` excludes it from plain pytest, so the plan's failure came from how it was run. `ament_copyright` and `test_copyright.py` on `launch_manager_proto` pass at both `e699a42` and `22869ce` (every new file has a header), so the plan's `test_copyright` failure did not reproduce either.
+
+### Evaluation
+
+| Dimension | Verdict | Notes |
+|---|---|---|
+| Scope | Good | One merge plus small follow-ups, as settled. |
+| Issue alignment | Good | Every Issue Review action is covered: counts re-derived, import repair with grep, Jazzy checklist, owner decisions presented with risks, merge ordering in the body, fixes' tests checked by reverting. |
+| File targeting | Good | Merge, the two tests and the docstring are the right set; nothing else imports the old module. |
+| Consequences | Good | Rename, parameter docs, the two optional drops, the later rolling merge. |
+| Principle alignment | Needs work | Step 1 lacks recovery from a stopped or failed merge and does not protect the hashes at the final merge; two "unexplained" Rolling failures are artefacts of how they were run and should not reach the PR body as open questions. |
+| ADR compliance | Good | 0013, 0019, 0024 handled. |
+| ROS conventions | Good | No new interfaces; tests by `colcon test` and `launch_test`. |
+
+### Findings
+
+1. **[Principle alignment: hashes kept]** (medium) — Nothing in the plan or the PR body stops the hashes being lost after step 1: the repository allows squash and rebase merges, and a rebase of `feature/issue-124` (for example to catch up with `jazzy`) would rewrite all 156 commits. `merge_pr.sh` uses `--merge`, but the Jazzy agent is not told to use it. Add to the PR body and step 1: merge only with a merge commit (`merge_pr.sh` or `gh pr merge --merge`), never squash or rebase; bring the branch up to date only by merging `jazzy` into it; after the merge, confirm `404d105` is an ancestor of `jazzy`.
+2. **[Principle alignment: half-merged state]** (medium) — Step 1 says "stop and ask" only for a wrong tip hash. Add: start from a clean tree (`git status --short` empty); record the pre-merge `HEAD`; if `git merge` stops, `git merge --abort`; if any post-merge check fails, `git reset --hard <pre-merge HEAD>` before stopping; and check `git rev-parse HEAD^2` equals `404d1056e46f79a30914d901db9fe3e2d443892a` (the count of 156 alone does not prove the second parent) and that `git diff --stat 22869ce HEAD` shows only `.agent/work-plans/issue-124/`.
+3. **[Principle alignment: verify before claiming]** (low) — `test_tide_integration` passes on Rolling with `launch_test` before and after the merge (above), and `test_copyright` passes on both trees. Replace "cause not determined" and "not triaged" with these results, and in Jazzy checklist item 3 say `launch_test asv_sim/test/test_tide_integration.py` (it is excluded from `colcon test` by `conftest.py`).
+4. **[Principle alignment: verify before claiming]** (low) — The plan's Rolling numbers come from a scratch tree. Step 5 should say that the PR body quotes only the re-run in the package worktree, and that any failure there is run again on `jazzy` before the merge (`e699a42`) in the same environment and reported as pre-existing, caused by the import, or environmental. This covers the 11 `marine_simulation` failures, which `build.sh`/`test.sh` install-based runs should settle; no separate step is needed for them beyond that baseline.
+
+### Summary
+
+The plan is sound and its facts check out: clean merge by hash, correct 156 count, correct reading of the three fixes' tests, honest Rolling/Jazzy split, owner decisions presented with risks. Findings 1 and 2 are small additions to step 1 and the PR body that make the hash-keeping and the merge safe; 3 and 4 tidy up the Rolling results. Ready once those are added during implementation.
+
+### Recommended Actions
+
+- [ ] Add the merge-commit-only rule, the no-rebase rule and the post-merge ancestor check to step 1 and the PR body.
+- [ ] Add the clean-tree precondition, `merge --abort` / reset-to-pre-merge recovery, the `HEAD^2` hash check and the tree-diff check to step 1.
+- [ ] Record `test_tide_integration` and `test_copyright` as passing on Rolling before and after the merge; name `launch_test` for the tide test in the Jazzy checklist.
+- [ ] In step 5, quote only package-worktree results and baseline any failure against `e699a42`.
