@@ -107,7 +107,7 @@ command typed last, so type it once yourself first: `~/bin/run_demo.sh` (any cop
 export ROS_DOMAIN_ID=42   # run_demo.sh sets 42 unless DEMO_ROS_DOMAIN_ID (0 to 101) is set, e.g. when two people share a host
 run_demo.sh                # the helper's command; the options below are passed on
 # what it runs, with this computer's files:
-ros2 run marine_simulation demo_manager.py \
+ros2 run marine_simulation demo_manager.py --clean-shm \
     --joysticks $HOME/.config/marine_simulation_demo/joysticks.yaml \
     --layout $HOME/.config/marine_simulation_demo/layout.yaml
 ```
@@ -135,6 +135,7 @@ profiles are in "Demo launch manager" below.
 | `--run-dir DIR` | `$DEMO_RUN_DIR` (`run_demo.sh`: the directory of this run's console log), else a new one under `~/data/logs/demo` | The run directory the bag goes into (made when missing; the bag is a new `bag`, `bag-2`, ... in it). |
 | `--record-config FILE` | `config/demo_record.yaml` | What is recorded. |
 | `--record-min-free-gb GB` | the configuration's `min_free_gb` (5) | Free disk space below which the demo runs without recording. |
+| `--clean-shm` / `--no-clean-shm` | off (`run_demo.sh`: on) | Just before the groups start, run `fastdds shm clean` and remove the empty `/dev/shm/fastrtps_*` files older than 30 s that a killed process leaves (see "When the demo does not come up, or does not stop"). Those files can belong to any ROS process of the same user, on any domain, not only a demo, so this can disturb that work; `run_demo.sh --no-clean-shm` leaves them. |
 | `--hold` | off | `run_demo.sh` only (never reaches the manager): wait for ENTER before the script ends, for a terminal window that closes with it (the desktop icon). |
 | `--profile NAME` | `demo` | `demo`, `headless` (no CAMP, no placement) or `boats`. |
 | `--config FILE` | `config/demo_manager.yaml` | Another manager configuration. |
@@ -1758,10 +1759,14 @@ buoys, beacons, rocks, wrecks of the S-57 cells in `asv_sim/enc`) block the boat
   process on the computer is stuck creating its DDS participant. Cause, seen 2026-10-21: a
   Fast DDS shared-memory port file under `/dev/shm` that an earlier kill left EMPTY
   (`fastrtps_port7011`, 0 bytes); every later participant opens it and waits forever for a
-  header its dead creator never wrote. `demo_manager.py` now cleans this on every start, right
-  after it takes the demo lock (`fastdds shm clean`, then the empty segment files older than
-  30 s; the lock files `*_el`/`*_sl` are empty by design and are kept) and prints one
-  `shared memory: ...` line. By hand, with no demo running:
+  header its dead creator never wrote. `run_demo.sh` starts the manager with `--clean-shm`,
+  which cleans this on every start, after the demo lock is taken and every check has passed
+  (`fastdds shm clean`, then the empty segment files older than 30 s; the lock files
+  `*_el`/`*_sl` are empty by design and are kept) and prints one `shared memory: ...` line.
+  `demo_manager.py` started any other way (by hand, `demo_boats_selftest.py --demo`, the live
+  test) does not clean unless given `--clean-shm`: the demo lock covers only demos, and the
+  files can belong to the same user's other ROS work on any domain. By hand, with no ROS
+  process of yours running:
   `fastdds shm clean; find /dev/shm -maxdepth 1 -name 'fastrtps_*' -size 0 ! -name '*_el' ! -name '*_sl' -delete`.
 - **The demo does not stop, and a new start says another demo is running.** With the
   navigation stack on, nav2's containers ignore SIGINT and SIGTERM under load, so launch
@@ -1805,7 +1810,7 @@ how the demo uses it.
 ```bash
 export ROS_DOMAIN_ID=...                 # a private one
 run_demo.sh                                                     # the helper's command
-ros2 run marine_simulation demo_manager.py --layout my_layout.yaml   # the same, by hand
+ros2 run marine_simulation demo_manager.py --clean-shm --layout my_layout.yaml   # the same, by hand
 ros2 run marine_simulation demo_manager.py --profile headless   # no CAMP, no window placement
 ros2 run marine_simulation demo_manager.py --boats bluefin,clownfish --no-joysticks --no-layout
 ros2 run launch_manager_proto launch_manager_proto status       # what is it doing?

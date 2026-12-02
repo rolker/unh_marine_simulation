@@ -47,7 +47,9 @@ directory, ``~/data/logs/demo/<YYYYMMDD-HHMMSS>/bag`` (``$DEMO_LOG_ROOT`` instea
 and passes it as ``$DEMO_RUN_DIR``). ``--no-record`` switches it off. With less free disk than
 the configuration's ``min_free_gb`` the demo runs without recording. Nothing here deletes or
 overwrites anything under the log root.
-``scripts/run_demo.sh`` is the helper's command; it finds this machine's files and calls this.
+``scripts/run_demo.sh`` is the helper's command; it finds this machine's files and calls this,
+with ``--clean-shm``: clear what killed Fast DDS participants left in ``/dev/shm`` before the
+groups start (off by default, since those files can be the same user's other ROS work).
 
 Everything that would make the display wrong is refused before anything starts, with the
 reason, as ``THE DEMO DID NOT START: ...`` and exit status 2: another demo running, a CAMP
@@ -407,6 +409,13 @@ def build_parser() -> argparse.ArgumentParser:
                         help='import the shipped rqt perspective again (Survey Coverage and one '
                              'Ping Profile per boat), replacing the one rqt stored (a first '
                              'start); otherwise rqt comes back as it was closed')
+    parser.add_argument('--clean-shm', action=argparse.BooleanOptionalAction, default=False,
+                        help='just before the groups start, run "fastdds shm clean" and remove '
+                             'every empty /dev/shm/fastrtps_* file older than 30 s (not the '
+                             '_el/_sl locks), which would stall every new participant on this '
+                             'computer. These files can belong to any ROS process of this user, '
+                             'on any domain and not only a demo, so this can disturb your other '
+                             'ROS work; off unless given (run_demo.sh gives it)')
     parser.add_argument('launch_args', nargs='*', metavar='name:=value',
                         help='more arguments of the boats launch (demo_boats_launch.py), '
                              'for example tide_speed_factor:=1; the ones the options above '
@@ -520,11 +529,14 @@ def main(argv: List[str] = None) -> int:
             node_environment = {demo_support.SUPER_CLIENT_VARIABLE: 'TRUE'}
             # a super client exported in the caller's shell must not reach the groups either
             os.environ.pop(demo_support.SUPER_CLIENT_VARIABLE, None)
-        # The lock is ours and every check has passed: no other demo is starting or
-        # stopping on this computer, so what dead participants left in shared memory is
-        # nobody's but ours to clear (a stale empty port file stalls every new participant
-        # on the host, see clean_shared_memory). Just before the groups start.
-        print(demo_support.clean_shared_memory(), file=sys.stderr)
+        # Only with --clean-shm (run_demo.sh passes it): a stale empty port file stalls every
+        # new participant on the host, see clean_shared_memory. The lock is ours and every
+        # check has passed, so no other demo is starting or stopping, but the lock is per home
+        # directory and covers demos only: the files under /dev/shm can belong to any ROS
+        # process of this user, on any domain (and the sticky /dev/shm keeps other users'
+        # files out of reach). Just before the groups start.
+        if args.clean_shm:
+            print(demo_support.clean_shared_memory(), file=sys.stderr)
         return run_manager(spec, node_environment)
     finally:
         shutil.rmtree(state_dir, ignore_errors=True)

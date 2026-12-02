@@ -17,6 +17,11 @@
 # private ROS domain (42, or $DEMO_ROS_DOMAIN_ID). When something is missing it says what,
 # in plain words, and starts nothing. Closing the map window stops everything.
 #
+# The manager is started with --clean-shm: just before the groups start it runs
+# `fastdds shm clean` and removes empty /dev/shm/fastrtps_* files older than 30 s, which a
+# killed process leaves and which stall every new ROS process on the computer. Those files
+# can belong to this user's other ROS work too (any domain); --no-clean-shm leaves them.
+#
 # Options after the script name go to demo_manager.py (--help lists them), and so do extra
 # boats-launch arguments in the launch form, e.g. tide_speed_factor:=1 (checked there). The
 # ones that name this machine's files (--joysticks FILE, --layout FILE, --target FILE)
@@ -239,6 +244,10 @@ display=1
 
 args=()
 if [ "$want_help" -ne 0 ]; then
+    # The demo clears what killed Fast DDS participants left in /dev/shm before its groups
+    # start (the manager's --clean-shm, off by default there). First, so a --no-clean-shm
+    # given to this script comes later and wins.
+    args+=(--clean-shm)
     if [ "$no_joysticks" -ne 0 ]; then
         if [ -n "$given_joysticks" ]; then
             [ -f "$given_joysticks" ] || die "the joystick file $given_joysticks is missing."

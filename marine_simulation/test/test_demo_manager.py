@@ -691,9 +691,25 @@ def test_the_shared_memory_is_cleaned_after_the_lock_and_before_the_manager(
                                                              real_run(spec, node_environment))[1])
     monkeypatch.setattr(demo_support, 'clean_shared_memory',
                         lambda: (order.append('clean'), 'shared memory: cleaned (test)')[1])
-    assert demo_manager.main(['--no-joysticks']) == 0
+    assert demo_manager.main(['--no-joysticks', '--clean-shm']) == 0
     assert order == ['clean', 'manager']
     assert 'shared memory: cleaned (test)' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('argv, expected', [
+    ([], False),                                  # the default leaves /dev/shm alone
+    (['--clean-shm'], True),
+    (['--no-clean-shm'], False),
+    (['--clean-shm', '--no-clean-shm'], False),   # the last one wins (run_demo.sh's undo)
+])
+def test_the_shared_memory_is_cleaned_only_with_clean_shm(run_manager_spy, monkeypatch, argv,
+                                                          expected):
+    cleaned = []
+    monkeypatch.setattr(demo_support, 'clean_shared_memory',
+                        lambda: (cleaned.append(1), 'shared memory: (test)')[1])
+    assert demo_manager.main(['--no-joysticks'] + argv) == 0
+    assert len(run_manager_spy) == 1                # the demo started either way
+    assert cleaned == ([1] if expected else [])
 
 
 def test_a_refused_start_cleans_nothing(monkeypatch, tmp_path, held_locks):
@@ -702,10 +718,10 @@ def test_a_refused_start_cleans_nothing(monkeypatch, tmp_path, held_locks):
     monkeypatch.setattr(demo_support, 'clean_shared_memory', lambda: cleaned.append(1))
     proc = _other_process_holding(_lock_path(tmp_path))
     try:
-        assert demo_manager.main(['--no-joysticks']) == 2          # the lock is held
+        assert demo_manager.main(['--no-joysticks', '--clean-shm']) == 2   # the lock is held
     finally:
         _release(proc)
-    assert demo_manager.main(['--profile', 'nope']) == 2             # refused later
+    assert demo_manager.main(['--profile', 'nope', '--clean-shm']) == 2   # refused later
     assert cleaned == []
 
 

@@ -99,9 +99,22 @@ def test_it_starts_the_manager_with_this_machines_files_on_a_private_domain(mach
     assert result.returncode == 0, result.stderr
     domain, *args = _record(machine)
     assert domain == '42'
-    assert args == ['--joysticks', '%s/config/joysticks.yaml' % machine,
+    assert args == ['--clean-shm', '--joysticks', '%s/config/joysticks.yaml' % machine,
                     '--layout', '%s/config/layout.yaml' % machine]
     assert 'close the map window' in result.stdout
+
+
+def test_the_demo_cleans_shared_memory_unless_told_not_to(machine):
+    """The manager cleans /dev/shm only when asked; the demo asks, and the caller can undo it."""
+    _files(machine, 'joysticks.yaml', 'layout.yaml')
+    assert _run(machine).returncode == 0
+    assert _record(machine)[1] == '--clean-shm'
+    assert _run(machine, '--no-clean-shm').returncode == 0
+    args = _record(machine)[1:]
+    # both reach the manager, the caller's last: argparse keeps the last one
+    assert args.index('--clean-shm') < args.index('--no-clean-shm')
+    assert _run(machine, '--help').returncode == 0
+    assert '--clean-shm' not in _record(machine)
 
 
 def test_it_does_not_launch_through_ros2_or_the_old_launch_file(machine):
@@ -176,7 +189,7 @@ def test_a_machine_file_is_not_needed_when_its_part_is_switched_off(machine):
     result = _run(machine, '--no-joysticks', '--no-layout')
     assert result.returncode == 0, result.stderr
     args = _record(machine)[1:]
-    assert args == ['--no-joysticks', '--no-layout']
+    assert args == ['--clean-shm', '--no-joysticks', '--no-layout']
     assert not (machine / 'record.check').exists()  # nothing to check without a layout
 
 
@@ -209,7 +222,7 @@ def test_the_headless_profile_needs_no_layout_file_and_passes_nothing_for_it(mac
     result = _run(machine, '--profile', 'headless')
     assert result.returncode == 0, result.stderr
     args = _record(machine)[1:]
-    assert args == ['--joysticks', '%s/config/joysticks.yaml' % machine,
+    assert args == ['--clean-shm', '--joysticks', '%s/config/joysticks.yaml' % machine,
                     '--profile', 'headless']
     assert not (machine / 'record.check').exists()
 
@@ -279,7 +292,7 @@ def test_files_given_on_the_command_line_replace_the_default_ones(machine):
     assert result.returncode == 0, result.stderr  # no default files exist at all
     assert (machine / 'record.check').read_text().split() == ['--check', '--layout', str(other)]
     args = _record(machine)[1:]
-    assert args == ['--layout', str(other), '--joysticks', str(other)]
+    assert args == ['--clean-shm', '--layout', str(other), '--joysticks', str(other)]
 
 
 def test_a_layout_or_joystick_file_given_on_the_command_line_must_exist(machine):
@@ -328,7 +341,8 @@ def test_equals_forms_of_the_options_are_read_like_the_separate_forms(machine):
     _files(machine, 'joysticks.yaml')
     result = _run(machine, '--profile=headless', '--target=%s/t.json' % machine)
     assert result.returncode == 0, result.stderr   # no layout needed, no CAMP check
-    assert _record(machine)[1:] == ['--joysticks', '%s/config/joysticks.yaml' % machine,
+    assert _record(machine)[1:] == ['--clean-shm',
+                                    '--joysticks', '%s/config/joysticks.yaml' % machine,
                                     '--profile', 'headless', '--target', '%s/t.json' % machine]
 
 
