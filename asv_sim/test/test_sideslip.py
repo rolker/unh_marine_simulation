@@ -21,8 +21,8 @@ import types
 from asv_sim import collision
 from asv_sim import dynamics
 from asv_sim import model
-from asv_sim.platform import enu_to_body
-from asv_sim.platform import Platform
+from asv_sim.sim_platform import enu_to_body
+from asv_sim.sim_platform import Platform
 import pytest
 import rclpy
 import rclpy.node

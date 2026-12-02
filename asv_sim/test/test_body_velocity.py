@@ -2,7 +2,7 @@
 
 import math
 
-from asv_sim.platform import enu_to_body
+from asv_sim.sim_platform import enu_to_body
 import pytest
 
 
