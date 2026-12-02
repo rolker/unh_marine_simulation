@@ -473,7 +473,6 @@ out = sys.argv[sys.argv.index('--output') + 1]
 os.mkdir(out)
 log = open(os.path.join(out, 'fake.log'), 'a', buffering=1)
 log.write('started sid=%d pgid=%d\n' % (os.getsid(0), os.getpgid(0)))
-log.write('hup=%s\n' % (signal.getsignal(signal.SIGHUP) == signal.SIG_IGN))
 def stop(signum, frame):
     log.write('got %s\n' % signal.Signals(signum).name)
     time.sleep(float(os.environ.get('FAKE_CLOSE_S', '0.3')))
@@ -481,6 +480,7 @@ def stop(signum, frame):
     sys.exit(0)
 signal.signal(signal.SIGINT, stop)
 signal.signal(signal.SIGTERM, stop)
+log.write('hup=%s\n' % (signal.getsignal(signal.SIGHUP) == signal.SIG_IGN))
 while True:
     time.sleep(0.05)
 """
