@@ -429,3 +429,19 @@ The host's decisions stand. The z-velocity point is a proposed issue. The three 
 
 ### Findings
 - [ ] No issues found. LGTM.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-02 12:02 -05:00
+**By**: Claude Code Agent (claude-fable-5-2)
+**Decided-by**: host (round 2 of the pre-push review approved the branch with no must-fix and no new suggestion)
+**After**: publish
+**Decision**: publish
+
+The branch is pushed and a pull request to `jazzy` opened. Nothing on it has been built or run on Jazzy: this machine has ROS 2 Rolling only, and every result in the timeline is a Rolling result.
+
+By the owner's division of work of 2026-12-02, the pull request is then built, tested and merged by an agent on his Jazzy machine. Before that handover the branch stays with this machine for one thing: his two decisions (`demo_costmap.py`; `clean_shared_memory`), each applied as a follow-up commit if it changes code. After the handover this machine does not push to the branch again.
+
+Outside reviewers: Codex ran in both rounds (round 1 on the five risk areas after the whole diff exceeded its size limit, round 2 on the fix diff); Gemini failed in round 1 for the fourth time that week (headless mode denied a tool call) and was not asked in round 2.
+
+Still open for the owner: the review's three proposed issues, the fix pass's proposed issue (the body-frame velocity's z component), the Implementation entry's proposed issues, and whether this merges before unh_marine_navigation#117's last part.
