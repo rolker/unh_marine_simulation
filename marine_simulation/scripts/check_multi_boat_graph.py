@@ -189,7 +189,8 @@ class GraphSampler:
         return result
 
 
-def run_checks(sampler: GraphSampler, boats: Sequence[str], tf_seconds: float) -> List[str]:
+def run_checks(sampler: GraphSampler, boats: Sequence[str], tf_seconds: float,
+               shared_topics: Iterable[str] = SHARED_TOPICS) -> List[str]:
     """Spin the sampler for ``tf_seconds`` and return the problems found."""
     import rclpy
     deadline = time.monotonic() + tf_seconds
@@ -201,7 +202,7 @@ def run_checks(sampler: GraphSampler, boats: Sequence[str], tf_seconds: float) -
     for child, parents in multi_parent_frames(sampler.edges).items():
         problems.append('TF frame %s has several parents: %s'
                         % (child, ', '.join(sorted(parents))))
-    problems.extend(cross_boat_publishers(sampler.publishers(), boats))
+    problems.extend(cross_boat_publishers(sampler.publishers(), boats, shared_topics))
     return problems
 
 

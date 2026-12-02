@@ -40,6 +40,13 @@ with the window and map view it saved when it last closed; ``--camp-fresh`` disc
 start (the fitted view is only the default of a first start). rqt is imported from the shipped
 perspective file on a first start and with ``--rqt-fresh``, and comes back as it was after.
 ``ros2 run launch_manager_proto launch_manager_proto status`` shows what it is doing.
+
+Every run is recorded (the ``record`` group, ``config/demo_record.yaml``) into a new run
+directory, ``~/data/logs/demo/<YYYYMMDD-HHMMSS>/bag`` (``$DEMO_LOG_ROOT`` instead of
+``~/data/logs/demo``; ``run_demo.sh`` makes the run directory, writes its ``console.log`` there
+and passes it as ``$DEMO_RUN_DIR``). ``--no-record`` switches it off. With less free disk than
+the configuration's ``min_free_gb`` the demo runs without recording. Nothing here deletes or
+overwrites anything under the log root.
 ``scripts/run_demo.sh`` is the helper's command; it finds this machine's files and calls this.
 
 Everything that would make the display wrong is refused before anything starts, with the
@@ -57,11 +64,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Dict, List, Sequence
+from typing import Dict, List, Sequence, Tuple
 
 from ament_index_python.packages import get_package_share_directory, PackageNotFoundError
 from launch_manager_proto.config import ArgumentSpec
 from marine_simulation import demo_nav
+from marine_simulation import demo_record
 from marine_simulation import demo_support
 from marine_simulation import roster
 import yaml
@@ -69,7 +77,8 @@ import yaml
 # Lifecycle nodes each boat runs (counted from a live run of demo_boats_launch.py). The
 # manager calls the boats READY only once it has seen this many per boat, so a node that
 # never appeared is reported ("N of M expected lifecycle nodes seen") instead of ignored.
-MIN_LIFECYCLE_NODES_PER_BOAT = 9
+# The CUBE is not per boat (the cube group runs the one for all of them).
+MIN_LIFECYCLE_NODES_PER_BOAT = 8
 
 
 def boats_regex(names: Sequence[str]) -> str:
@@ -85,10 +94,10 @@ def scorer_template_path() -> str:
 
 def scorer_parameters(boats: Sequence, template: dict = None) -> dict:
     """
-    Return the coverage_assessment parameters scoring these boats' CUBE grids.
+    Return the coverage_assessment parameters scoring the one fused CUBE grid.
 
-    The scorer's ``map_frame`` is the first boat's map frame (the boats publish
-    ``earth -> <boat>/map``, never a plain ``map``) and its tide frames are that boat's too.
+    The scorer's ``map_frame`` is the grid's fixed ``demo_survey`` frame (``demo_cube``);
+    its tide frames are the first boat's (every boat sees the same simulated tide).
     """
     if template is None:
         with open(scorer_template_path()) as f:
@@ -131,6 +140,75 @@ def apply_discovery_server(spec, enabled: bool) -> None:
         group.follows = [g for g in group.follows if g != 'discovery']
 
 
+def apply_nav_map(spec, enable_nav: bool) -> None:
+    """
+    Keep the ``nav_map`` group (the costmaps' shared map server) only with ``--nav``.
+
+    The configuration lists it in every profile and makes ``boats`` require it, so with
+    nav the map is latched before the costmaps subscribe; without nav there are no
+    costmaps, so the group and the requirement go, as ``apply_discovery_server`` does.
+    """
+    if enable_nav:
+        return
+    for name, members in spec.profiles.items():
+        spec.profiles[name] = [g for g in members if g != 'nav_map']
+    spec.groups.pop('nav_map', None)
+    for group in spec.groups.values():
+        group.requires = [g for g in group.requires if g != 'nav_map']
+        group.follows = [g for g in group.follows if g != 'nav_map']
+
+
+def default_record_config(share: str) -> str:
+    """Return the installed recording configuration (what is recorded)."""
+    return os.path.join(share, 'config', 'demo_record.yaml')
+
+
+def drop_group(spec, name: str) -> None:
+    """Take ``name`` out of every profile (the group stays defined, and is never started)."""
+    for profile, members in spec.profiles.items():
+        spec.profiles[profile] = [g for g in members if g != name]
+
+
+def prepare_recording(enabled: bool, run_dir: str, config_path: str, environ,
+                      min_free_gb: float = None, usage=None) -> Tuple[str, List[str]]:
+    """
+    Return the run directory to record into (``''``: no recording) and the lines to print.
+
+    ``run_dir`` (``--run-dir`` or ``$DEMO_RUN_DIR``, which ``run_demo.sh`` sets to the
+    directory holding this run's console log) is used when given and created when missing;
+    otherwise a new one is made under the log root. A run directory is never chosen by
+    reusing an old one, and the bag inside it is a name not yet taken (``demo_record``).
+    Not recording is never an error: the reason is printed and the demo starts.
+    """
+    if not enabled:
+        return '', ['Recording is off (--no-record).']
+    try:
+        config = demo_record.load_config(config_path)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        return '', ['WARNING: NOT RECORDING: the recording configuration: %s' % error]
+    threshold = config['min_free_gb'] if min_free_gb is None else min_free_gb
+    root = demo_record.log_root(environ)
+    where = run_dir or root
+    kwargs = {'usage': usage} if usage else {}
+    try:
+        ok, line = demo_record.check_free_space(where, threshold, **kwargs)
+    except OSError as error:
+        return '', ['WARNING: NOT RECORDING: cannot measure the free disk space of %s: %s'
+                    % (where, error)]
+    if not ok:
+        return '', ['WARNING: ' + line]
+    try:
+        if run_dir:
+            run_dir = os.path.abspath(os.path.expanduser(run_dir))
+            os.makedirs(run_dir, exist_ok=True)
+        else:
+            run_dir = demo_record.new_run_dir(root)
+    except OSError as error:
+        return '', ['WARNING: NOT RECORDING: cannot make the run directory: %s' % error]
+    return run_dir, [line[0].upper() + line[1:],
+                     'Recording into %s' % os.path.join(run_dir, demo_record.BAG_NAME)]
+
+
 def discovery_environment(enabled: bool, environ) -> Dict[str, str]:
     """
     Return the ROS environment of this demo's discovery: ``{}`` for plain peer-to-peer.
@@ -151,9 +229,15 @@ def substitutions(names: Sequence[str], boats_argument: str, enable_joysticks: b
                   layout_config: str, target_file: str,
                   camp_fresh: bool = False, rqt_fresh: bool = False,
                   enable_nav: bool = False, enable_watchdog: bool = True,
-                  discovery_port: int = 0) -> Dict[str, str]:
+                  discovery_port: int = 0, enable_ais: bool = True,
+                  enable_auto_reset: bool = True,
+                  record_run_dir: str = '', record_config: str = '',
+                  record_min_free_gb: str = '') -> Dict[str, str]:
     """Return the values for the ``${placeholders}`` of ``demo_manager.yaml``."""
     return {
+        'record_run_dir': record_run_dir,
+        'record_config': record_config,
+        'record_min_free_gb': record_min_free_gb,
         'discovery_port': str(discovery_port),
         'boats': boats_argument,
         'boats_regex': boats_regex(names),
@@ -163,6 +247,8 @@ def substitutions(names: Sequence[str], boats_argument: str, enable_joysticks: b
         'boats_exclude': demo_nav.nav_exclude_regex(names),
         'enable_nav': 'true' if enable_nav else 'false',
         'enable_watchdog': 'true' if enable_watchdog else 'false',
+        'enable_ais': 'true' if enable_ais else 'false',
+        'enable_auto_reset': 'true' if enable_auto_reset else 'false',
         'enable_joysticks': 'true' if enable_joysticks else 'false',
         'scorer_params': scorer_params,
         'roster_file': roster_file,
@@ -273,6 +359,33 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--watchdog', action=argparse.BooleanOptionalAction, default=True,
                         help='with --nav, run the joystick watchdog on every boat (an idle or '
                              'pad-less boat surveys its section); on unless --no-watchdog')
+    parser.add_argument('--ais', action=argparse.BooleanOptionalAction, default=True,
+                        help='with --nav, every boat sees the others as simulated AIS targets '
+                             'in its costmaps, which its planned transits go around (not its '
+                             'survey lines; scripts/demo_ais.py, the ais_layer of demo_nav); '
+                             'on unless --no-ais')
+    parser.add_argument('--auto-reset', action=argparse.BooleanOptionalAction, default=True,
+                        help='with --nav and the watchdog, reset the demo by itself (the tide '
+                             "panel's Reset: boats to their starts, grid and score cleared) "
+                             'once the survey covers 70 % of the target area and every boat has '
+                             'been autonomous for 30 s, at most every 120 s '
+                             '(scripts/demo_auto_reset.py; the numbers are '
+                             'config/demo_params.yaml, or auto_reset_coverage_threshold:=, '
+                             'auto_reset_hold_s:=, auto_reset_min_interval_s:=); on unless '
+                             '--no-auto-reset')
+    parser.add_argument('--record', action=argparse.BooleanOptionalAction, default=True,
+                        help='record the small topics of the run (pads, modes, poses, commands, '
+                             'mission status, node logs; config/demo_record.yaml) into '
+                             '~/data/logs/demo/<date-time>/bag; on unless --no-record')
+    parser.add_argument('--run-dir', type=non_empty, metavar='DIR',
+                        help="this run's directory, made when missing (default: "
+                             '$DEMO_RUN_DIR, which run_demo.sh sets beside the console log, '
+                             'else a new one under $DEMO_LOG_ROOT or ~/data/logs/demo)')
+    parser.add_argument('--record-config', type=non_empty, metavar='FILE',
+                        help='what to record (default: the installed demo_record.yaml)')
+    parser.add_argument('--record-min-free-gb', type=float, metavar='GB',
+                        help='free disk space below which the demo runs without recording '
+                             "(default: the recording configuration's min_free_gb)")
     parser.add_argument('--joysticks', type=non_empty, metavar='FILE',
                         help="this computer's gamepad bindings (default: the installed example)")
     layout = parser.add_mutually_exclusive_group()
@@ -280,6 +393,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="this computer's window layout (default: the installed example)")
     layout.add_argument('--no-layout', action='store_true',
                         help='do not move the windows')
+    parser.add_argument('--no-keeper', action='store_true',
+                        help='do not reset a boat that strays off the map to its start '
+                             '(demo_boat_keeper.py; the keeper allows the target area plus '
+                             'margin_m:= metres, 400 by default)')
     parser.add_argument('--target', type=non_empty, metavar='FILE',
                         help='saved CAMP file holding the target survey area (default: the '
                              'installed demo polygon); CAMP opens it and the scorer uses it')
@@ -317,6 +434,8 @@ def main(argv: List[str] = None) -> int:
         args.layout or os.path.join(share, 'config', 'demo_layout.yaml')))
     target = os.path.abspath(os.path.expanduser(
         args.target or os.path.join(share, 'config', 'demo_target_polygon_camp.json')))
+    record_config = os.path.abspath(os.path.expanduser(
+        args.record_config or default_record_config(share)))
     try:
         discovery_env = discovery_environment(args.discovery_server, os.environ)
         discovery_port = demo_support.discovery_server_port(
@@ -345,11 +464,15 @@ def main(argv: List[str] = None) -> int:
                 args.config or os.path.join(share, 'config', 'demo_manager.yaml'),
                 substitutions(names, args.boats, not args.no_joysticks, scorer_path,
                               roster_file, joysticks, layout, target, args.camp_fresh,
-                              args.rqt_fresh, args.nav, args.watchdog, discovery_port))
+                              args.rqt_fresh, args.nav, args.watchdog, discovery_port,
+                              args.ais, args.auto_reset, record_config=record_config,
+                              record_min_free_gb=('' if args.record_min_free_gb is None
+                                                  else repr(args.record_min_free_gb))))
         except ConfigError as error:
             print('configuration error:\n%s' % error, file=sys.stderr)
             return 2
         apply_discovery_server(spec, args.discovery_server)
+        apply_nav_map(spec, args.nav)
         try:
             extra = boats_launch_arguments(spec, args.launch_args)
         except ValueError as error:
@@ -366,6 +489,8 @@ def main(argv: List[str] = None) -> int:
         if args.no_layout:
             for name, members in spec.profiles.items():
                 spec.profiles[name] = [g for g in members if g != 'layout']
+        if args.no_keeper:
+            drop_group(spec, 'keeper')
         try:
             preflight(spec.profiles[spec.default_profile], not args.no_joysticks, joysticks,
                       layout, target)
@@ -375,6 +500,19 @@ def main(argv: List[str] = None) -> int:
         except ValueError as error:
             print('THE DEMO DID NOT START: %s' % error, file=sys.stderr)
             return 2
+        if 'record' in spec.groups and 'record' in spec.profiles[spec.default_profile]:
+            run_dir, lines = prepare_recording(
+                args.record, args.run_dir or os.environ.get(demo_record.RUN_DIR_VARIABLE, ''),
+                record_config, os.environ, args.record_min_free_gb)
+            for line in lines:
+                print(line, file=sys.stderr)
+            if run_dir:
+                spec.groups['record'].arguments['run_dir'] = ArgumentSpec(
+                    'run_dir', 'string', run_dir)
+            else:
+                drop_group(spec, 'record')
+        else:
+            drop_group(spec, 'record')
         # every group inherits the server; only the manager's own node is a super client
         os.environ.update(discovery_env)
         node_environment = None
@@ -382,6 +520,11 @@ def main(argv: List[str] = None) -> int:
             node_environment = {demo_support.SUPER_CLIENT_VARIABLE: 'TRUE'}
             # a super client exported in the caller's shell must not reach the groups either
             os.environ.pop(demo_support.SUPER_CLIENT_VARIABLE, None)
+        # The lock is ours and every check has passed: no other demo is starting or
+        # stopping on this computer, so what dead participants left in shared memory is
+        # nobody's but ours to clear (a stale empty port file stalls every new participant
+        # on the host, see clean_shared_memory). Just before the groups start.
+        print(demo_support.clean_shared_memory(), file=sys.stderr)
         return run_manager(spec, node_environment)
     finally:
         shutil.rmtree(state_dir, ignore_errors=True)

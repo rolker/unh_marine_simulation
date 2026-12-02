@@ -59,8 +59,9 @@ class Model:
         node.declare_parameter(
             self.ns('bucket_efficiency'), 0.2,
             ParameterDescriptor(
-                description='For jet drive with reverse bucket, how '
-                'much reverse thrust relative to forward'))
+                description='Reverse thrust as a fraction of forward: '
+                'the jet bucket, or for a prop the reversed wash is '
+                'scaled so the thrust at rest is this fraction'))
         node.declare_parameter(
             self.ns('bucket_change_rate'), 0.5,
             ParameterDescriptor(
@@ -103,6 +104,126 @@ class Model:
             self.ns('rudder_coefficient'), 0.25,
             ParameterDescriptor(
                 description='Expresses rudder efficiency'))
+        # Attitude from the boat's own driving (issue #87 arcade feel, but
+        # physics-shaped): heel in a turn from the apparent-gravity angle of
+        # the lateral acceleration, trim from the surge acceleration and the
+        # speed. All default to 0 = off, so every existing model is unchanged.
+        node.declare_parameter(
+            self.ns('heel_factor'), 0.0,
+            ParameterDescriptor(
+                description='Roll in a turn as a fraction of the apparent-'
+                'gravity angle atan2(speed * yaw_rate, g); 0 = no heel (the '
+                'historical behaviour), 1 = the boat banks like a level '
+                'turn. Added to the wave roll.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=10.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('heel_sign'), 1.0,
+            ParameterDescriptor(
+                description='+1: the boat leans INTO the turn (a planing '
+                'hull, starboard side down in a turn to starboard); -1: '
+                'it leans outward (a displacement hull). Only +1 and -1 '
+                'are accepted.'))
+        node.declare_parameter(
+            self.ns('heel_time_constant'), 0.5,
+            ParameterDescriptor(
+                description='Seconds the heel takes to follow its target '
+                '(first-order lag, integrated implicitly; 0 = at once).',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=60.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('max_heel'), 45.0,
+            ParameterDescriptor(
+                description='Largest heel in degrees, either way, the '
+                'target is clamped to.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=90.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('trim_factor'), 0.0,
+            ParameterDescriptor(
+                description='Pitch under throttle as a fraction of '
+                'atan2(surge acceleration, g): bow up while accelerating, '
+                'bow down while braking; 0 = none. Added to the wave '
+                'pitch.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=10.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('running_trim_deg'), 0.0,
+            ParameterDescriptor(
+                description='Bow-up trim in degrees at max_speed, scaled '
+                'by (speed / max_speed)^2; negative trims the bow down.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=-45.0, to_value=45.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('trim_time_constant'), 0.5,
+            ParameterDescriptor(
+                description='Seconds the trim takes to follow its target '
+                '(first-order lag, integrated implicitly; 0 = at once).',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=60.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('max_trim'), 20.0,
+            ParameterDescriptor(
+                description='Largest trim in degrees, either way, the '
+                'target is clamped to.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=60.0, step=0.0)]))
+        # Sideslip: a hull turns by running at a drift angle, and its side
+        # force is limited, so a turn harder than that limit skids (the bow
+        # turns, the path cannot follow, the drift costs speed). Both 0 = off:
+        # the velocity stays on the heading, every existing model unchanged.
+        node.declare_parameter(
+            self.ns('max_lateral_acceleration'), 0.0,
+            ParameterDescriptor(
+                description='Largest hull side force per unit mass in m/s^2: '
+                'the path curves at most this / speed radians per second. A '
+                'turn of the bow faster than that becomes drift (sway), which '
+                'the hull takes back at the same rate when the turn eases. '
+                '0 = no sideslip (the velocity is always along the heading, '
+                'the historical behaviour).',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=1000.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('drift_drag_coefficient'), 0.0,
+            ParameterDescriptor(
+                description='Drag of a drifting hull, in 1/s: an extra '
+                'deceleration of drift_drag_coefficient * |sin(drift)| * '
+                'speed along the velocity, so a skid sheds speed. 0 = none. '
+                'Only acts while max_lateral_acceleration > 0.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=100.0, step=0.0)]))
+        # Yaw of the prop drive: a first-order Nomoto model, T * dr/dt + r =
+        # the rudder law's rate, with T = nomoto_length / max(water speed over
+        # the rudder, nomoto_min_speed), capped at nomoto_max_time_constant.
+        # nomoto_length 0 = off: the rate is the rudder law's at once, every
+        # existing model unchanged. The jet drive has its own moment model.
+        node.declare_parameter(
+            self.ns('nomoto_length'), 0.0,
+            ParameterDescriptor(
+                description='Prop drive yaw lag (Nomoto model) in metres: the '
+                'yaw rate follows the rudder law with the time constant T = '
+                'nomoto_length / max(water speed over the rudder, '
+                'nomoto_min_speed), so it settles faster the faster the boat '
+                'goes; the steady turn is unchanged. 0 = no lag (the '
+                'historical behaviour: the rate is reached as soon as the '
+                'rudder is). Ignored by the jet drive.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=1000.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('nomoto_min_speed'), 1.0,
+            ParameterDescriptor(
+                description='Floor in m/s on the speed in the Nomoto time '
+                'constant, so T stays bounded (nomoto_length / this) at '
+                'rest. Must be > 0.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.01, to_value=1000.0, step=0.0)]))
+        node.declare_parameter(
+            self.ns('nomoto_max_time_constant'), 0.0,
+            ParameterDescriptor(
+                description='Longest Nomoto time constant in seconds; 0 = '
+                'no cap (nomoto_length / nomoto_min_speed is the longest).',
+                floating_point_range=[FloatingPointRange(
+                    from_value=0.0, to_value=600.0, step=0.0)]))
         node.declare_parameter(
             self.ns('yaw_inertia_coefficient'), 1.0,
             ParameterDescriptor(
@@ -127,6 +248,22 @@ class Model:
             ParameterDescriptor(
                 description='Noise applied to calculated drag, '
                 'gauss(drag*noise)'))
+        node.declare_parameter(
+            self.ns('drag_exponent'), 3.0,
+            ParameterDescriptor(
+                description='Hull drag is drag_coefficient * |v|^n with '
+                'this n, sign-preserving; the coefficient is derived so '
+                'thrust and drag balance at max_speed whatever n is. 3 '
+                'is the historical cubic law; 1 (linear) gives one time '
+                'constant, max_speed * mass / max_force, to both the '
+                'launch and the coast-down, for an arcade boat that '
+                'slows when the stick is released. 1 to 4: below 1 the '
+                'drag force is not increasing in the speed and the '
+                'implicit step has no unique root; above 4 the coast '
+                'is slower than the cubic law already makes it and '
+                'v^n overflows sooner.',
+                floating_point_range=[FloatingPointRange(
+                    from_value=1.0, to_value=4.0, step=0.0)]))
 
         node.declare_parameter(
             self.ns('max_step'), 0.1,
@@ -182,6 +319,49 @@ class Model:
         if not self.parameters_ready:
             return SetParametersResult(successful=True)
         values = {p.name: p.value for p in parameters}
+        sign = values.get(self.ns('heel_sign'), 1.0)
+        if not (isinstance(sign, (int, float)) and not isinstance(sign, bool)
+                and sign in (1.0, -1.0)):
+            return SetParametersResult(
+                successful=False,
+                reason='models.{}: heel_sign must be 1.0 (into the turn) '
+                'or -1.0 (outward), got {!r}'.format(self.name, sign))
+        for key in ('heel_factor', 'heel_time_constant', 'max_heel',
+                    'trim_factor', 'running_trim_deg', 'trim_time_constant',
+                    'max_trim'):
+            v = values.get(self.ns(key))
+            if v is not None and not (
+                    isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and math.isfinite(v)):
+                return SetParametersResult(
+                    successful=False,
+                    reason='models.{}: {} must be a finite number, got '
+                    '{!r}'.format(self.name, key, v))
+        for key in ('max_lateral_acceleration', 'drift_drag_coefficient',
+                    'nomoto_length', 'nomoto_max_time_constant'):
+            v = values.get(self.ns(key))
+            if v is not None and not (
+                    isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and math.isfinite(v) and v >= 0.0):
+                return SetParametersResult(
+                    successful=False,
+                    reason='models.{}: {} must be a finite number >= 0, got '
+                    '{!r}'.format(self.name, key, v))
+        v = values.get(self.ns('nomoto_min_speed'))
+        if v is not None and not (
+                isinstance(v, (int, float)) and not isinstance(v, bool)
+                and math.isfinite(v) and v > 0.0):
+            return SetParametersResult(
+                successful=False,
+                reason='models.{}: nomoto_min_speed must be a finite number '
+                '> 0, got {!r}'.format(self.name, v))
+        n = values.get(self.ns('drag_exponent'), 3.0)
+        if not (isinstance(n, (int, float)) and not isinstance(n, bool)
+                and math.isfinite(n) and 1.0 <= n <= 4.0):
+            return SetParametersResult(
+                successful=False,
+                reason='models.{}: drag_exponent must be a finite number '
+                'from 1 to 4, got {!r}'.format(self.name, n))
         length = values.get(self.ns('length'), self.length)
         beam = values.get(self.ns('beam'), self.beam)
         if length < beam:
@@ -246,6 +426,14 @@ class Model:
                 need_update = True
             if param.name == self.ns('yaw_inertia_coefficient'):
                 self.yaw_inertia_coefficient = param.value
+            for key in ('heel_factor', 'heel_sign', 'heel_time_constant',
+                        'max_heel', 'trim_factor', 'running_trim_deg',
+                        'trim_time_constant', 'max_trim',
+                        'max_lateral_acceleration', 'drift_drag_coefficient',
+                        'nomoto_length', 'nomoto_min_speed',
+                        'nomoto_max_time_constant'):
+                if param.name == self.ns(key):
+                    setattr(self, key, float(param.value))
             if param.name == self.ns('thrust_noise'):
                 self.thrust_noise = param.value
                 need_update = True
@@ -254,6 +442,9 @@ class Model:
                 need_update = True
             if param.name == self.ns('drag_noise'):
                 self.drag_noise = param.value
+            if param.name == self.ns('drag_exponent'):
+                self.drag_exponent = param.value
+                need_update = True
                 need_update = True
             if param.name == self.ns('length'):
                 self.length = param.value
@@ -281,7 +472,9 @@ class Model:
 
         self.max_force = self.max_power / self.max_speed
 
-        self.drag_coefficient = self.max_force / (self.max_speed**3)
+        # Balance at top speed for whatever exponent the drag law has.
+        self.drag_coefficient = self.max_force / (
+            self.max_speed**self.drag_exponent)
         self.max_prop_rpm = self.max_rpm * self.gearbox_ratio
 
         if self.propulsion_type == 'prop':

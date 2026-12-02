@@ -90,8 +90,10 @@ def test_every_server_but_manda_coverage_is_loaded_with_its_remappings(stack):
     for node in nodes[:-1]:
         remaps = {(_text(src), _text(dst)) for src, dst in node.remappings or []}
         loaded[_text(node.node_name)] = (_text(node.package), _text(node.node_plugin), remaps)
-    assert loaded == {name: (package, plugin, set(remaps))
-                      for package, plugin, name, remaps in demo_nav.COMPOSED_NODES}
+    expected = {name: (package, plugin, set(remaps))
+                for package, plugin, name, remaps in demo_nav.COMPOSED_NODES}
+    assert loaded == expected
+    assert demo_nav.STATIC_MAP_NODE not in loaded     # the shared map server is not composed
 
 
 def test_the_lifecycle_manager_is_the_last_component_with_the_whole_list(stack):

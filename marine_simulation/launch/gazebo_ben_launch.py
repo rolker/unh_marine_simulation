@@ -27,7 +27,8 @@
 # ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-"""Launch Gazebo Portsmouth Harbor world and spawn BEN.
+"""
+Launch Gazebo Portsmouth Harbor world and spawn BEN.
 
 Starts the Gazebo simulator with the Portsmouth NH Harbor world and
 spawns the BEN model into it. Can be used standalone for visualization

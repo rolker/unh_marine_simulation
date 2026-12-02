@@ -31,8 +31,11 @@
 
 import os
 import pathlib
+import re
+import signal
 import stat
 import subprocess
+import time
 
 import pytest
 
@@ -54,6 +57,7 @@ def machine(tmp_path):
             ' exit 2; fi\n')
     _script(tmp_path / 'demo_manager.py',
             '#!/bin/sh\nprintf "%s\\n" "$ROS_DOMAIN_ID" "$@" > "$RECORD"\n'
+            'printf "%s\\n" "${DEMO_RUN_DIR-<unset>}" > "$RECORD.run_dir"\n'
             'exit "${FAKE_MANAGER_STATUS:-0}"\n')
     config = tmp_path / 'config'
     config.mkdir()
@@ -475,3 +479,220 @@ def test_nothing_about_the_server_is_exported_to_the_callers_shell(machine):
     text = SCRIPT.read_text()
     assert 'export ROS_DISCOVERY_SERVER' not in text.replace('#   export', '')
     assert 'ROS_SUPER_CLIENT=TRUE' in text
+
+
+# -- the run directory and its console log ------------------------------------------------------
+
+def _root(machine):
+    return machine / 'data' / 'logs' / 'demo'
+
+
+def _logs(machine):
+    return sorted(_root(machine).glob('*/console.log'))
+
+
+def _old_console(machine):
+    return machine / '.local' / 'state' / 'marine_simulation_demo' / 'console'
+
+
+def _run_dir_seen(machine):
+    return (machine / 'record.run_dir').read_text().strip()
+
+
+def _fake_date(machine, stamp):
+    _script(machine / 'bin' / 'date',
+            '#!/bin/sh\nif [ "$1" = +%%Y%%m%%d-%%H%%M%%S ]; then echo %s; exit 0; fi\n'
+            'exec /bin/date "$@"\n' % stamp)
+
+
+def test_everything_printed_goes_to_the_terminal_and_to_a_console_log(machine):
+    _files(machine, 'joysticks.yaml')
+    _script(machine / 'loud_manager.sh',
+            '#!/bin/sh\necho "to stdout"\necho "to stderr" >&2\nexit 4\n')
+    result = _run(machine, DEMO_MANAGER=str(machine / 'loud_manager.sh'))
+    assert result.returncode == 4                       # the manager's, not tee's
+    (log,) = _logs(machine)
+    assert result.stdout.splitlines()[0] == 'Console log: %s' % log
+    assert 'to stdout' in result.stdout and 'to stdout' not in result.stderr
+    assert 'to stderr' in result.stderr and 'to stderr' not in result.stdout
+    text = log.read_text()
+    for line in ('Console log: %s' % log, 'Starting the demo', 'to stdout', 'to stderr'):
+        assert line in text
+
+
+def test_the_console_log_is_in_a_new_run_directory_under_data_logs_demo(machine):
+    _files(machine, 'joysticks.yaml')
+    _fake_date(machine, '20261023-093005')
+    assert _run(machine).returncode == 0
+    (log,) = _logs(machine)
+    assert log == _root(machine) / '20261023-093005' / 'console.log'
+    assert not _old_console(machine).exists()           # the old place is not written to
+
+
+def test_the_free_disk_space_is_printed_at_the_start(machine):
+    _files(machine, 'joysticks.yaml')
+    result = _run(machine)
+    lines = result.stdout.splitlines()
+    assert lines[0].startswith('Console log: ')
+    assert lines[1].startswith('Free disk space for the logs and the recording: ')
+    assert str(_root(machine)) in lines[1]
+    assert lines[1] in _logs(machine)[0].read_text()
+
+
+def test_the_manager_is_told_the_run_directory_to_record_into(machine):
+    _files(machine, 'joysticks.yaml')
+    assert _run(machine).returncode == 0
+    (log,) = _logs(machine)
+    assert _run_dir_seen(machine) == str(log.parent)
+    assert '--run-dir' not in _record(machine)          # an environment variable, not an option
+
+
+def test_a_run_directory_exported_by_the_caller_is_not_the_one_used(machine):
+    _files(machine, 'joysticks.yaml')
+    _run(machine, DEMO_RUN_DIR='/somewhere/else')
+    assert _run_dir_seen(machine) == str(_logs(machine)[0].parent)
+
+
+def test_no_record_is_passed_on_and_no_run_directory_is_given_for_a_bag(machine):
+    _files(machine, 'joysticks.yaml')
+    assert _run(machine, '--no-record').returncode == 0
+    assert '--no-record' in _record(machine)
+    assert _run_dir_seen(machine) == '<unset>'
+    assert len(_logs(machine)) == 1                     # the console log is still written
+
+
+def test_record_after_no_record_records_again(machine):
+    _files(machine, 'joysticks.yaml')
+    _run(machine, '--no-record', '--record')
+    assert _record(machine)[-2:] == ['--no-record', '--record']
+    assert _run_dir_seen(machine) == str(_logs(machine)[0].parent)
+
+
+def test_a_run_directory_given_to_the_manager_is_its_own(machine):
+    _files(machine, 'joysticks.yaml')
+    _run(machine, '--run-dir', '~/mine')
+    args = _record(machine)
+    assert args[args.index('--run-dir') + 1] == '%s/mine' % machine
+    assert _run_dir_seen(machine) == '<unset>'
+    result = _run(machine, '--run-dir=')
+    assert result.returncode == 1 and '--run-dir needs a non-empty value' in result.stderr
+
+
+def test_the_log_root_can_be_moved(machine, tmp_path):
+    _files(machine, 'joysticks.yaml')
+    elsewhere = tmp_path / 'elsewhere'
+    assert _run(machine, DEMO_LOG_ROOT=str(elsewhere)).returncode == 0
+    (log,) = elsewhere.glob('*/console.log')
+    assert not _root(machine).exists()
+    assert _run_dir_seen(machine) == str(log.parent)
+
+
+def test_a_run_directory_is_never_reused_and_an_earlier_run_is_never_touched(machine):
+    _files(machine, 'joysticks.yaml')
+    _fake_date(machine, '20261023-093005')
+    earlier = _root(machine) / '20261023-093005'
+    earlier.mkdir(parents=True)
+    (earlier / 'console.log').write_text('the earlier run\n')
+    (earlier / 'bag').mkdir()
+    assert _run(machine).returncode == 0
+    assert (earlier / 'console.log').read_text() == 'the earlier run\n'
+    assert sorted(p.name for p in earlier.iterdir()) == ['bag', 'console.log']
+    new = _root(machine) / '20261023-093005-2'
+    assert (new / 'console.log').is_file() and _run_dir_seen(machine) == str(new)
+    assert _run(machine).returncode == 0
+    assert (_root(machine) / '20261023-093005-3' / 'console.log').is_file()
+
+
+def test_nothing_is_pruned_under_the_log_root_and_the_old_console_dir_is_left_alone(machine):
+    _files(machine, 'joysticks.yaml')
+    for day in range(1, 26):
+        run = _root(machine) / ('202601%02d-120000' % day)
+        run.mkdir(parents=True)
+        (run / 'console.log').write_text('old\n')
+    _old_console(machine).mkdir(parents=True)
+    old = []
+    for day in range(1, 26):
+        path = _old_console(machine) / ('run-202601%02d-120000-1.log' % day)
+        path.write_text('older\n')
+        old.append(path)
+    for _ in range(3):
+        assert _run(machine).returncode == 0
+    logs = _logs(machine)
+    assert len(logs) == 28
+    assert all(p.read_text() == 'old\n' for p in logs if p.parent.name.startswith('202601'))
+    assert sorted(_old_console(machine).iterdir()) == old
+    assert all(p.read_text() == 'older\n' for p in old)
+
+
+def test_the_script_has_no_way_to_delete_a_log():
+    code = [line.split('#', 1)[0] for line in SCRIPT.read_text().splitlines()
+            if not line.lstrip().startswith('#')]
+    for line in code:
+        assert not re.search(r'(^|[;&|(\s])(rm|unlink|find|shred|truncate|mv)\s', line), line
+        assert '>|' not in line                     # no noclobber override
+    assert 'CONSOLE_KEEP' not in SCRIPT.read_text()
+
+
+def test_a_did_not_start_message_is_in_the_console_log_too(machine):
+    result = _run(machine)
+    assert result.returncode == 1
+    (log,) = _logs(machine)
+    assert 'DID NOT START' in log.read_text() and 'DID NOT START' in result.stderr
+
+
+def test_a_console_log_that_cannot_be_written_does_not_stop_the_demo(machine):
+    _files(machine, 'joysticks.yaml')
+    (machine / 'data').mkdir()
+    (machine / 'data' / 'logs').write_text('a file where the directory should be')
+    result = _run(machine)
+    assert result.returncode == 0, result.stderr
+    assert 'the demo runs without a console log' in result.stderr
+    assert 'Console log:' not in result.stdout and _record(machine)
+    assert (machine / 'data' / 'logs').read_text() == 'a file where the directory should be'
+    assert _run_dir_seen(machine) == '<unset>'          # the manager makes its own, or none
+
+
+INTERRUPTIBLE = ('#!/bin/bash\n'
+                 'trap \'echo "manager: got $1"; echo "manager: stopping" >&2; exit 5\' INT\n'
+                 'trap \'echo "manager: got TERM"; exit 6\' TERM\n'
+                 'echo "manager: running"\n'
+                 'while :; do sleep 0.1; done\n')
+
+
+def _start_interruptible(machine, *args):
+    _files(machine, 'joysticks.yaml')
+    _script(machine / 'interruptible.sh', INTERRUPTIBLE)
+    env = _env(machine, DEMO_MANAGER=str(machine / 'interruptible.sh'))
+    proc = subprocess.Popen(['bash', str(SCRIPT), *args], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        logs = _logs(machine)
+        if logs and 'manager: running' in logs[0].read_text():
+            return proc
+        time.sleep(0.05)
+    proc.kill()
+    raise AssertionError('the manager never started: %s' % (proc.communicate(),))
+
+
+@pytest.mark.parametrize('hold', [False, True], ids=['plain', 'hold'])
+def test_ctrl_c_still_reaches_the_manager_and_its_exit_status_is_the_scripts(machine, hold):
+    """ctrl-c goes to the whole foreground process group: the tees must outlive it."""
+    proc = _start_interruptible(machine, *(['--hold'] if hold else []))
+    os.killpg(proc.pid, signal.SIGINT)
+    out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 5
+    assert 'manager: got' in out and 'manager: stopping' in err
+    text = _logs(machine)[0].read_text()
+    assert 'manager: got' in text and 'manager: stopping' in text   # written after the ctrl-c
+    if hold:
+        assert err.rstrip().endswith('Press ENTER to close this window.')
+
+
+def test_a_signal_to_the_scripts_pid_reaches_the_manager_itself(machine):
+    proc = _start_interruptible(machine)
+    os.kill(proc.pid, signal.SIGTERM)                # the manager is exec'd: same pid
+    out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 6 and 'manager: got TERM' in out
+    assert 'manager: got TERM' in _logs(machine)[0].read_text()
