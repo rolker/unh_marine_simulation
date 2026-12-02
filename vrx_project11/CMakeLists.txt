@@ -19,14 +19,14 @@ find_package(std_msgs REQUIRED)
 
 add_executable(wamv_helm src/wamv_helm.cpp)
 
-ament_target_dependencies(wamv_helm
-  geometry_msgs
-  nav_msgs
-  marine_interfaces
-  rclcpp
-  rclcpp_lifecycle
-  std_msgs
-  sensor_msgs
+target_link_libraries(wamv_helm
+  ${geometry_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${marine_interfaces_TARGETS}
+  ${sensor_msgs_TARGETS}
+  ${std_msgs_TARGETS}
+  rclcpp::rclcpp
+  rclcpp_lifecycle::rclcpp_lifecycle
 )
 
 install(TARGETS wamv_helm
