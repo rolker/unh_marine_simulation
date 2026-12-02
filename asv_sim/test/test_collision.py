@@ -285,6 +285,44 @@ def test_a_boat_at_forty_five_degrees_slides_along_the_shore(mdl, world):
     assert east + 2.0 <= SHORE_EAST + TOL
 
 
+def test_stop_on_terrain_stops_the_forty_five_degree_boat_at_the_shore(
+        mdl, world):
+    rig = Rig(mdl, world)
+    rig.collisions.stop_on_terrain = True
+    a = rig.add('a', 0.0, 0.0, 45.0)
+    north_at_shore = None
+
+    def watch():
+        nonlocal north_at_shore
+        if north_at_shore is None and rig.events:
+            north_at_shore = rig.en(a)[1]
+
+    rig.run(30.0, {'a': 1.0}, watch=watch)
+    east, north = rig.en(a)
+    assert rig.events, 'the boat never reached the shore'
+    assert east + 2.0 <= SHORE_EAST + TOL
+    # Held at the shore: it did not slide on after touching, and it is
+    # stopped (full throttle into the wall every step, speed taken away).
+    assert north <= north_at_shore + TOL
+    assert abs(a.speed) < 0.3
+
+
+def test_stop_on_terrain_leaves_boat_contacts_as_they_were(mdl, world):
+    """The same glancing boat contact resolves identically either way."""
+    outcomes = []
+    for stop in (False, True):
+        rig = Rig(mdl, world, terrain=False)
+        rig.collisions.stop_on_terrain = stop
+        rig.add('wall', 15.0, 3.0, 0.0, frozen=True)    # across a's track
+        a = rig.add('a', 0.0, -12.0, 45.0)
+        rig.run(20.0, {'a': 1.0})
+        assert rig.events, 'the boats never touched'
+        outcomes.append((rig.en(a), a.speed, len(rig.events)))
+    assert outcomes[0][0] == pytest.approx(outcomes[1][0], abs=1e-6)
+    assert outcomes[0][1] == pytest.approx(outcomes[1][1], abs=1e-9)
+    assert outcomes[0][2] == outcomes[1][2]
+
+
 def test_a_boat_that_hit_the_shore_can_back_off(mdl, world):
     rig = Rig(mdl, world)
     a = rig.add('a', 0.0, 0.0, 90.0)
@@ -498,9 +536,11 @@ def test_a_turn_that_swings_the_hull_onto_land_is_put_back(mdl, world):
     lat, lon = a.latitude, a.longitude
     a.heading = math.pi / 2     # the bow would now be over land
     a.yaw_rate = 0.3
+    a.nomoto_yaw_rate = 0.3     # the prop drive's lagged rate (Nomoto)
     rig.collisions.resolve(a, lat, lon, ns(1.0), 0.05, last_heading=0.0)
     assert a.heading == pytest.approx(0.0)
     assert a.yaw_rate == 0.0
+    assert a.nomoto_yaw_rate == 0.0
     assert [e['kind'] for e in rig.events] == [collision.KIND_TERRAIN]
 
 
@@ -655,8 +695,10 @@ def test_a_boat_sliding_along_the_shore_keeps_its_heading_and_yaw_rate(
     a.heading = 0.01
     a.speed = 1.0
     a.yaw_rate = 0.2
+    a.nomoto_yaw_rate = 0.2
     rig.collisions.resolve(a, prev[0], prev[1], ns(1.0), 0.05,
                            last_heading=6.28)
     assert rig.events, 'the test must make contact'
     assert a.heading == 0.01
     assert a.yaw_rate == 0.2
+    assert a.nomoto_yaw_rate == 0.2

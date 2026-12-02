@@ -174,7 +174,7 @@ def test_nesting_too_deep_for_json_is_a_refusal(tmp_path):
 
 def test_oversized_file_is_refused(tmp_path, monkeypatch):
     path = _write(tmp_path, _project(_area()))
-    monkeypatch.setattr(psa, 'MAX_FILE_BYTES', 10)
+    monkeypatch.setattr(psa.survey_area, 'MAX_FILE_BYTES', 10)     # the shared parser
     with pytest.raises(psa.SurveyAreaFileError, match='larger than'):
         psa.load_survey_areas(path)
 
@@ -277,8 +277,9 @@ def test_build_survey_areas():
 
 @pytest.fixture
 def ros_domain(monkeypatch):
-    # A domain per test process (1..100), so concurrent runs do not hear each other.
-    monkeypatch.setenv('ROS_DOMAIN_ID', str(1 + os.getpid() % 100))
+    # A domain per test process (101..200), so concurrent runs do not hear each other and
+    # none is ever a live demo's (run_demo.sh uses 42; 1..100 picked it for 1 pid in 100).
+    monkeypatch.setenv('ROS_DOMAIN_ID', str(101 + os.getpid() % 100))
     monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
     monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
     yield

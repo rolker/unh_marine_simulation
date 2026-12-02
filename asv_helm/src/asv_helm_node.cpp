@@ -12,6 +12,7 @@
 #include "marine_autonomy/pid.h"
 #include "nav_msgs/msg/odometry.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
+#include "asv_helm/throttle_floor.hpp"
 
 
 class ASVHelm: public rclcpp_lifecycle::LifecycleNode
@@ -28,12 +29,26 @@ public:
     // rudder (rudder = -yaw/max_yaw_speed) saturates and line-following fails.
     declare_parameter("max_speed", max_speed_);
     declare_parameter("max_yaw_speed", max_yaw_speed_);
+    // The throttle floor while the rudder is over (asv_helm/throttle_floor.hpp): factor *
+    // |rudder|, faded out with the measured surge by steerage_speed (m/s; 0 = no fade).
+    declare_parameter("min_throttle_rudder_factor", min_throttle_rudder_factor_);
+    declare_parameter("steerage_speed", steerage_speed_);
   }
 
   CallbackReturn on_configure(const rclcpp_lifecycle::State& state) override
   {
     max_speed_ = get_parameter("max_speed").as_double();
     max_yaw_speed_ = get_parameter("max_yaw_speed").as_double();
+    min_throttle_rudder_factor_ = get_parameter("min_throttle_rudder_factor").as_double();
+    steerage_speed_ = get_parameter("steerage_speed").as_double();
+    if (!asv_helm::validFloorParameter(min_throttle_rudder_factor_) ||
+      !asv_helm::validFloorParameter(steerage_speed_))
+    {
+      RCLCPP_ERROR(
+        get_logger(), "min_throttle_rudder_factor (%g) and steerage_speed (%g) must be "
+        "finite and not negative", min_throttle_rudder_factor_, steerage_speed_);
+      return CallbackReturn::FAILURE;
+    }
 
     throttle_publisher_ = create_publisher<std_msgs::msg::Float32>("throttle",1);
     rudder_publisher_ = create_publisher<std_msgs::msg::Float32>("rudder",1);
@@ -63,8 +78,10 @@ private:
   {
     std_msgs::msg::Float32 throttle_msg;
     throttle_msg.data = msg.twist.linear.x/max_speed_;
+    bool surge_known = false;
     if(rclcpp::Time(msg.header.stamp) - rclcpp::Time(latest_odometry_.header.stamp) < rclcpp::Duration::from_seconds(1.0))
     {
+      surge_known = true;
       if(!pid_)
         pid_ = std::make_shared<marine::PID>(shared_from_this());
 
@@ -81,7 +98,9 @@ private:
     rudder_msg.data = -msg.twist.angular.z/max_yaw_speed_;
     rudder_msg.data = std::max(-1.0f, std::min(1.0f, rudder_msg.data));
     
-    float min_throttle = 0.5*std::abs(rudder_msg.data);
+    float min_throttle = asv_helm::throttleFloor(
+      rudder_msg.data, min_throttle_rudder_factor_, steerage_speed_,
+      latest_odometry_.twist.twist.linear.x, surge_known);
     if(msg.twist.linear.x > 0.0)
       throttle_msg.data = std::max(throttle_msg.data, min_throttle);
     else
@@ -128,6 +147,8 @@ private:
   std::shared_ptr<marine::PID> pid_;
   double max_speed_ = 2.75;
   double max_yaw_speed_ = 0.5;
+  double min_throttle_rudder_factor_ = 0.5;
+  double steerage_speed_ = 0.0;
 };
 
 int main(int argc, char **argv)

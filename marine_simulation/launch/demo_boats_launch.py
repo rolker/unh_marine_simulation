@@ -32,8 +32,10 @@ Launch the demo boats: several simulated boats at once, with or without a naviga
 
 The boats come from ``config/demo_roster.yaml`` (the only place their names
 appear). Each boat gets its own ROS namespace and TF frame prefix, its own
-helm, sonar and CUBE chain, and optionally a joystick. One shared ``asv_sim``
-node simulates all of them. See ``marine_simulation/README.md``.
+helm and sonar, and optionally a joystick. One shared ``asv_sim`` node simulates
+all of them, and every boat's soundings go to the one CUBE of ``demo_cube_launch.py``
+(``marine_simulation.demo_cube``), not to a CUBE per boat. See
+``marine_simulation/README.md``.
 
 The checks that stop a mis-wired demo from starting are plain functions at
 module level (``load_roster``, ``select_boats``, ``assign_joysticks``,
@@ -71,8 +73,13 @@ from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 from launch_ros.utilities.evaluate_parameters import evaluate_parameter_dict
 # The roster lives in the package so the launch manager can import it too.
+from marine_simulation import ais_core
+from marine_simulation import auto_reset_core
+from marine_simulation import demo_costmap
+from marine_simulation import demo_cube
 from marine_simulation import demo_nav
 from marine_simulation import demo_support
+from marine_simulation import depth_contour
 from marine_simulation.roster import Boat
 from marine_simulation.roster import load_roster
 from marine_simulation.roster import number
@@ -98,8 +105,9 @@ GEOID_GRID = os.path.join('geoid', 'us_noaa_g2018u0.tif')
 VDATUM_DIR = 'vdatum'
 
 # Lifecycle nodes each boat runs (counted from a live run; demo_manager.py checks that its own
-# copy of this number agrees). The guard below waits for this many per boat.
-LIFECYCLE_NODES_PER_BOAT = 9
+# copy of this number agrees). The guard below waits for this many per boat. The CUBE is not
+# among them since it is one node for all boats (demo_cube_launch.py).
+LIFECYCLE_NODES_PER_BOAT = 8
 # The guard leaves a node alone until its state has been quiet this long, so a slow launch
 # chain (which sends its transitions unconditionally) is never raced; rclpy lifecycle nodes
 # die on a transition that is invalid for their state.
@@ -108,16 +116,22 @@ GUARD_SETTLE_SECONDS = 3.0
 # starting nodes for a while after the first ones are up.
 GUARD_QUIET_SECONDS = 15.0
 GUARD_TIMEOUT_SECONDS = 240.0
-# The demo truth grid built by `ros2 run mbes_sim build_demo_bathy` (see the README). The
-# launch uses it when it exists and otherwise falls back to the packaged chart grid.
-DEMO_GRID = '~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif'
-DEMO_GRID_ENV = 'MBES_DEMO_GRID'
-BUILD_COMMAND = ('ros2 run mbes_sim build_demo_bathy --bbox -70.7405 43.0537 -70.6695 43.0937 '
-                 '--out ' + DEMO_GRID)
+# The demo truth grid built by `ros2 run mbes_sim build_demo_bathy` with its land raised
+# (see the README and demo_costmap). The launch uses it when it exists, else the grid as
+# built (with a warning), and otherwise falls back to the packaged chart grid.
+DEMO_GRID = demo_costmap.DEMO_GRID
+DEMO_GRID_UNRAISED = demo_costmap.DEMO_GRID_UNRAISED
+DEMO_GRID_ENV = demo_costmap.DEMO_GRID_ENV
+BUILD_COMMAND = demo_costmap.BUILD_COMMAND
 
 # asv_sim zeroes throttle and rudder after 0.5 s without a command, so a held
 # stick needs the joystick driver to repeat faster than that (2 Hz) with margin.
 MIN_AUTOREPEAT_HZ = 2.0
+
+# config/demo_params.yaml next to this launch file (installed: share/marine_simulation/launch
+# and share/marine_simulation/config), the node parameters of every boat
+PARAMS_FILE = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'demo_params.yaml'))
 
 
 class ScopedSetParameter(SetParameter):
@@ -169,6 +183,14 @@ def optional_float(text: str, what: str, positive: bool = False) -> Optional[flo
 def parse_tide_speed_factor(text: str) -> float:
     """Parse ``tide_speed_factor``; 0 is allowed (asv_sim then holds the tide still)."""
     return parse_float(text, 'tide_speed_factor', low=0.0)
+
+
+def parse_swath_angle(text: str) -> float:
+    """Parse ``swath_angle`` (degrees): more than 0 and less than 180."""
+    value = parse_float(text, 'swath_angle', positive=True)
+    if value >= 180.0:
+        raise ValueError('swath_angle must be less than 180 degrees, got %s' % text)
+    return value
 
 
 def parse_positive_int(text: str, what: str) -> int:
@@ -325,8 +347,9 @@ def asv_sim_parameters(
 
     ``grid_file`` is the bathymetry the sonars sample; ``asv_sim`` grounds the boats on it
     (empty: boats still block each other but the sea floor and shore do not stop them).
-    ``enc_dir`` holds the S-57 cells whose piers, pontoons, piles, buoys, rocks and wrecks
-    block the boats (empty: charted objects do not).
+    ``enc_dir`` holds the S-57 cells whose piers, pontoons, piles, beacons, rocks and wrecks
+    block the boats (empty: charted objects do not); the buoys are left out
+    (``demo_costmap.ENC_FOOTPRINTS``, the same list the nav costmap map gets).
     """
     params = {
         'platforms': [b.name for b in boats],
@@ -337,6 +360,7 @@ def asv_sim_parameters(
         params['collision.grid_file'] = grid_file
     if enc_dir:
         params['collision.enc_dir'] = enc_dir
+        params['collision.enc_footprints'] = list(demo_costmap.ENC_FOOTPRINTS)
     for b in boats:
         prefix = 'platforms.%s.' % b.name
         params[prefix + 'model'] = 'demo'
@@ -345,6 +369,40 @@ def asv_sim_parameters(
         params[prefix + 'start_heading'] = b.heading
         params[prefix + 'mru_frame'] = b.frame('motion_sensor')
     return params
+
+
+def demo_model_file() -> str:
+    """Return the asv_sim model file of the demo boats (also handed to asv_sim)."""
+    return os.path.join(get_package_share_directory('asv_sim'), 'config', 'demo.yaml')
+
+
+def read_hull(path: str) -> Tuple[float, float]:
+    """
+    Return (length, beam) in metres of the demo model from asv_sim's demo.yaml.
+
+    CAMP draws each platform from the width and length platform_sender publishes,
+    and asv_sim grounds and collides the same hull from ``models.demo.length`` /
+    ``beam``; reading the size here keeps the drawn boat and the colliding boat the
+    same, from the one place that holds it.
+    """
+    try:
+        with open(path) as f:
+            data = yaml.safe_load(f)
+    except OSError as e:
+        raise RuntimeError('cannot read the demo model file %s: %s' % (path, e)) from None
+    try:
+        params = data['asv_sim']['ros__parameters']
+        length = params['models.demo.length']
+        beam = params['models.demo.beam']
+    except (KeyError, TypeError):
+        raise ValueError('%s must hold asv_sim.ros__parameters.models.demo.length and '
+                         '.beam (the hull CAMP draws and asv_sim collides)' % path) from None
+    hull = (number(length, 'models.demo.length in ' + path),
+            number(beam, 'models.demo.beam in ' + path))
+    if min(hull) <= 0.0:
+        raise ValueError('models.demo.length and .beam in %s must be greater than zero, '
+                         'got %s and %s' % (path, length, beam))
+    return hull
 
 
 def asv_sim_remappings(boats: Sequence[Boat]) -> List[Tuple[str, str]]:
@@ -401,19 +459,74 @@ def _frame_parameters(boat: Boat, **names: str) -> List[ScopedSetParameter]:
             for param, suffix in names.items()]
 
 
+def joy_to_helm_axes(params_file: str) -> List[int]:
+    """
+    Return the pad axes joy_to_helm drives with, as the parameter file sets them.
+
+    The ``/**/joy_to_helm`` entry of ``params_file`` (``config/demo_params.yaml``, the file the
+    boats load), read as joy_to_helm reads it: for throttle, slow mode and rudder the
+    ``<function>_axes`` list, or while that is empty the scalar ``<function>_axis`` (node
+    defaults 1, 2 and 3; -1 is none), and with ``allow_differential_drive`` the
+    ``left_thrust_axis`` and ``right_thrust_axis`` too (defaults 1 and 4). These are the
+    watchdog's ``activity_axes``: only a driving input takes a boat back from the survey, so
+    an xpad trigger, which reads 0.0 until it is first pressed and rests at +1.0 after, cannot
+    hold a boat in manual (2026-10-22). Sorted, each once. (A ``ros2 param set`` of
+    joy_to_helm's axes on a running boat does not reach its watchdog.)
+    """
+    with open(params_file) as f:
+        entry = (yaml.safe_load(f) or {}).get('/**/joy_to_helm') or {}
+    values = entry.get('ros__parameters') or {}
+    scalars = [('throttle', 1), ('slow_mode', 2), ('rudder', 3)]
+    axes = set()
+    for function, default in scalars:
+        listed = [int(a) for a in (values.get(function + '_axes') or [])]
+        axes.update(listed or [int(values.get(function + '_axis', default))])
+    if values.get('allow_differential_drive', False):
+        axes.add(int(values.get('left_thrust_axis', 1)))
+        axes.add(int(values.get('right_thrust_axis', 4)))
+    return sorted(a for a in axes if a >= 0)
+
+
 def watchdog_parameters(boat: Boat, section_index: int, section_count: int,
-                        overrides: dict) -> dict:
+                        overrides: dict, grid_file: str = '', costmap_yaml: str = '',
+                        map_origin: Tuple[float, float] = None,
+                        costmap_min_depth: float = None,
+                        activity_axes: Sequence[int] = ()) -> dict:
     """
     Return the parameters of one boat's watchdog that the launch decides.
 
     The boat's name and map frame, and its place among the boats that run (section ``index`` of
     ``count`` in roster order). ``overrides`` are the timing arguments the launch was given;
     an argument left empty is not passed, so ``config/demo_params.yaml`` stays the one place
-    the demo values live.
+    the demo values live. ``grid_file`` is the bathymetry the sonars sample: the watchdog clips
+    its survey lines to the water in it (the polygon's edges lie on the shore, and on
+    2026-10-21 every boat drove its line ends onto the beach); empty, the polygon is trusted.
+    ``costmap_yaml`` is the nav2 map both costmaps plan on (``demo_costmap``, built at
+    ``map_origin``): the watchdog clips its lines to that map's free cells too, since the
+    depth clip is one-dimensional and a line end can pass it yet sit on an obstacle the
+    planner refuses (run 5, 2026-10-21); empty, no map clip. ``costmap_min_depth`` is the
+    depth threshold that map was built with: it becomes the watchdog's ``min_depth_m``, so the
+    grid's cuts weigh (and the depth clip, when on, keeps) the water the map calls free and no
+    other (until 2026-10-22 the watchdog's 2 m stood apart from the map's own value).
+    ``activity_axes`` are the pad axes that count as somebody at the pad
+    (``joy_to_helm_axes``: the ones joy_to_helm drives with); empty, not passed (every axis).
     """
     params = {'boat': boat.name, 'map_frame': boat.frame('map'),
               'section_index': section_index, 'section_count': section_count}
     params.update({k: v for k, v in overrides.items() if v is not None})
+    if grid_file:
+        params['grid_file'] = grid_file
+    if costmap_yaml:
+        if map_origin is None:
+            raise ValueError('a costmap_yaml for the watchdog needs the map origin it was '
+                             'built at')
+        params['costmap_yaml'] = costmap_yaml
+        params['costmap_origin_latitude'] = float(map_origin[0])
+        params['costmap_origin_longitude'] = float(map_origin[1])
+    if costmap_min_depth is not None:
+        params['min_depth_m'] = float(costmap_min_depth)
+    if activity_axes:
+        params['activity_axes'] = [int(a) for a in activity_axes]
     return params
 
 
@@ -445,7 +558,11 @@ def boat_actions(
             package='joint_state_publisher', executable='joint_state_publisher',
             name='joint_state_publisher', emulate_tty=True),
 
-        # earth -> <n>/map -> <n>/odom -> <n>/base_link from the simulated nav source.
+        # earth -> <n>/map -> <n>/odom -> <n>/base_link from the simulated nav source. Every
+        # boat's map frame is anchored at the same point (the target area's centre, the
+        # point the fused CUBE's demo_survey frame uses) instead of the boat's first fix,
+        # so the four <n>/map frames coincide and one static costmap map (demo_costmap, in
+        # that frame) serves every boat's nav2.
         Node(
             package='mru_transform', executable='mru_transform_node',
             name='mru_transform', emulate_tty=True,
@@ -453,6 +570,8 @@ def boat_actions(
                 'base_frame': boat.frame('base_link'),
                 'map_frame': boat.frame('map'),
                 'odom_frame': boat.frame('odom'),
+                'map_origin_latitude': settings['map_origin'][0],
+                'map_origin_longitude': settings['map_origin'][1],
             }]),
         GroupAction([
             *_frame_parameters(boat, sea_surface_frame='map_tide',
@@ -483,11 +602,17 @@ def boat_actions(
             _include('helm_manager', 'launch', 'helm_manager_launch.py'),
         ]),
 
-        # What CAMP shows: one platform per boat, in the colour of its pad.
+        # What CAMP shows: one platform per boat, in the colour of its pad and the
+        # size of the hull asv_sim collides (platform_sender's own default is 1 m by
+        # 1 m), with the reference point (base_link) at the centre of the outline.
         GroupAction([
             ScopedSetParameter(name='color.red', value=boat.color[0]),
             ScopedSetParameter(name='color.green', value=boat.color[1]),
             ScopedSetParameter(name='color.blue', value=boat.color[2]),
+            ScopedSetParameter(name='length', value=settings['hull'][0]),
+            ScopedSetParameter(name='width', value=settings['hull'][1]),
+            ScopedSetParameter(name='reference_x', value=0.0),
+            ScopedSetParameter(name='reference_y', value=0.0),
             _include('marine_autonomy', 'launch', 'platform_sender_launch.py',
                      launch_arguments={'name': n}),
         ]),
@@ -496,8 +621,20 @@ def boat_actions(
         GroupAction([
             ScopedSetParameter(name='sonar_frame_id', value=boat.frame('mbes')),
             ScopedSetParameter(name='ping_interval', value=settings['ping_interval']),
+            ScopedSetParameter(name='swath_angle', value=settings['swath_angle']),
             ScopedSetParameter(name='beam_count', value=settings['beam_count']),
             ScopedSetParameter(name='grid_file', value=settings['mbes_grid_file']),
+            # The sonar lays its swath from the simulator's true pose, published on
+            # every dynamics update, with a short attitude latency; the navigation
+            # fixes (every nav_update_divisor-th update) are what the rest of the
+            # stack, and so the soundings projection, sees.
+            ScopedSetParameter(name='truth_pose_topic', value='/%s/sim/truth_pose' % n),
+            ScopedSetParameter(name='attitude_latency', value=settings['attitude_latency']),
+            # A heeled fan skims the horizon with its outer beams: cull them by range
+            # and by angle from the vertical, or they land soundings hundreds of
+            # metres out of the swath.
+            ScopedSetParameter(name='max_range', value=settings['sonar_max_range']),
+            ScopedSetParameter(name='max_incidence_deg', value=settings['sonar_max_incidence']),
             ScopedSetRemap(src='detections', dst='/%s/sensors/mbes/detections' % n),
             ScopedSetRemap(src='odom', dst=odom),
             ScopedSetRemap(src='soundings', dst='/%s/sensors/mbes/original_soundings' % n),
@@ -505,21 +642,19 @@ def boat_actions(
             _include('mbes_sim', 'launch', 'mbes_sim_launch.py'),
         ]),
 
-        # Detections -> point cloud -> CUBE, in <n>/sensors/mbes.
+        # Detections -> point cloud, in <n>/sensors/mbes; the cloud goes to the one CUBE of
+        # the whole demo (demo_cube_launch.py), which fuses every boat's soundings.
         GroupAction([
             PushROSNamespace('sensors/mbes'),
-            GroupAction([
-                *_frame_parameters(boat, base_link_frame='base_link',
-                                   level_frame='base_link_north_up',
-                                   tide_frame='map_tide'),
-                ScopedSetRemap(src='odom', dst=odom),
-                _include('cube_bathymetry', 'launch', 'detections_to_pointcloud_launch.py'),
-            ]),
-            GroupAction([
-                *_frame_parameters(boat, map_frame='map', base_link_frame='base_link'),
-                ScopedSetParameter(name='cell_size', value=settings['cell_size']),
-                _include('cube_bathymetry', 'launch', 'cube_bathymetry_launch.py'),
-            ]),
+            *_frame_parameters(boat, base_link_frame='base_link',
+                               level_frame='base_link_north_up',
+                               tide_frame='map_tide'),
+            ScopedSetRemap(src='odom', dst=odom),
+            ScopedSetRemap(src='soundings', dst=demo_cube.SOUNDINGS_TOPIC),
+            # Belt and braces: the projector drops a detection beyond the same range
+            # the sonar culls at (its own default is 12000 m; minimum_range stays 0).
+            ScopedSetParameter(name='maximum_range', value=settings['sonar_max_range']),
+            _include('cube_bathymetry', 'launch', 'detections_to_pointcloud_launch.py'),
         ]),
     ]
 
@@ -536,7 +671,12 @@ def boat_actions(
             package='marine_simulation', executable='demo_watchdog.py', name='demo_watchdog',
             emulate_tty=True, respawn=True, respawn_delay=2.0,
             parameters=[watchdog_parameters(boat, section[0], section[1],
-                                            settings['watchdog_overrides'])]))
+                                            settings['watchdog_overrides'],
+                                            settings['mbes_grid_file'],
+                                            settings.get('costmap_yaml', ''),
+                                            settings.get('map_origin'),
+                                            settings.get('costmap_min_depth'),
+                                            settings.get('activity_axes', ()))]))
 
     if joystick is not None:
         actions.append(Node(
@@ -559,7 +699,7 @@ def boat_actions(
 
 
 def nav_actions(boat: Boat, params_file: str, index: int = 0, shim: str = '',
-                composition: bool = False) -> GroupAction:
+                composition: bool = False, map_yaml: str = '') -> GroupAction:
     """
     Build the nav2 stack of one boat: Ben's real bring-up, in this boat's namespace.
 
@@ -578,6 +718,11 @@ def nav_actions(boat: Boat, params_file: str, index: int = 0, shim: str = '',
     ports, so with ``shim`` the boat's processes get their ports moved by ``index`` times
     ``demo_nav.ZMQ_PORT_STEP`` (``demo_nav`` says why); the group's environment changes end
     with the group.
+
+    ``map_yaml`` is the static costmap map (``demo_costmap``) both costmaps read through
+    their static layer; the one map server that publishes it is the launch manager's
+    ``nav_map`` group (``demo_nav_map_launch.py``), shared by every boat, so neither
+    bring-up starts one.
     """
     environment = []
     if shim:
@@ -603,31 +748,109 @@ def nav_actions(boat: Boat, params_file: str, index: int = 0, shim: str = '',
     ])
 
 
-def resolve_mbes_grid(requested: str, env, demo_grid: str, chart_grid: str) -> Tuple[str, str]:
+def ais_node(boats: Sequence[Boat], hull: Tuple[float, float]) -> Node:
     """
-    Choose the ground-truth grid and say why.
+    Build the one simulated AIS node of the demo (``scripts/demo_ais.py``, ``/demo/demo_ais``).
+
+    It reports every boat that runs to every other one on ``/<boat>/ais/contacts``, which
+    each boat's AIS costmap layer reads (``demo_nav.nav2_params``); the MMSIs come from the
+    boats' roster positions (``ais_core.mmsis``), the same numbers the layers ignore as their
+    own. Outside every boat's namespace, like the CUBE: it belongs to no boat. Respawned like
+    the watchdog: a crash costs one report, and the layers dead-reckon through it.
+    """
+    numbers = ais_core.mmsis(boats)
+    return Node(
+        package='marine_simulation', executable='demo_ais.py', name='demo_ais',
+        namespace='/demo', emulate_tty=True, respawn=True, respawn_delay=2.0,
+        parameters=[{
+            'boats': [b.name for b in boats],
+            'mmsis': [numbers[b.name] for b in boats],
+            'length': float(hull[0]),
+            'beam': float(hull[1]),
+        }])
+
+
+def auto_reset_parameters(boats: Sequence[Boat], overrides: dict) -> dict:
+    """
+    Return the parameters of the automatic reset that the launch decides.
+
+    The boats that run (whose watchdog states it reads) and the threshold arguments the launch
+    was given; one left empty (``None``) is not passed, so ``config/demo_params.yaml`` stays
+    the one place the demo values live. The given ones are checked together with the demo
+    defaults here, so a bad one refuses the start rather than respawning a node that refuses it.
+    """
+    given = {k: v for k, v in overrides.items() if v is not None}
+    auto_reset_core.params_from(given)
+    params = {'boats': [b.name for b in boats]}
+    params.update(given)
+    return params
+
+
+def auto_reset_node(boats: Sequence[Boat], overrides: dict) -> Node:
+    """
+    Build the demo's automatic reset (``scripts/demo_auto_reset.py``, ``/demo/demo_auto_reset``).
+
+    When the survey is mostly done and every boat has been left to its watchdog for a while it
+    does the operator panel's one-click Reset (``marine_simulation.auto_reset_core``). It reads
+    the watchdogs' states, so it runs only with them. Outside every boat's namespace, like the
+    AIS node; respawned (a respawn starts the all-autonomous clock again, the safe side).
+    """
+    return Node(
+        package='marine_simulation', executable='demo_auto_reset.py',
+        name=auto_reset_core.NODE_NAME, namespace=auto_reset_core.NODE_NAMESPACE,
+        emulate_tty=True, respawn=True, respawn_delay=2.0,
+        parameters=[auto_reset_parameters(boats, overrides)])
+
+
+def depth_contour_node(grid_file: str, target_file: str) -> Node:
+    """
+    Build the demo's depth contour node (``scripts/demo_depth_contour.py``, ``/demo``).
+
+    The line where the truth grid (``grid_file``, the resolved ``mbes_grid_file`` the simulator
+    grounds the boats on) holds ``contour_depth_m`` of water at the simulator's current tide,
+    for CAMP (``marine_simulation.depth_contour``). It reads the grid around the target area's
+    centre, the ``demo_survey`` origin, so it needs the target file too; the rest of its
+    parameters are ``config/demo_params.yaml``'s. Outside every boat's namespace, like the AIS
+    node; respawned (a respawn reads the grid again, a tenth of a second).
+    """
+    return Node(
+        package='marine_simulation', executable='demo_depth_contour.py',
+        name=depth_contour.NODE_NAME, namespace=depth_contour.NODE_NAMESPACE,
+        emulate_tty=True, respawn=True, respawn_delay=2.0,
+        parameters=[{'grid_file': grid_file, 'target_file': target_file}])
+
+
+def nav_parameter_files(boats: Sequence[Boat], directory: str, map_yaml: str,
+                        enable_ais: bool, write=None) -> Dict[str, str]:
+    """
+    Return ``{boat: nav2 parameter file}``: one shared file, or with ``enable_ais`` one each.
+
+    The AIS layer's topic and the MMSI it ignores are the boat's own, and neither bring-up
+    can fill a per-boat value into a shared file (they substitute ``<robot_namespace>`` and
+    ``<tf_prefix>`` only), so with AIS every boat gets its own file.
+    """
+    write = write or demo_nav.write_params
+    if not enable_ais:
+        shared = write(directory, map_yaml=map_yaml)
+        return {b.name: shared for b in boats}
+    numbers = ais_core.mmsis(boats)
+    return {b.name: write(directory, map_yaml=map_yaml,
+                          ais=(ais_core.contacts_topic(b.name), numbers[b.name]), label=b.name)
+            for b in boats}
+
+
+def resolve_mbes_grid(requested: str, env, demo_grid: str, chart_grid: str,
+                      unraised_grid: str) -> Tuple[str, str]:
+    """
+    Choose the ground-truth grid and say why (``demo_costmap.resolve_grid``).
 
     An explicit argument wins and must be a file. Otherwise ``$MBES_DEMO_GRID``, then the
-    demo grid when it exists, then the packaged chart grid. Returns ``(path, message)``.
+    demo grid when it exists, then the grid as built before its land was raised (with a
+    warning), then the packaged chart grid. Returns ``(path, message)``.
+    The rule lives in ``demo_costmap`` because the map server launch must choose the same
+    file.
     """
-    if requested:
-        path = os.path.expanduser(requested)
-        if not os.path.isfile(path):
-            raise ValueError('mbes_grid_file %r is not a file' % requested)
-        return path, 'mbes_grid_file: %s (argument)' % path
-    from_env = env.get(DEMO_GRID_ENV, '')
-    if from_env:
-        path = os.path.expanduser(from_env)
-        if not os.path.isfile(path):
-            raise ValueError('$%s=%r is not a file' % (DEMO_GRID_ENV, from_env))
-        return path, 'mbes_grid_file: %s (from $%s)' % (path, DEMO_GRID_ENV)
-    demo = os.path.expanduser(demo_grid)
-    if os.path.isfile(demo):
-        return demo, 'mbes_grid_file: %s (demo truth grid)' % demo
-    return chart_grid, (
-        'WARNING: mbes_grid_file: demo truth grid not found at %s; falling back to the 5 m '
-        'chart grid '
-        '%s. Build the demo grid with: %s' % (demo, chart_grid, BUILD_COMMAND))
+    return demo_costmap.resolve_grid(requested, env, demo_grid, chart_grid, unraised_grid)
 
 
 def check_mbes_grid(path: str, boats: Sequence[Boat]) -> List[str]:
@@ -672,6 +895,16 @@ def launch_setup(context, *args, **kwargs):
     enable_nav = parse_bool(arg('enable_nav'), 'enable_nav')
     nav_composition = parse_bool(arg('nav_composition'), 'nav_composition')
     enable_watchdog = parse_bool(arg('enable_watchdog'), 'enable_watchdog')
+    enable_ais = parse_bool(arg('enable_ais'), 'enable_ais')
+    enable_auto_reset = parse_bool(arg('enable_auto_reset'), 'enable_auto_reset')
+    auto_reset_overrides = {
+        'coverage_threshold': optional_float(arg('auto_reset_coverage_threshold'),
+                                             'auto_reset_coverage_threshold', positive=True),
+        'all_auto_hold_s': optional_float(arg('auto_reset_hold_s'), 'auto_reset_hold_s'),
+        'min_interval_s': optional_float(arg('auto_reset_min_interval_s'),
+                                         'auto_reset_min_interval_s'),
+    }
+    enable_depth_contour = parse_bool(arg('enable_depth_contour'), 'enable_depth_contour')
     enable_joysticks = parse_bool(arg('enable_joysticks'), 'enable_joysticks')
     lifecycle_guard = parse_bool(arg('lifecycle_guard'), 'lifecycle_guard')
 
@@ -680,18 +913,39 @@ def launch_setup(context, *args, **kwargs):
 
     chart_grid = os.path.join(get_package_share_directory('mbes_sim'), 'data', 'US5NH02M.tiff')
     mbes_grid_file, grid_message = resolve_mbes_grid(
-        arg('mbes_grid_file'), os.environ, DEMO_GRID, chart_grid)
+        arg('mbes_grid_file'), os.environ, DEMO_GRID, chart_grid, DEMO_GRID_UNRAISED)
     print('[demo_boats_launch] ' + grid_message, file=sys.stderr, flush=True)
     for warning in check_mbes_grid(mbes_grid_file, boats):
         print('[demo_boats_launch] ' + warning, file=sys.stderr, flush=True)
+    # The one point every boat's map frame is anchored at (mru_transform map origin), the
+    # target area's centre: the same point demo_cube's demo_survey frame uses.
+    map_origin = demo_cube.centre(demo_cube.target_bounds(arg('target_file')))
+    costmap_min_depth = parse_float(arg('costmap_min_depth'), 'costmap_min_depth')
+    costmap_margin = parse_float(arg('costmap_margin'), 'costmap_margin', low=0.0)
+    # the one parameter file every boat loads, and the watchdogs read joy_to_helm's axes from
+    params_file = PARAMS_FILE
     settings = {
+        'map_origin': map_origin,
         'ping_interval': parse_float(arg('ping_interval'), 'ping_interval', positive=True),
         'beam_count': parse_positive_int(arg('beam_count'), 'beam_count'),
-        'cell_size': parse_float(arg('cell_size'), 'cell_size', positive=True),
+        # tan(swath/2) is the half width per metre of depth; 180 is infinite, so the
+        # bound is exclusive at the top.
+        'swath_angle': parse_swath_angle(arg('swath_angle')),
+        # The sonar's attitude and heading latency: the pose it lays the swath
+        # from is this much older than the ping (mbes_sim attitude_latency).
+        'attitude_latency': parse_float(arg('attitude_latency'), 'attitude_latency',
+                                        low=0.0),
+        # Culls for the outer beams of a heeled fan (mbes_sim max_range and
+        # max_incidence_deg; the projector's maximum_range follows the first).
+        'sonar_max_range': parse_float(arg('sonar_max_range'), 'sonar_max_range',
+                                       positive=True),
+        'sonar_max_incidence': parse_float(arg('sonar_max_incidence'), 'sonar_max_incidence',
+                                           positive=True, high=90.0),
         'mbes_grid_file': mbes_grid_file,
         'deadzone': 0.1,
         'autorepeat_rate': 10.0,
         'enable_nav': enable_nav,
+        'hull': read_hull(demo_model_file()),
         'enable_watchdog': enable_watchdog,
         'watchdog_overrides': {
             'idle_timeout': optional_float(arg('idle_timeout'), 'idle_timeout', positive=True),
@@ -699,6 +953,8 @@ def launch_setup(context, *args, **kwargs):
                 arg('missing_pad_grace'), 'missing_pad_grace', positive=True),
             'line_spacing': optional_float(arg('line_spacing'), 'line_spacing', positive=True),
         },
+        # only the axes joy_to_helm drives with are activity for the watchdog (not the triggers)
+        'activity_axes': joy_to_helm_axes(params_file),
     }
     tide_speed_factor = parse_tide_speed_factor(arg('tide_speed_factor'))
     enc_dir = ''
@@ -711,7 +967,8 @@ def launch_setup(context, *args, **kwargs):
     current_speed = parse_float(arg('current_speed'), 'current_speed', low=0.0)
     check_datum_grids()
 
-    nav_params = None
+    nav_params = {}
+    map_yaml = ''
     if enable_nav:
         for package in ('mission_manager', 'ben_project11', 'nav2_bringup', 'manda_coverage',
                         'rclcpp_components'):
@@ -737,11 +994,23 @@ def launch_setup(context, *args, **kwargs):
         if not os.path.isfile(shim):
             raise RuntimeError('%s is not installed (build marine_simulation); without it only '
                                'one boat can run a navigation goal' % shim)
-        nav_params = demo_nav.write_params(os.path.join(demo_support.state_dir(), 'nav'))
+        # the static costmap map: land and the shallows of the truth grid, in the shared
+        # map frame, for both costmaps of every boat (demo_costmap says what and why)
+        nav_dir = os.path.join(demo_support.state_dir(), 'nav')
+        # ... and the charted piers, pontoons and piles the simulator collides with, from
+        # the same ENC cells (empty enc_dir: charted_objects is off for the boats too)
+        map_yaml = demo_costmap.write_occupancy_map(
+            mbes_grid_file, nav_dir, map_origin[0], map_origin[1],
+            min_depth_m=costmap_min_depth, margin_m=costmap_margin,
+            resolution_m=demo_nav.GLOBAL_COSTMAP_RESOLUTION_M, enc_dir=enc_dir,
+            enc_footprints=demo_costmap.ENC_FOOTPRINTS)
+        # with AIS one file per boat (its own contacts topic and MMSI), else one for all
+        nav_params = nav_parameter_files(boats, nav_dir, map_yaml, enable_ais)
+        settings['costmap_yaml'] = map_yaml      # the watchdogs weigh (and trim) by it
+        settings['costmap_min_depth'] = costmap_min_depth   # ... and by its depth threshold
 
     actions = [
-        SetParametersFromFile(PathJoinSubstitution([
-            FindPackageShare('marine_simulation'), 'config', 'demo_params.yaml'])),
+        SetParametersFromFile(params_file),
         Node(
             package='asv_sim', executable='asv_sim', name='asv_sim', emulate_tty=True,
             parameters=[
@@ -754,8 +1023,17 @@ def launch_setup(context, *args, **kwargs):
     actions.extend(boat_actions(b, joysticks.get(b.name), settings, (i, len(boats)))
                    for i, b in enumerate(boats))
     if enable_nav:
-        actions.extend(nav_actions(b, nav_params, i, shim, nav_composition)
+        actions.extend(nav_actions(b, nav_params[b.name], i, shim, nav_composition, map_yaml)
                        for i, b in enumerate(boats))
+        if enable_ais:
+            # the other boats as AIS targets, for the AIS layer of every boat's costmaps
+            actions.append(ais_node(boats, settings['hull']))
+        if enable_watchdog and enable_auto_reset:
+            # reset the demo when the survey is mostly done and nobody is playing
+            actions.append(auto_reset_node(boats, auto_reset_overrides))
+    if enable_depth_contour:
+        # the line of 1 m of water at the current tide over the truth grid, for CAMP
+        actions.append(depth_contour_node(mbes_grid_file, arg('target_file')))
     if lifecycle_guard:
         executable = os.path.join(get_package_prefix('launch_manager_proto'), 'lib',
                                   'launch_manager_proto', 'launch_manager_proto')
@@ -792,9 +1070,54 @@ def generate_launch_description():
                 'With enable_nav: compose the nav2 servers of each boat into one container '
                 '(demo_nav2_composed_launch.py, issue 116) instead of one process per server '
                 '(the bring-up of ben_project11 with use_composition:=False, as on the boat).'),
+        declare('target_file',
+                PathJoinSubstitution([share, 'config', 'demo_target_polygon_camp.json']),
+                'The CAMP file of the target area. Its bounding box centre is the point every '
+                "boat's <boat>/map frame is anchored at (mru_transform map origin; the same "
+                "point the fused CUBE's demo_survey frame uses), so the four map frames "
+                'coincide and one static costmap map serves every boat with enable_nav.'),
+        declare('costmap_min_depth', TextSubstitution(text=repr(demo_costmap.DEFAULT_MIN_DEPTH_M)),
+                'With enable_nav: water shallower than this (metres, MLLW depth of the truth '
+                'grid, no tide) is an obstacle in both nav2 costmaps of every boat, through a '
+                'static layer fed from the truth grid (marine_simulation.demo_costmap). The '
+                'hull draws 0.4 m and the lowest tide is 0.35 m below MLLW: 1 m keeps a '
+                'quarter metre under the keel. The watchdogs weigh their cuts by the same '
+                'depth.'),
+        declare('costmap_margin', TextSubstitution(text=repr(demo_costmap.DEFAULT_MARGIN_M)),
+                'With enable_nav: how far (metres) the obstacles of the static costmap layer '
+                'are grown around the land and the shallows: half the 35 m hull plus turn '
+                'room. 0 is allowed; a negative value is refused.'),
         declare('enable_watchdog', TextSubstitution(text='true'),
                 'With enable_nav, run the watchdog of each boat: an idle or pad-less boat '
                 'surveys its own section of the target area. Ignored without enable_nav.'),
+        declare('enable_ais', TextSubstitution(text='true'),
+                'With enable_nav: every boat sees the others as simulated AIS targets (one '
+                'node, scripts/demo_ais.py, reporting the navigation of each boat every 2 s on '
+                '/<boat>/ais/contacts of the others) and both of its nav2 costmaps mark them '
+                '(an ais_layer::AISLayer, marine_simulation.demo_nav): planned transits go '
+                'around them, survey lines are not planned. Ignored without enable_nav.'),
+        declare('enable_auto_reset', TextSubstitution(text='true'),
+                "With enable_nav and enable_watchdog: reset the demo (the operator panel's "
+                'one-click Reset: every boat to its start, the grid and the score cleared) '
+                'once the survey covers auto_reset_coverage_threshold of the target area and '
+                'every boat has been autonomous for auto_reset_hold_s, at most once every '
+                'auto_reset_min_interval_s (scripts/demo_auto_reset.py). Ignored without '
+                'enable_nav or enable_watchdog.'),
+        declare('enable_depth_contour', TextSubstitution(text='true'),
+                'Draw in CAMP the line where the truth grid (mbes_grid_file) holds '
+                "contour_depth_m (1 m) of water at the simulator's current tide, moved with the "
+                'tide (scripts/demo_depth_contour.py, /demo/depth_contour; its values are '
+                'config/demo_params.yaml).'),
+        declare('auto_reset_coverage_threshold', TextSubstitution(text=''),
+                'Automatic reset: the covered fraction of the target area (0 to 1, the '
+                "coverage panel's covered figure) at or above which the demo may be reset. "
+                'Empty: the demo value in config/demo_params.yaml.'),
+        declare('auto_reset_hold_s', TextSubstitution(text=''),
+                'Automatic reset: seconds every boat must have been autonomous without a break '
+                '(a pad touch restarts it). Empty: the demo value in config/demo_params.yaml.'),
+        declare('auto_reset_min_interval_s', TextSubstitution(text=''),
+                "Automatic reset: seconds at least between two resets (the operator's count "
+                'too). Empty: the demo value in config/demo_params.yaml.'),
         declare('idle_timeout', TextSubstitution(text=''),
                 'Watchdog: seconds without pad activity before the boat surveys by itself. '
                 'Empty: the demo value in config/demo_params.yaml.'),
@@ -804,9 +1127,10 @@ def generate_launch_description():
         declare('line_spacing', TextSubstitution(text=''),
                 'Watchdog: metres between survey lines. Empty: the demo value in '
                 'config/demo_params.yaml.'),
-        declare('tide_speed_factor', TextSubstitution(text='10'),
-                'Tide speed multiplier (10 = ~75 min cycle, 3600 = ~12 sec cycle, '
-                '1 = real-time, 0 = a frozen tide).'),
+        declare('tide_speed_factor', TextSubstitution(text='248'),
+                'Tide speed multiplier on the constituent speeds: 248 = one M2 cycle every '
+                '3.0 minutes (745.2 min / 248), 10 = about 75 min, 1 = real time, '
+                '0 = a frozen tide.'),
         declare('charted_objects', TextSubstitution(text='true'),
                 'true: piers, pontoons, piles, buoys, beacons, rocks and wrecks of the ENC cells '
                 'installed with asv_sim block the boats; false: they do not.'),
@@ -816,13 +1140,42 @@ def generate_launch_description():
         declare('mbes_grid_file', TextSubstitution(text=''),
                 'Ground-truth bathymetry GeoTIFF sampled by the simulated multibeams. Empty '
                 '(default): $MBES_DEMO_GRID, else the demo truth grid at %s when it exists, '
-                'else the packaged 5 m chart grid.' % DEMO_GRID),
-        declare('cell_size', TextSubstitution(text='1.0'),
-                'CUBE grid cell size in metres.'),
-        declare('ping_interval', TextSubstitution(text='0.2'),
-                'Seconds between simulated multibeam pings.'),
-        declare('beam_count', TextSubstitution(text='120'),
-                'Beams per simulated multibeam ping.'),
+                'else the grid as built at %s (its land floods at high water), else the '
+                'packaged 5 m chart grid.' % (DEMO_GRID, DEMO_GRID_UNRAISED)),
+        declare('ping_interval', TextSubstitution(text='0.1'),
+                'Seconds between simulated multibeam pings. 0.1 (10 Hz): along-track spacing is '
+                'speed times interval, so a boat leaves a ping every 2 m (one CUBE cell) up to '
+                '20 m/s and gaps open above that: driving flat out (40 m/s) shows the holes too '
+                'much speed leaves, on purpose. The sonars lay each ping from the truth pose of '
+                'asv_sim, so pings at the 10 Hz of the navigation fixes are still distinct.'),
+        declare('beam_count', TextSubstitution(text='60'),
+                'Beams per simulated multibeam ping. At the demo cell size of 2 m a 150 degree '
+                'swath is about 96 m wide in 13 m of water, so 60 beams is 1.6 m across-track '
+                'spacing, still finer than a cell everywhere shallower than about 25 m, and it '
+                'halves the sounding rate into the one CUBE.'),
+        declare('attitude_latency', TextSubstitution(text='0.1'),
+                'Seconds the attitude and heading the simulated multibeam lays its swath '
+                'from lag the truth (mbes_sim attitude_latency; 0 = none). The sonar is '
+                'positioned from the true pose of the simulator at the dynamics update rate; '
+                'the navigation fix rate (asv_sim nav_update_divisor) is what the rest of '
+                'the stack sees. A hard turn at speed with a latency misplaces the outer '
+                'beams by about yaw rate times latency times range.'),
+        declare('sonar_max_range', TextSubstitution(text='120.0'),
+                'Metres: a simulated multibeam beam whose range to the seabed is longer is '
+                'dropped (mbes_sim max_range; the projector drops a detection beyond the '
+                'same range). At 150 degrees the outer beam is 75 degrees from the '
+                'vertical and a heel of up to 25 degrees in a turn tilts it to the '
+                'horizon; 120 m keeps every beam to about 80 degrees in 20 m of water and '
+                '84 in 13 m, and drops the horizon-skimmers that land soundings hundreds '
+                'of metres out.'),
+        declare('sonar_max_incidence', TextSubstitution(text='85.0'),
+                'Degrees from the vertical, after the attitude, beyond which a beam is '
+                'dropped before it is cast (mbes_sim max_incidence_deg); 0 < value <= 90.'),
+        declare('swath_angle', TextSubstitution(text='150'),
+                'Full swath angle of the simulated multibeam in degrees (0 < angle < 180). '
+                'The demo opens it from the mbes_sim default of 120 so the boats paint the '
+                'survey area '
+                'faster; the swath half width is depth times tan(angle / 2).'),
         declare('lifecycle_guard', TextSubstitution(text='true'),
                 'Run the lifecycle guard: after the launch, drive every boat lifecycle node '
                 'that a lost change_state reply left behind to active (issue 96). Turn it '

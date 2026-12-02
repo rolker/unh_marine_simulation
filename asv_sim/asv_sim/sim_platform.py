@@ -6,6 +6,7 @@ from typing import List
 
 import asv_sim.asv_sim_node
 from asv_sim_msgs.srv import SetPose
+from geographic_msgs.msg import GeoPoseStamped
 from geometry_msgs.msg import TwistWithCovarianceStamped
 from rcl_interfaces.msg import Parameter
 from rcl_interfaces.msg import ParameterDescriptor
@@ -26,6 +27,21 @@ _METERS_PER_DEG_LAT = 111320.0
 _MAX_QUATERNION_COMPONENT = 1e6
 
 
+def enu_to_body(east, north, up, yaw, pitch, roll):
+    """
+    Return an ENU velocity ``(east, north, up)`` in body axes (REP 103: x forward, y left).
+
+    ``yaw``, ``pitch`` and ``roll`` are the Tait-Bryan angles the IMU orientation is built
+    from (``transforms3d.taitbryan.euler2quat(yaw, pitch, roll)``, body to ENU), so the
+    velocity is expressed in the same attitude the orientation reports.
+    """
+    rotation = transforms3d.taitbryan.euler2mat(yaw, pitch, roll)
+    world = (east, north, up)
+    # body = R^T * world
+    return tuple(sum(rotation[row][col] * world[row] for row in range(3))
+                 for col in range(3))
+
+
 class Platform:
 
     def __init__(self, name: str, node: 'asv_sim.asv_sim_node.AsvSim'):
@@ -38,6 +54,8 @@ class Platform:
         self.position_publisher = None
         self.orientation_publisher = None
         self.velocity_publisher = None
+        self.truth_pose_publisher = None
+        self.namespace = None
         self.start_params = {}
 
         self.throttle_subscriber = None
@@ -57,6 +75,23 @@ class Platform:
         node.declare_parameter(self.ns('start_heading'), 0.0)
 
         node.declare_parameter(self.ns('mru_frame'), 'mru')
+        # The simulator's own truth, for consumers that are part of the
+        # simulation (mbes_sim lays its swath from it): the true position and
+        # attitude on every dynamics update, no sensor noise, independent of
+        # the navigation rate the rest of the stack sees.
+        node.declare_parameter(
+            self.ns('publish_truth_pose'), True,
+            ParameterDescriptor(
+                description='Publish geographic_msgs/GeoPoseStamped on '
+                '<namespace>/sim/truth_pose on every dynamics update: the '
+                'true position, altitude and attitude, no noise. False '
+                'removes the publisher.'))
+        node.declare_parameter(
+            self.ns('base_link_frame'), name + '/base_link',
+            ParameterDescriptor(
+                description='frame_id of the truth pose: the frame the '
+                'pose is the pose OF (the boat body), as the rest of the '
+                'stack names it.'))
 
         # Sensor noise parameters (measurement uncertainty, Layer 3)
         node.declare_parameter(
@@ -125,6 +160,7 @@ class Platform:
                     self.node.create_publisher(
                         TwistWithCovarianceStamped,
                         self.namespace + '/velocity', 5))
+                self._syncTruthPublisher()
 
                 self.throttle_subscriber = (
                     self.node.create_subscription(
@@ -145,6 +181,11 @@ class Platform:
                 self.start_params['heading'] = param.value
             if param.name == self.ns('mru_frame'):
                 self.mru_frame = param.value
+            if param.name == self.ns('base_link_frame'):
+                self.base_link_frame = param.value
+            if param.name == self.ns('publish_truth_pose'):
+                self.publish_truth_pose = bool(param.value)
+                self._syncTruthPublisher()
 
             # Sensor noise parameters
             if param.name == self.ns('sensor_noise.gps.horizontal'):
@@ -247,6 +288,35 @@ class Platform:
     def rudder_callback(self, data):
         self.rudder = max(min(data.data, 1.0), -1.0)
 
+    def _syncTruthPublisher(self):
+        """Create or drop the truth pose publisher to match the parameter."""
+        wanted = getattr(self, 'publish_truth_pose', True)
+        if self.namespace is None:
+            return
+        if wanted and self.truth_pose_publisher is None:
+            self.truth_pose_publisher = self.node.create_publisher(
+                GeoPoseStamped, self.namespace + '/sim/truth_pose', 5)
+        elif not wanted and self.truth_pose_publisher is not None:
+            self.node.destroy_publisher(self.truth_pose_publisher)
+            self.truth_pose_publisher = None
+
+    def truthPose(self) -> GeoPoseStamped:
+        """Return the true pose, no noise, in the IMU's ENU convention."""
+        msg = GeoPoseStamped()
+        msg.header.stamp = self.dynamics.last_update.to_msg()
+        msg.header.frame_id = self.base_link_frame
+        msg.pose.position.latitude = math.degrees(self.dynamics.latitude)
+        msg.pose.position.longitude = math.degrees(self.dynamics.longitude)
+        msg.pose.position.altitude = float(self.dynamics.altitude)
+        yaw = math.radians(90.0) - self.dynamics.heading
+        q = transforms3d.taitbryan.euler2quat(
+            yaw, self.dynamics.pitch, self.dynamics.roll)
+        msg.pose.orientation.x = q[1]
+        msg.pose.orientation.y = q[2]
+        msg.pose.orientation.z = q[3]
+        msg.pose.orientation.w = q[0]
+        return msg
+
     def update(self):
         now = self.node.get_clock().now()
         if (self.last_command_timestamp is None
@@ -259,6 +329,8 @@ class Platform:
             self.have_commands_pub.publish(Bool(data=True))
 
         diag = self.dynamics.update(self.throttle, self.rudder, now)
+        if self.truth_pose_publisher is not None:
+            self.truth_pose_publisher.publish(self.truthPose())
 
         for key, value in diag.items():
             if key not in self.diag_publishers:
@@ -310,7 +382,13 @@ class Platform:
         imu.linear_acceleration.x = self.dynamics.a
         self.orientation_publisher.publish(imu)
 
-        # Velocity with sensor noise
+        # Velocity with sensor noise, in BODY axes (x forward, y left) and stamped with
+        # mru_frame, the body-aligned sensor frame, as the real boats' sources report it
+        # (bizzyboat: mavros local_position/velocity_body and the SBG's body velocity).
+        # mru_transform rotates it from header.frame_id into base_link (REP 105), so
+        # world east/north components stamped with a body frame came through unrotated
+        # and odom read them as surge and sway: asv_helm's speed PID then saw -10 m/s
+        # for a boat heading west at 10 m/s and opened the throttle (2026-10-22).
         twcs = TwistWithCovarianceStamped()
         twcs.header.stamp = self.dynamics.last_update.to_msg()
         twcs.header.frame_id = self.mru_frame
@@ -323,6 +401,9 @@ class Platform:
                      + math.radians(
                          random.gauss(0.0, self.velocity_course_noise)))
         course_angle = math.radians(90.0) - noisy_cog
-        twcs.twist.twist.linear.x = math.cos(course_angle) * noisy_sog
-        twcs.twist.twist.linear.y = math.sin(course_angle) * noisy_sog
+        forward, left, _ = enu_to_body(
+            math.cos(course_angle) * noisy_sog, math.sin(course_angle) * noisy_sog, 0.0,
+            yaw, pitch, roll)
+        twcs.twist.twist.linear.x = forward
+        twcs.twist.twist.linear.y = left
         self.velocity_publisher.publish(twcs)

@@ -58,7 +58,7 @@ boat's ``joy`` topic, so ``joy_to_helm``, ``helm_manager``, ``asv_helm`` and
   colour (these are the CAMP tab names and colours),
 - driving one boat moves only that boat,
 - all four driven at once move, on different courses,
-- every boat's CUBE coverage topics deliver.
+- the one CUBE (``/demo/mbes/cube_bathymetry``) is there and its fused grid delivers.
 
 With ``--nav`` the boats run the navigation stack (``enable_nav:=true``, or ``--nav`` of the
 manager with ``--demo``), and the self-test also checks that every nav2 lifecycle node of every
@@ -103,6 +103,7 @@ import sys
 import time
 
 import check_multi_boat_graph as graph
+from marine_simulation import demo_cube
 from marine_simulation import demo_nav
 from marine_simulation import demo_support
 import yaml
@@ -111,9 +112,19 @@ import yaml
 BOAT_NODES = (
     'asv_helm', 'chart_datum', 'helm_manager', 'joint_state_publisher', 'joy_to_helm',
     'mbes_sim', 'mru_transform', 'platform_sender', 'robot_state_publisher',
-    'sea_surface_estimator', 'sensors/mbes/cube_bathymetry',
-    'sensors/mbes/detections_to_pointcloud',
+    'sea_surface_estimator', 'sensors/mbes/detections_to_pointcloud',
 )
+# The one CUBE of the whole demo (demo_cube_launch.py), outside the boats' namespaces, and
+# the fused grid it publishes: what CAMP draws and the scorer scores.
+CUBE_NODE = demo_cube.CUBE_NODE_NAME
+GRID_TOPIC = demo_cube.GRID_TOPIC
+# Every boat publishes its soundings to the one fused CUBE's input, by design since the
+# CUBE was fused (2026-10-21), so that absolute topic is shared like /tf.
+SHARED_TOPICS = graph.SHARED_TOPICS | {demo_cube.SOUNDINGS_TOPIC}
+# The drive checks test isolation (one pad moves one boat), so the current, which moves
+# every boat, is switched off on asv_sim while they run and put back after: the demo's
+# tidal current (up to 5 m/s, 2026-10-21) drifted an idle boat 10 to 30 m in a check.
+CALM_WATER = {'environment.current.tidal.enabled': False, 'environment.current.speed': 0.0}
 # With navigation on, every boat also has these (relative to its namespace): mission_manager
 # and the nodes of ben_project11's nav2 bring-up (see marine_simulation.demo_nav).
 NAV_NODES = ('mission_manager', 'lifecycle_manager_navigation') + demo_nav.NAV2_SERVERS \
@@ -132,8 +143,11 @@ def fake_joy(throttle: float, rudder: float, full_speed: bool = True):
     """
     Return a Joy message as an Xbox pad would send it.
 
-    ``joy_to_helm`` publishes helm.rudder = -axes[3]; a negative slow-mode axis
-    (left trigger pulled) lifts its 35 % throttle limit.
+    ``joy_to_helm`` publishes helm.rudder = -axes[3]. The demo config
+    (``demo_params.yaml``) reads no slow-mode axis, so the throttle is at full
+    scale whatever ``full_speed`` says; the left trigger is still set the way
+    the node's default config (slow mode on ``axes[2]``) would want it, so the
+    test drives at full speed under either config.
     """
     from sensor_msgs.msg import Joy
     msg = Joy()
@@ -353,8 +367,8 @@ class SelfTest:
                  watchdog=None):
         import rclpy
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-        from marine_interfaces.msg import (
-            PlatformList, SonarVisualizationTile, TileCatalog)
+        from grid_map_msgs.msg import GridMap
+        from marine_interfaces.msg import PlatformList
         from sensor_msgs.msg import NavSatFix
         from std_msgs.msg import Bool
 
@@ -397,10 +411,9 @@ class SelfTest:
                     lambda m, b=b: self._on_heartbeat(b, m), 10)
         self.joy_pub = {}
         self.reset_pub = {}
-        self.catalog_entries = {b: None for b in boats}
-        self.tile_count = {b: 0 for b in boats}
-        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
-                             reliability=ReliabilityPolicy.RELIABLE)
+        self.grid_count = 0
+        self.grid_cells = 0
+        self.node.create_subscription(GridMap, GRID_TOPIC, self._on_grid, 10)
         for b in boats:
             self.node.create_subscription(
                 NavSatFix, '/%s/sensors/nav/position' % b,
@@ -409,13 +422,12 @@ class SelfTest:
                 self._joy_type(), '/%s/joy' % b, 10)
             self.reset_pub[b] = self.node.create_publisher(
                 Bool, '/asv_sim/%s/sim_reset' % b, 10)
-            self.node.create_subscription(
-                TileCatalog, '/%s/sensors/mbes/cube_bathymetry/coverage_catalog' % b,
-                lambda m, b=b: self.catalog_entries.__setitem__(b, len(m.entries)), latched)
-            self.node.create_subscription(
-                SonarVisualizationTile, '/%s/sensors/mbes/cube_bathymetry/coverage_tiles' % b,
-                lambda m, b=b: self.tile_count.__setitem__(b, self.tile_count[b] + 1),
-                QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT))
+
+    def _on_grid(self, msg):
+        self.grid_count += 1
+        self.grid_cells = max(self.grid_cells, sum(
+            1 for layer, data in zip(msg.layers, msg.data) if layer == 'elevation'
+            for v in data.data if v == v))     # finite elevation cells (NaN != NaN)
 
     def _on_heartbeat(self, boat, msg):
         for item in msg.values:
@@ -477,7 +489,7 @@ class SelfTest:
     # --- checks -----------------------------------------------------------------
 
     def wait_for_nodes(self, timeout):
-        expected = {'/asv_sim'}
+        expected = {'/asv_sim', CUBE_NODE}
         for b in self.boats:
             expected.update('/%s/%s' % (b, n) for n in self.boat_nodes())
             if self.joysticks:
@@ -490,7 +502,7 @@ class SelfTest:
             missing = expected - present
             if not missing and len(self.fix) == len(self.boats):
                 break
-        self.record('node set (one asv_sim, %d nodes per boat)' % (
+        self.record('node set (one asv_sim, one CUBE, %d nodes per boat)' % (
             len(self.boat_nodes()) + (1 if self.joysticks else 0)),
             not missing, 'missing: %s' % ', '.join(sorted(missing)) if missing else '')
         self.record('every boat publishes a position', len(self.fix) == len(self.boats),
@@ -551,7 +563,7 @@ class SelfTest:
             self.spin(1.0)
         self.record('every boat publishes its %d frames' % len(BOAT_FRAMES), not missing,
                     'missing: %s' % ', '.join(missing) if missing else '')
-        problems = graph.run_checks(self.sampler, self.boats, tf_seconds)
+        problems = graph.run_checks(self.sampler, self.boats, tf_seconds, SHARED_TOPICS)
         self.record('graph: unique nodes, one TF parent per frame, no cross-boat topics',
                     not problems, '; '.join(problems))
 
@@ -583,10 +595,13 @@ class SelfTest:
         Drive all boats at once; every boat follows only its own pad.
 
         The first boat is left idle while the others run at full throttle, and every
-        other boat also steers, so one boat stays put, some bend and some run straight.
+        other moving boat also steers, so one boat stays put, some bend and some run
+        straight. The idle boat's neighbour in the start row runs straight: steered, it
+        circled into the idle boat, and since the boats bounce (bumper boats, 2026-10-22)
+        the ram knocked the idle boat 15 m, which read as a pad driving the wrong boat.
         """
         throttles = {b: 0.0 if i == 0 else 1.0 for i, b in enumerate(self.boats)}
-        steering = {b: 0.8 if i % 2 else 0.0 for i, b in enumerate(self.boats)}
+        steering = {b: 0.8 if i >= 2 and i % 2 == 0 else 0.0 for i, b in enumerate(self.boats)}
         commands = {b: (throttles[b], steering[b]) for b in self.boats}
         self.reset()
         p0 = self.positions()
@@ -843,16 +858,16 @@ class SelfTest:
         self.check_nav_active('after the attract mode', timeout=30.0)
 
     def check_coverage(self, timeout):
+        """Check the one fused grid delivers, with mapped cells, after the boats pinged."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.spin(0.5)
-            if all(self.catalog_entries[b] and self.tile_count[b] for b in self.boats):
+            if self.grid_count and self.grid_cells:
                 break
-        for b in self.boats:
-            self.record('%s CUBE coverage topics deliver' % b,
-                        bool(self.catalog_entries[b]) and self.tile_count[b] > 0,
-                        'catalog entries %s, coverage_tiles messages %d'
-                        % (self.catalog_entries[b], self.tile_count[b]))
+        self.record('the fused CUBE grid %s delivers' % GRID_TOPIC,
+                    self.grid_count > 0 and self.grid_cells > 0,
+                    '%d grids, at most %d mapped cells in one' % (self.grid_count,
+                                                                  self.grid_cells))
 
     def check_scorer(self, timeout, centre):
         """
@@ -902,6 +917,55 @@ class SelfTest:
         self.record('the scorer assesses the target area it is given', bool(assessed),
                     'area_total %.0f m2' % assessed[-1].area_total if assessed
                     else 'no CoverageAssessment for it')
+
+    def set_asv_sim_parameters(self, values: dict, timeout: float = 10.0) -> dict:
+        """
+        Set ``values`` on /asv_sim and return what they were (to put back), or {} on failure.
+
+        A failure is recorded as a check, so a run whose water could not be calmed says why
+        its drive checks may see the current.
+        """
+        from rcl_interfaces.srv import GetParameters, SetParameters
+        from rclpy.parameter import Parameter, parameter_value_to_python
+        if not values:
+            return {}
+        getter = self.node.create_client(GetParameters, '/asv_sim/get_parameters')
+        setter = self.node.create_client(SetParameters, '/asv_sim/set_parameters')
+        try:
+            if not (getter.wait_for_service(timeout_sec=timeout)
+                    and setter.wait_for_service(timeout_sec=timeout)):
+                self.record('asv_sim parameters set for the drive checks', False,
+                            'no /asv_sim parameter services')
+                return {}
+            names = list(values)
+            future = getter.call_async(GetParameters.Request(names=names))
+            self._wait(future, timeout)
+            if future.result() is None:
+                self.record('asv_sim parameters set for the drive checks', False,
+                            'get_parameters timed out')
+                return {}
+            before = {n: parameter_value_to_python(v)
+                      for n, v in zip(names, future.result().values)}
+            request = SetParameters.Request(
+                parameters=[Parameter(n, value=v).to_parameter_msg() for n, v in values.items()])
+            future = setter.call_async(request)
+            self._wait(future, timeout)
+            ok = future.result() is not None and all(
+                r.successful for r in future.result().results)
+            if not ok:
+                self.record('asv_sim parameters set for the drive checks', False,
+                            'set_parameters failed for %s' % ', '.join(names))
+                return {}
+            return before
+        finally:
+            self.node.destroy_client(getter)
+            self.node.destroy_client(setter)
+
+    def _wait(self, future, timeout):
+        import rclpy
+        deadline = time.monotonic() + timeout
+        while not future.done() and time.monotonic() < deadline:
+            rclpy.spin_once(self.node, timeout_sec=0.1)
 
     def reset(self):
         from std_msgs.msg import Bool
@@ -1068,8 +1132,12 @@ def main(argv=None):
                         else:
                             test.check_watchdog_attract(args.nav_seconds)
                     else:
-                        test.check_solo(args.drive_seconds)
-                        test.check_together(args.drive_seconds + 2.0)
+                        saved = test.set_asv_sim_parameters(CALM_WATER)
+                        try:
+                            test.check_solo(args.drive_seconds)
+                            test.check_together(args.drive_seconds + 2.0)
+                        finally:
+                            test.set_asv_sim_parameters(saved)
                         if args.nav:
                             test.check_nav_active('after start')
                             test.check_nav_mission(args.nav_seconds)
