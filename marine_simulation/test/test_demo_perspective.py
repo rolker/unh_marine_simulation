@@ -316,7 +316,7 @@ STATE = bytes.fromhex('000000ff00000000fd000000010000000300000269')
 
 def _write_entry(path, name, geometry=GEOMETRY, state=STATE, areas=None, raw=None):
     """Store a demo perspective's mainwindow group with QSettings, the way rqt writes it."""
-    settings = QT.QSettings(str(path), QT.QSettings.IniFormat)
+    settings = QT.QSettings(str(path), QT.QSettings.Format.IniFormat)
     base = 'perspective/%s/mainwindow/' % name
     if raw is not None:
         settings.setValue(base + 'geometry', raw)

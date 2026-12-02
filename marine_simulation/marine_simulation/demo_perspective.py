@@ -274,7 +274,7 @@ def _settings_reader(settings_file: str) -> Iterator[Optional[object]]:
     with tempfile.TemporaryDirectory(prefix='demo_perspective.') as directory:
         copy = os.path.join(directory, 'rqt_gui.ini')
         shutil.copyfile(settings_file, copy)
-        settings = qt.QSettings(copy, qt.QSettings.IniFormat)
+        settings = qt.QSettings(copy, qt.QSettings.Format.IniFormat)
         try:
             yield settings
         finally:
