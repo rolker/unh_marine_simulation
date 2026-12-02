@@ -40,6 +40,14 @@ TEST(ThrottleFloor, AnUnknownSurgeKeepsTheFullFloor)
     throttleFloor(1.0, 0.5, 2.0, std::numeric_limits<double>::quiet_NaN(), true), 0.5);
 }
 
+TEST(ThrottleFloor, AFactorAboveOneNeverAsksForMoreThanFullThrottle)
+{
+  EXPECT_DOUBLE_EQ(throttleFloor(1.0, 2.0, 0.0, 0.0, true), 1.0);
+  EXPECT_DOUBLE_EQ(throttleFloor(-0.8, 2.0, 0.0, 0.0, true), 1.0);
+  EXPECT_DOUBLE_EQ(throttleFloor(1.0, 2.0, 2.0, 1.0, true), 0.5);     // fades from 1
+  EXPECT_DOUBLE_EQ(throttleFloor(0.25, 2.0, 0.0, 0.0, true), 0.5);    // below 1: as before
+}
+
 TEST(ThrottleFloor, ParametersMustBeFiniteAndNotNegative)
 {
   EXPECT_TRUE(validFloorParameter(0.0));

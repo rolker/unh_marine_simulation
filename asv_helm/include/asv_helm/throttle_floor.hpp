@@ -21,10 +21,12 @@ namespace asv_helm
 /// measured surge, from all of it at rest to none at `steerage_speed` and above.
 /// `steerage_speed` 0 (the default), or a surge that is not known (no fresh odometry),
 /// keeps the full floor: the historical behaviour.
+/// The floor is at most 1, the full throttle, so a factor above 1 cannot raise the
+/// throttle asv_helm publishes past the [-1, 1] it clamps to.
 inline double throttleFloor(
   double rudder, double factor, double steerage_speed, double surge, bool surge_known)
 {
-  const double floor = factor * std::abs(rudder);
+  const double floor = std::min(1.0, factor * std::abs(rudder));
   if (!(steerage_speed > 0.0) || !surge_known || !std::isfinite(surge)) {
     return floor;
   }
