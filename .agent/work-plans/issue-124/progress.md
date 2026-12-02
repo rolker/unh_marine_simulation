@@ -445,3 +445,31 @@ By the owner's division of work of 2026-12-02, the pull request is then built, t
 Outside reviewers: Codex ran in both rounds (round 1 on the five risk areas after the whole diff exceeded its size limit, round 2 on the fix diff); Gemini failed in round 1 for the fourth time that week (headless mode denied a tool call) and was not asked in round 2.
 
 Still open for the owner: the review's three proposed issues, the fix pass's proposed issue (the body-frame velocity's z component), the Implementation entry's proposed issues, and whether this merges before unh_marine_navigation#117's last part.
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-02 12:29 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**PR**: #125 at `8bba246`
+
+**Owner's decision (2026-12-02, at the pull request)**: to "How should `clean_shared_memory` come in?" he answered **"Opt-in flag (Recommended)"**: "Adds `--clean-shm` (default off) to the demo manager and has `run_demo.sh` pass it, so the demo keeps its protection and other ways of starting the manager do not clean unasked. One small commit with a test; undone by reverting it."
+
+**Second owner decision (2026-12-02)**: to "Does `demo_costmap.py` come in with this import?" he answered **"Keep, file an issue (Recommended)"**: it stays imported unchanged, and an issue for replacing it with `s57_grids` and `s57_layer` is drafted for his approval by the host.
+
+**What changed** (one commit):
+- `demo_manager.py`: `--clean-shm` / `--no-clean-shm` (`argparse.BooleanOptionalAction`, default off); the call to `demo_support.clean_shared_memory()` runs only under `if args.clean_shm:`. Help text says what it removes and that the files can be any ROS process of the same user, on any domain. The "nobody's but ours" comment now says the lock is per home directory and covers demos only, so the files can belong to the same user's other ROS work on any domain (other users' files are out of reach in the sticky `/dev/shm`). Module docstring mentions that `run_demo.sh` passes the flag.
+- `run_demo.sh`: passes `--clean-shm` as the first manager option (not with `--help`), so a caller's `--no-clean-shm` comes later and wins; header comment explains.
+- Tests: `test_demo_manager.py` gains a parametrized test (default: not called; `--clean-shm`: called; `--no-clean-shm`: not; `--clean-shm --no-clean-shm`: not); the existing order test and refused-start test now pass `--clean-shm` so they still test what they did. `test_run_demo.py` gains a test that the manager receives `--clean-shm`, that `--no-clean-shm` follows it, and that `--help` gets neither; the five exact-argument-list tests now expect `--clean-shm` first. The three `clean_shared_memory` tests in `test_demo_support.py` are unchanged and pass.
+- README: options table row; "What the one command does" and "Demo launch manager" by-hand lines show `--clean-shm`; the troubleshooting paragraph says `run_demo.sh` passes it and other starts do not clean unless asked.
+
+**Every place that starts `demo_manager.py`** (`git grep -n demo_manager`):
+- `scripts/run_demo.sh`: the demo; passes `--clean-shm`.
+- `scripts/install_demo_shortcut.sh` (desktop icon): runs `run_demo.sh`, so the demo; cleans through it, no change.
+- `README.md` "the same, by hand" line in "Demo launch manager" and the "what it runs" block: describe the demo; now show `--clean-shm`.
+- `scripts/demo_boats_selftest.py --demo` (`demo_manager.py --profile headless`): another way; does not pass it.
+- `test/test_demo_manager_live.py`: another way (a test on a private domain); does not pass it.
+- `README.md` other by-hand examples (`--profile headless`, `--no-layout`, `--boats ... --no-joysticks --no-layout`, `--nav`, `--discovery-server`), `launch_manager_proto/README.md` (`ros2 run marine_simulation demo_manager.py`): other ways; unchanged.
+- Launch files and `demo_manager.yaml` only mention it in comments; no desktop files are tracked.
+- `doc/ocean_discovery_day_2026.md` ("the manager deletes empty port files before each start (`c639848`)") is a dated field record; left as written.
+
+**Tests (Rolling)**: `python3 -m pytest marine_simulation/test/test_demo_manager.py marine_simulation/test/test_run_demo.py`: 241 passed, 5 failed; the 5 are the known Rolling-only ones (3 `test_demo_manager` perspective cases on Qt 6 `QSettings.IniFormat`, 2 `test_run_demo` ctrl-c cases under bash 5.3, returncode -13). `-k clean` across the package test directory: 17 passed, 1 skipped (live test, datum grids missing). `ament_flake8` on the three changed Python files: no problems. `bash -n run_demo.sh`: ok (shellcheck not installed). No Jazzy run on this machine.
