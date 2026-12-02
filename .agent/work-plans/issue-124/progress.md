@@ -127,3 +127,17 @@ The plan is sound and its facts check out: clean merge by hash, correct 156 coun
 - [ ] Add the clean-tree precondition, `merge --abort` / reset-to-pre-merge recovery, the `HEAD^2` hash check and the tree-diff check to step 1.
 - [ ] Record `test_tide_integration` and `test_copyright` as passing on Rolling before and after the merge; name `launch_test` for the tide test in the Jazzy checklist.
 - [ ] In step 5, quote only package-worktree results and baseline any failure against `e699a42`.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-02 11:05 -05:00
+**By**: Claude Code Agent (claude-fable-5-2)
+**Decided-by**: host (the plan review's verdict is ready; its four findings are directions for implement and the pull request body, none changes the approach)
+**After**: plan
+**Decision**: proceed
+
+The Plan Review at `47f895f` (plan `31eff6c`) found: (1) medium, the field hashes can be lost after step 1 by a squash or rebase merge or a rebase of the branch; (2) medium, step 1 does not prevent a half-merged state; (3) low, `test_tide_integration` and `test_copyright` are not real failures (the tide test passes under `launch_test`, which is how it must be run); (4) low, the pull request body quotes only the Rolling re-run in the package worktree, each failure compared with `e699a42` in the same environment. All four are quoted in the implement handoff as corrections to the plan.
+
+Host decision, open to the owner's veto: the stale `asv_sim.platform` mention in the docstring of `demo_boat_keeper.py` is corrected in its own one-line commit after the test import repair.
+
+Left for the owner at the pull request, as the plan presents them: whether `demo_costmap.py` comes in, stays out or is off by default; whether `clean_shared_memory` comes in, stays out or runs only on request; whether this merges before unh_marine_navigation#117's last part. The implement pass imports both as the field branch has them and changes neither.
