@@ -383,3 +383,49 @@ The earlier Implementation entry calls the 7 flake8 `C420` failures in `marine_s
 - `launch_manager_proto`: `python3 -m pytest test/` gives 253 passed and 1 failed. The failure is `test_launch_manager.py::test_a_run_once_group_that_fails_is_loud_and_the_rest_keeps_running`, the pre-existing failure the earlier entry recorded (it fails the same way at `e699a42`). `test_flake8` now passes. The fixed stubborn test passed on its own first (`-k ignores_signals`). Afterwards no `stubborn_*` or `fake_lifecycle_node` process was left.
 - `marine_simulation`: `python3 -m pytest test/test_demo_record.py` gives 48 passed.
 - `ament_flake8`: `asv_sim` and `launch_manager_proto` find no problems. `marine_simulation` has 7 errors, all of them the `C420` above (no `CNL100` left). `mbes_sim` has 6, from code this pass did not touch and not part of a test suite (mbes_sim has no `test_flake8`): 5 in `launch/mbes_sim_launch.py`, which is unchanged from jazzy, and one more `CNL100` in the new field test `mbes_sim/test/test_demo_bathy.py:324`. That `CNL100` is outside the 12 the host named, so it was not changed.
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-02 12:01 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Verdict**: approved
+**Dispatch**: resumed (agent a1521f2b6a1ffbd89, resume 1 of 3)
+
+**Branch**: feature/issue-124 at `ae04681`
+**Base**: origin/jazzy
+**Depth**: Deep (reason: whole-branch classification, 129 files and +29,800 lines; this fix round is scoped to the seven fix commits `68aeaba` to `428da0e`)
+**Must-fix**: 0 | **Suggestions**: 0
+**Round**: 2 | **Ship**: recommended — no must-fix findings
+
+Each fix closes its round-1 finding:
+
+- **`68aeaba`**: `stubborn_launch.py` is used only by the `a9` test, and the fixture defaults its token to `x`. The token reaches the stubborn process through the manager's group `arguments`, the same path the other fixtures use. Checked on Rolling: while the test ran, a /proc scan found `stubborn_a9` on the process's command line, so the leak assert is not vacuous. The test passed, 1 passed in 21 s.
+- **`3def16f`**: the lock is now an RLock, and the new test re-enters `arm()` with the lock held.
+- **`be302a4`**: every path through the node still publishes a value in [-1, 1].
+  - The throttle is clamped to [-1, 1] before the floor (`asv_helm_node.cpp:96`).
+  - The floor is in [0, 1], and the fade only shrinks it.
+  - `max(t, floor)` and `min(t, -floor)` therefore stay in [-1, 1].
+  - A NaN factor cannot get through on_configure validation.
+- **`237a3dc`**: correct. An infinite tide no longer pings either.
+- **`c79d24f`**: correct.
+- **`d21fcf7`**: correct.
+- **`428da0e`**: whitespace only.
+
+The 13th `CNL100`, at `mbes_sim/test/test_demo_bathy.py:324`: round 1 was right.
+- The file exists on `origin/jazzy`, and the merge only modifies it.
+- `git blame` puts line 324 in `84d492a`, an ancestor of `origin/jazzy`.
+- `ament_flake8` on an `origin/jazzy` export flags the same line.
+- It is not from the import, and `mbes_sim` has no `test_flake8`.
+
+Codex ran on the fix diff only (`16534e4..428da0e`, about 18 KB) and completed with 4 findings. None is kept:
+1. A signal arriving inside `Timer.cancel()`'s Event lock could still deadlock. This is real, but it is a narrower remainder of a round-1 suggestion, and no config can trigger it. Noted, not a finding.
+2. The fixed token `a9` is shared by two runs of the same test overlapping on one machine. That is a narrow case, and far better than the machine-wide match. Its "vacuous assert" concern is disproved by the /proc check above.
+3. `math.isfinite` overflows on a YAML integer of 10^400. Not plausible.
+4. Capping before the fade changes the curve only for a factor above 1. No configuration uses one (the demo uses 0.5), and the behaviour for factors of 1 or less is unchanged.
+
+Gemini was not asked, after four failures today.
+
+The host's decisions stand. The z-velocity point is a proposed issue. The three proposed issues from round 1 remain open for the owner.
+
+### Findings
+- [ ] No issues found. LGTM.
