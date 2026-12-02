@@ -61,3 +61,16 @@ issue: 124
 - [ ] Present the `demo_costmap.py` and `clean_shared_memory` decisions to the owner at the pull request with the risk of each, and apply his choice in a follow-up commit.
 - [ ] Confirm the merge ordering (unh_marine_navigation#117, cube_bathymetry#188, camp, unh_marine_autonomy#439 first) is recorded in the PR description so it is not merged early.
 - [ ] Check that each of the three defect fixes has a regression test and that new opt-in parameters are documented; file an issue for any gap too large for a small commit.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-02 10:54 -05:00
+**By**: Claude Code Agent (claude-fable-5-2)
+**Decided-by**: host (the review's actions are all work for the plan and the pull request; none changes the issue's scope)
+**After**: issue-actions
+**Decision**: proceed
+
+The owner started this drive on 2026-12-02 with a standing go-ahead: "yes, keep on making progress towards having everthing imported, then rolling port done." The Issue Review's actions go into the plan-task handoff as they are. Two points the host adds for the plan:
+
+- Since 2026-12-02 the pull request is prepared and reviewed on this machine (Rolling only) and then built, tested and merged by an agent on the owner's Jazzy machine. The plan names what that agent must build and run.
+- The issue says this import goes last, after unh_marine_navigation#117, cube_bathymetry#188, camp and unh_marine_autonomy#439. cube_bathymetry#188 and unh_marine_autonomy#439 are on `jazzy`; camp is pull request rolker/camp#250, in testing; unh_marine_navigation#117 has parts 1 and 2 of 5 on `jazzy` and part 3 waits for the owner. Preparing this pull request does not wait for them; whether it merges before navigation's last part is the owner's at the merge question.
