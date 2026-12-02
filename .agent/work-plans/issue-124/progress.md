@@ -602,3 +602,25 @@ Codex (codex-cli 0.156.1) was started twice in parallel at 13:25:36 through `_cl
 
 ### Findings
 - [ ] Cold read did not run: Codex usage limit, retry after 14:25 -05:00
+
+## Local Review
+**Status**: complete
+**When**: 2026-12-02 14:33 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Verdict**: changes-requested
+
+**PR**: #125 at `562012a` (code head `8fe4171`; no code change since)
+**Depth**: Deep (reason: cold read, cross-model only: codex, per handoff); 31,413 changed lines, 129 files. The diff exceeds Codex's prompt limit, so it was split into two cold prompts (title, URL and diff only, nothing from earlier reviews), run by the host through `_cli_review.sh codex` after the 13:25 usage-limit failure: (1) production, `git diff origin/jazzy...HEAD` for 65 files, 818,778 characters; (2) the 54 changed test files, 784,122 characters. Not given to Codex: Markdown, `.agent/` records and `marine_simulation/config/demo.perspective` (10 files, about 325 KB of diff).
+**Must-fix**: 5 | **Suggestions**: 1 (Codex's ratings, kept; the lead judges all six real)
+
+Each finding below gives Codex's rating, the lead's judgment after reading the code at the cited line, whether the Integrated Review @ `8fe4171` already records it, and the code path (single-boat simulator, demo only, or both). Whether a real finding is fixed here or stays a follow-up is for triage and the owner (standing direction: no big changes during the port; a defect left alone becomes an issue draft).
+
+### Findings
+- [ ] (must-fix; lead: real) Map overrides (`mbes_grid_file`, `costmap_min_depth`, `costmap_margin`, `charted_objects`) passed as extra `name:=value` arguments reach only `spec.groups['boats']`, not `nav_map`; confirmed at lines 490-491. Already recorded: S3, follow-up draft **I3**. Path: demo only. — `marine_simulation/scripts/demo_manager.py:490`
+- [ ] (must-fix; lead: real) `cast_swath` keeps the last of a fixed number of fixed-point iterates with no residual check, so an unconverged range is published; Codex reproduced 2.32 m off the bottom at 10 m depth, 20 % slope, 75-degree beam, consistent with I1's own reproduction. Already recorded: S4, follow-up draft **I1**. Path: both (worst at the demo's 75-degree beams; single-boat default 60-degree outer beams much less affected). — `mbes_sim/mbes_sim/swath.py:297`
+- [ ] (must-fix; lead: real) The body-frame velocity is computed with `enu_to_body(..., 0.0, yaw, pitch, roll)` and the body-Z component is discarded (`forward, left, _`), so the published x/y are not recoverable as horizontal velocity under pitch or roll. Already recorded: "body-frame nav velocity drops its z component", follow-up draft **I2** (check what the real boats publish in z first). Path: both. — `asv_sim/asv_sim/sim_platform.py:404`
+- [ ] (must-fix; lead: real) `reap()` rescans with `[p for p in find(tag) if p in remaining]`, so a tagged process that appears after the first scan is never signalled and the reaper can report done while it lives. Already recorded: "the reaper misses tagged children forked after its first scan", follow-up draft **I4**. Path: demo only (`launch_manager_proto` is used only by the demo manager). — `launch_manager_proto/launch_manager_proto/reaper.py:89`
+- [ ] (must-fix; lead: real, narrow window) The fake recorder writes the `hup=` readiness marker before installing its SIGINT/SIGTERM handlers; `_start()` returns on that marker and the test signals at once, so a descheduled fake recorder can die on default SIGINT and the test flakes. Test-only; the fix is to write the marker after both handlers. New (not in the Integrated Review or drafts I1 to I4). Path: demo only (tests `scripts/demo_record.py`). — `marine_simulation/test/test_demo_record.py:476`
+- [ ] (suggestion; lead: real) The real-process recorder tests have no unconditional cleanup (fixture teardown or `try/finally`), so a failed assertion or `communicate()` timeout can leave the supervisor or the detached fake recorder running. Test-only. New. Path: demo only. — `marine_simulation/test/test_demo_record.py:520`
+
+Summary: four of Codex's six findings are already in the Integrated Review's follow-up drafts (I1, I2, I3, I4) and were deferred there by the owner's directions; the two new ones are test-only, in the demo recorder's tests. Codex did not see the Markdown, `.agent/` or `demo.perspective` changes.
