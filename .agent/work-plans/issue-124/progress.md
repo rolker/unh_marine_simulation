@@ -334,10 +334,10 @@ Cross-model:
 - [x] (suggestion) The throttle floor factor is validated only as finite and >= 0, and the floor is applied after the [-1, 1] clamp, so a factor above 1 publishes |throttle| > 1. Cap the factor at 1, or clamp after the floor (Codex agrees). — `asv_helm/include/asv_helm/throttle_floor.hpp:27`
 - [x] (suggestion) A NaN tide now pings and publishes depth NaN (the old guard `> 0` rejected it). Add `math.isfinite(self.tide_level)` to the guard. — `mbes_sim/mbes_sim/mbes_sim.py:315`
 - [x] (suggestion) `beam_count < 1` raises ValueError in the timer callback and stops the node; the other parameters fall back with a warning. — `mbes_sim/mbes_sim/mbes_sim.py` (beam_angles call)
-- [ ] (suggestion) The body-frame twist drops the body z component, so horizontal speed reads about 1-2 % low at the demo's trim and under waves. Publish it as `linear.z` (Codex agrees). — `asv_sim/asv_sim/sim_platform.py:404`
+- [x] (suggestion) The body-frame twist drops the body z component, so horizontal speed reads about 1-2 % low at the demo's trim and under waves. Publish it as `linear.z` (Codex agrees). — `asv_sim/asv_sim/sim_platform.py:404` (deferred: to a proposed issue: it changes what every consumer of the nav velocity receives, and what the real boats publish in z must be checked first)
 - [x] (suggestion) The recording config accepts `.nan`/`.inf`. A NaN `min_free_gb` disables the free-space stop, and an infinite `split_seconds` crashes at `int()`. Add `math.isfinite`. — `marine_simulation/marine_simulation/demo_record.py:196`
 - [x] (suggestion) The 12 `CNL100` from the import are worth one commit (a blank line after each class line). They fail `test_flake8` in `asv_sim` and `marine_simulation` on Rolling, and probably on Jazzy too, since ament_flake8 depends on flake8-class-newline. Test files only. — asv_sim 1, launch_manager_proto 6, marine_simulation 5
-- [ ] (suggestion) The records call the 7 `C420` failures "environmental, also fails on e699a42". They are in new field code (auto_reset_core.py, demo_boat_keeper.py) and are flagged only by Rolling's newer flake8-comprehensions. Relabel them in the PR body. — `.agent/work-plans/issue-124/progress.md:224`
+- [x] (suggestion) The records call the 7 `C420` failures "environmental, also fails on e699a42". They are in new field code (auto_reset_core.py, demo_boat_keeper.py) and are flagged only by Rolling's newer flake8-comprehensions. Relabel them in the PR body. — `.agent/work-plans/issue-124/progress.md:224` (deferred: old entry left as written; the correction (C420 is in new field files, flagged only by Rolling's newer flake8) is stated in the Implementation entry for the PR body)
 - [ ] (proposed issue) launch_manager_proto exit guard and reaper edge cases:
   - after a stop of more than 30 s (ctrl-z, SIGSTOP), faulthandler's freeze exit ends a healthy manager;
   - a closed terminal's double SIGHUP counts as the second, hard signal;
@@ -347,3 +347,39 @@ Cross-model:
   - any detached process that inherits the tag is killed (document whether that is intended).
 - [ ] (proposed issue) At the default `idle_rpm` 750 and clutch 0, thrust flips from +c·w_idle² at throttle 0 to -0.2·c·w_idle² at -0.01, a step at stick centre (the jet already had it). — `asv_sim/asv_sim/dynamics.py:662`
 - [ ] (proposed issue) The packaged chart `US5NH02M.tiff` puts all land at +2 m MLLW, so with the intertidal fix any tide above 2 m (the sim reaches +3.2 m) lets boats ping and drive over all land on the default grid.
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-02 12:06 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+
+**Branch**: feature/issue-124 at `428da0e`
+**Addressed**: Local Review (Pre-Push) at `8085fa1` (2026-12-02 11:46 -05:00), entry committed in `16534e4`
+**Commits**: `68aeaba`, `3def16f`, `be302a4`, `237a3dc`, `c79d24f`, `d21fcf7`, `428da0e`
+
+Each fix is a small follow-up commit on top of the field code, one fix per commit, with a test where one was cheap. No field code was refactored.
+
+### Actions
+- [x] (must-fix) `_stubborn_pids()` killed every process of the user with `SIG_IGN` in its command line. The stubborn fixture now takes the `token` launch argument and carries `stubborn_<token>` on its command line. The test matches that argument and `SIG_IGN`, as `Harness.leftovers()` matches its token. — `launch_manager_proto/test/test_launch_manager.py:332`, `test/fixtures/stubborn_launch.py` (`68aeaba`)
+- [x] `ExitGuard` now uses `threading.RLock`. Nothing relied on the lock being non-reentrant. A new test re-enters `arm()` with the lock held. — `launch_manager_proto/launch_manager_proto/manager.py:131` (`3def16f`)
+- [x] The throttle floor is now at most 1 (`std::min(1.0, factor * |rudder|)` in `throttleFloor`). That is the same as clamping after the floor, and unlike a change in the node it can be unit-tested. The factor is not capped. New gtest `AFactorAboveOneNeverAsksForMoreThanFullThrottle`. — `asv_helm/include/asv_helm/throttle_floor.hpp:27` (`be302a4`)
+- [x] The ping guard requires `math.isfinite(self.tide_level)`, so a NaN tide pings nothing, as before the intertidal change. An infinite tide also pings nothing now; before, it pinged with an infinite depth. New test `test_a_tide_that_is_not_a_number_pings_nothing`. — `mbes_sim/mbes_sim/mbes_sim.py:315` (`237a3dc`)
+- [x] A `beam_count` below 1 falls back to the declared default of 120, with a throttled warning, as the other parameters do. New test `test_a_beam_count_below_one_falls_back_to_the_default`. — `mbes_sim/mbes_sim/mbes_sim.py` (`c79d24f`)
+- [x] `load_config` refuses a non-finite `split_seconds` or `min_free_gb`, using the same message as the other bad values. Four new parametrized cases (NaN and inf for each). — `marine_simulation/marine_simulation/demo_record.py:196` (`d21fcf7`)
+- [x] The 12 flake8 `CNL100` places: a blank line after each class line, whitespace only, in test files (asv_sim 1, launch_manager_proto 6, marine_simulation 5). — (`428da0e`)
+- [x] The body-frame twist drops the body z component. — `asv_sim/asv_sim/sim_platform.py:404` (deferred: becomes a proposed issue, below. The fix changes what every consumer of the nav velocity receives, and the field commit says it publishes "as the real boats do", so what the real boats publish in z must be checked first)
+- [x] Records correction for the 7 flake8 `C420` failures. — `.agent/work-plans/issue-124/progress.md:224` (deferred: the old entry is left as written; the correction is below)
+- [ ] The review's three proposed issues (index 9 to 11: launch_manager_proto exit guard and reaper edge cases, the `idle_rpm` thrust step at stick centre, and the packaged chart's land at +2 m MLLW) are left open for the host to file. They are not code actions.
+
+### Correction to the records (for the PR body)
+The earlier Implementation entry calls the 7 flake8 `C420` failures in `marine_simulation` "environmental, also fails on e699a42". **That label is wrong.** All 7 are in new field files: `marine_simulation/marine_simulation/auto_reset_core.py:184-187` and `marine_simulation/scripts/demo_boat_keeper.py:205-207`. They are flagged only by Rolling's newer flake8-comprehensions. The PR body should label them "in imported field code; flagged only by Rolling's newer flake8 (C420)". They are still there after this pass, as instructed.
+
+### Proposed issue (from the deferral)
+**asv_sim: the body-frame nav velocity drops its z component.** `sim_platform.py` rotates the noisy SOG/COG velocity from ENU into the body frame and publishes only `linear.x` (forward) and `linear.y` (left). The body-frame z part is dropped. When the boat pitches or rolls (the demo's trim, waves), the horizontal speed read from `linear.x`/`linear.y` comes out about 1 to 2 % low. Before choosing between publishing `linear.z` and publishing the velocity level, check what the real boats' nav velocity carries in z. The field commit says it publishes "as the real boats do".
+
+### Tests (Rolling, this machine; no Jazzy here)
+- `asv_helm`: rebuilt with `build.sh --packages-select asv_helm` (`MAKEFLAGS=-j4`); `colcon test --parallel-workers 4`: 7 tests, 0 errors, 0 failures (`test_throttle_floor` 6 of 6, including the new case).
+- `mbes_sim`: `python3 -m pytest test/` gives 139 passed.
+- `launch_manager_proto`: `python3 -m pytest test/` gives 253 passed and 1 failed. The failure is `test_launch_manager.py::test_a_run_once_group_that_fails_is_loud_and_the_rest_keeps_running`, the pre-existing failure the earlier entry recorded (it fails the same way at `e699a42`). `test_flake8` now passes. The fixed stubborn test passed on its own first (`-k ignores_signals`). Afterwards no `stubborn_*` or `fake_lifecycle_node` process was left.
+- `marine_simulation`: `python3 -m pytest test/test_demo_record.py` gives 48 passed.
+- `ament_flake8`: `asv_sim` and `launch_manager_proto` find no problems. `marine_simulation` has 7 errors, all of them the `C420` above (no `CNL100` left). `mbes_sim` has 6, from code this pass did not touch and not part of a test suite (mbes_sim has no `test_flake8`): 5 in `launch/mbes_sim_launch.py`, which is unchanged from jazzy, and one more `CNL100` in the new field test `mbes_sim/test/test_demo_bathy.py:324`. That `CNL100` is outside the 12 the host named, so it was not changed.
