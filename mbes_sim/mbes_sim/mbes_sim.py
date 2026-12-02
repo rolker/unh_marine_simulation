@@ -291,6 +291,11 @@ class SonarSim(Node):
         """Lay the swath from ``pose``, stamp it ``now``, publish; True when a ping went out."""
         swath_angle = self.get_parameter('swath_angle').get_parameter_value().double_value
         beam_count = self.get_parameter('beam_count').get_parameter_value().integer_value
+        if beam_count < 1:
+            self.get_logger().warning(
+                'beam_count %r is not at least 1; using 120' % (beam_count,),
+                throttle_duration_sec=10.0)
+            beam_count = 120
         spacing = self.get_parameter('beam_spacing').get_parameter_value().string_value
         if spacing not in BEAM_SPACINGS:
             self.get_logger().warning(

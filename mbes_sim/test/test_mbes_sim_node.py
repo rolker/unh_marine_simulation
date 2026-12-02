@@ -333,3 +333,12 @@ def test_every_published_beam_carries_the_receive_beam_width(truth_node):
     assert truth_node.ping(truth_node.pose_for_ping(10.0), Time(nanoseconds=12 * 10**9))
     assert np.allclose(truth_node.detections_publisher.messages[-1].ping_info.rx_beamwidths,
                        np.radians(1.0))              # a bad value falls back to the default
+
+
+def test_a_beam_count_below_one_falls_back_to_the_default(truth_node):
+    truth_node.truth_callback(truth_msg(10.0))
+    truth_node.set_parameters([rclpy.parameter.Parameter(
+        'beam_count', rclpy.parameter.Parameter.Type.INTEGER, 0)])
+    assert truth_node.ping(truth_node.pose_for_ping(10.0), Time(nanoseconds=10 * 10**9))
+    (detections,) = truth_node.detections_publisher.messages
+    assert len(detections.rx_angles) == 120
