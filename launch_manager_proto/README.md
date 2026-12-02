@@ -231,6 +231,65 @@ This belongs in `ros2launch_session` as a scoped-shutdown call (the design's opt
 attribution tag, the per-pid shutdown and the handler cleanup are launch mechanics, not
 manager logic. It is not changed in this package's PR.
 
+## Exiting, hung or not
+
+A manager configured with `exit_when_all_stopped` ends when every group is at rest. Seen
+on the demo computer (2026-10-21): after the last group's processes had been SIGKILLed by
+launch, the manager neither logged `every group is stopped` nor exited, answered no signal
+for eleven minutes, and held its caller's lock; a thread was spinning in Fast DDS on an
+empty shared-memory port file a kill had left behind, and the main thread sat in a join
+behind it, where no Python signal handler can run. `manager.ExitGuard` is the answer: a
+timer thread armed when the exit is due (`STOP_GRACE_S` = 20 s from `every group is
+stopped`; `TEARDOWN_GRACE_S` = 45 s from the launch loop ending or from a SIGTERM/SIGHUP),
+disarmed when the exit completes, and otherwise printing every thread's stack and ending
+the process with `os._exit(3)`. A second SIGTERM or SIGHUP during a stop ends it at once
+(a second ctrl-c does not: launch ignores it, and so does the manager, so an impatient
+operator does not orphan what the first one is stopping). ctrl-c arms the guard too
+(`make_interrupt_handler`; launch itself reads SIGINT from the signal wakeup fd). A failing
+log line or stack dump (stderr on a closed terminal answers EIO) never keeps the guard from
+exiting. The teardown itself is bounded too: the executor is given 5 s to leave a blocked
+callback; when the spin thread is still inside one, the process ends with `os._exit(3)`
+right there, because interpreter finalization would destroy the rclpy objects that thread
+holds.
+
+Seen again 2026-10-22, worse: after CAMP closed, the tick sat in `destroy_client` (Fast DDS
+deleting the endpoints of nav2 containers that had just been killed) for over 28 minutes,
+nothing had armed the guard, and neither ctrl-c, a closed terminal nor SIGTERM ended the
+process. That C call most likely holds the GIL (nothing else explains a SIGTERM and a SIGHUP
+that armed no guard), so no Python thread ran at all: not the guard's timer, not a signal
+handler. Four changes:
+
+* A stopped group's lifecycle clients are no longer destroyed on the tick
+  (`RclpyBackend.forget` retires them; a group started again gets its old clients back;
+  `close()` and the node's own teardown destroy them).
+* `manager.TickWatchdog`, a thread of its own, sees every executor callback start and end.
+  One running longer than `TICK_STALL_S` (30 s, 300 tick periods; a real tick takes
+  milliseconds) is reported once with every thread's stack. If the manager is ending (every
+  group to be stopped, or the launch shutting down: `ManagerCore.ending`), the watchdog
+  requests the launch shutdown the tick would have, and arms the guard; the run then exits 3.
+  If it is not, the groups keep running without their manager (no status, no commands,
+  nothing converges) and the signals still stop everything, since that path needs no tick.
+* The same thread keeps a `faulthandler.dump_traceback_later(FREEZE_LIMIT_S, exit=True)`
+  deadline (30 s) pushed forward every second. When no Python has run for that long,
+  faulthandler's own C thread, which needs no GIL, prints every stack and ends the process
+  with status 1. This is the only layer that works while a C call holds the GIL, and it ends
+  the manager whether or not it was stopping: a frozen interpreter relays no output, runs no
+  handler and stops nothing.
+* `reaper.py` runs beside every manager, holding a pipe only the manager writes to. When the
+  manager is gone, however it ended (an orderly exit, either `os._exit`, a SIGKILL), it stops
+  every process carrying the manager's `LAUNCH_MANAGER_INSTANCE` tag (SIGINT, SIGTERM,
+  SIGKILL). It ignores SIGINT, SIGTERM and SIGHUP, which reach the whole foreground process
+  group.
+
+`test/test_exit_guard.py` covers the guard and the handlers, `test_tick_watchdog.py` the
+watchdog on a fake clock (ten hours of normal ticks never fire it), `test_retired_clients.py`
+the clients (a `destroy_client` that blocks forever does not keep the core from finishing),
+`test_reaper.py` the reaper; `test_launch_manager.py`'s stubborn-process case covers launch's
+SIGINT, SIGTERM, SIGKILL escalation ending in a clean exit, and `test_stuck_tick.py` runs the
+manager with a tick that blocks forever (`fixtures/stuck_manager.py`, holding the GIL or
+not), during the stop and while running, under each of SIGINT, SIGTERM and SIGHUP and with
+its terminal gone, plus a SIGKILLed manager whose groups the reaper stops.
+
 ## Deviations from the design document
 
 | Design | Here | Why |

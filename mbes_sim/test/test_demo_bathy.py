@@ -795,3 +795,179 @@ def _to_3857_from_lonlat(lon, lat):
     transform = osr.CoordinateTransformation(_srs(4326), _srs(3857))
     x, y, _ = transform.TransformPoint(lon, lat)
     return x, y
+
+
+# --- raising the land ---------------------------------------------------------------------
+
+LAND_GRID = {'epsg': 32619, 'resolution': 2.0, 'width': 40, 'height': 40,
+             'bounds': (360000.0, 4769920.0, 360080.0, 4770000.0)}
+
+
+def _land_chart(tmp_path):
+    """Write a 5 m chart over LAND_GRID: land (-2) west of x + 40 m, a ramp, flats, water."""
+    data = np.full((16, 16), 5.0, dtype=np.float32)
+    data[:, :8] = db.CHART_LAND_DEPTH
+    data[:, 8] = -1.95
+    data[:, 9] = -1.0
+    path = str(tmp_path / 'land_chart.tif')
+    dataset = gdal.GetDriverByName('GTiff').Create(path, 16, 16, 1, gdal.GDT_Float32)
+    dataset.SetGeoTransform((360000.0, 5.0, 0, 4770000.0, 0, -5.0))
+    dataset.SetProjection(_srs(32619).ExportToWkt())
+    dataset.GetRasterBand(1).WriteArray(data)
+    dataset = None
+    return path
+
+
+def _land_depth():
+    """
+    Return a 2 m grid as a build leaves it over ``_land_chart``.
+
+    Columns 0-17 the plateau (one cell of higher ground, one drying flat, one nodata), 18-19
+    plateau blends under chart land, 20-21 the chart's own ramp, 22-23 flats, then water.
+    """
+    depth = np.full((40, 40), 5.0, dtype=np.float32)
+    depth[:, :18] = -2.0
+    depth[0, 5] = -2.7
+    depth[3, 3] = -0.5
+    depth[:, 18:20] = -1.97
+    depth[:, 20:22] = -1.95
+    depth[:, 22:24] = -1.0
+    depth[10, 10] = np.nan
+    depth[39, 39] = np.nan
+    return depth
+
+
+def test_the_chart_land_mask_takes_the_nearest_chart_cell(tmp_path):
+    land = db.chart_land_mask(_land_chart(tmp_path), LAND_GRID)
+    assert land[:, :20].all() and not land[:, 20:].any()
+
+
+def test_land_mask_splits_plateau_higher_ground_and_plateau_edge(tmp_path):
+    depth = _land_depth()
+    parts = db.land_mask(depth, db.chart_land_mask(_land_chart(tmp_path), LAND_GRID))
+    assert parts['plateau'].sum() == 40 * 18 - 3       # less the high cell, flat and nodata
+    assert parts['higher_ground'].sum() == 1 and parts['higher_ground'][0, 5]
+    assert parts['plateau_edge'].sum() == 80 and parts['plateau_edge'][:, 18:20].all()
+
+
+def test_raising_the_land_leaves_flats_water_and_nodata_alone(tmp_path):
+    depth = _land_depth()
+    raised, counts = db.raise_land(
+        depth, db.chart_land_mask(_land_chart(tmp_path), LAND_GRID), 20.0)
+    land = np.zeros(depth.shape, dtype=bool)
+    land[:, :20] = True
+    land[3, 3] = land[10, 10] = False
+    assert (raised[land] == -20.0).all()
+    assert raised[3, 3] == np.float32(-0.5)                       # a flat inside the land
+    assert (raised[:, 20:22] == np.float32(-1.95)).all()         # the chart's own ramp
+    assert (raised[:, 22:24] == np.float32(-1.0)).all()          # flats
+    assert (raised[:, 24:][~np.isnan(depth[:, 24:])] == 5.0).all()
+    assert np.isnan(raised[10, 10]) and np.isnan(raised[39, 39])
+    assert counts['cells_raised'] == counts['cells_changed'] == int(land.sum())
+    assert counts['plateau_edge_band_left'] == 80 and counts['drying_left'] == 81
+    assert counts['cells_nodata'] == 2
+
+
+def test_raising_the_land_never_lowers_higher_ground():
+    depth = np.array([[-30.0, -2.0, 3.0]], dtype=np.float32)
+    raised, _ = db.raise_land(depth, np.zeros(depth.shape, dtype=bool), 20.0)
+    assert raised.tolist() == [[-30.0, -20.0, 3.0]]
+
+
+@pytest.mark.parametrize('elevation', [2.0, 1.0, -5.0, float('nan'), float('inf')])
+def test_a_land_elevation_not_above_the_plateau_is_refused(elevation):
+    with pytest.raises(db.DemoBathyError, match='land elevation'):
+        db.raise_land(np.zeros((1, 1), dtype=np.float32), np.zeros((1, 1), dtype=bool),
+                      elevation)
+
+
+def _land_source(tmp_path):
+    source = str(tmp_path / 'grid.tif')
+    db.write_grid(source, _land_depth(), LAND_GRID)
+    with open(source + '.provenance.json', 'w') as handle:
+        json.dump({'tool': 'mbes_sim.demo_bathy', 'vertical_datum': 'MLLW-ish',
+                   'attribution': 'the compilation'}, handle)
+    return source
+
+
+def test_raise_land_file_writes_a_new_grid_and_records_its_source(tmp_path):
+    source, chart = _land_source(tmp_path), _land_chart(tmp_path)
+    before = (db.sha256_of(source), db.sha256_of(source + '.provenance.json'))
+    out = str(tmp_path / 'raised' / 'grid_land20.tif')
+    messages = []
+    provenance = db.raise_land_file(source=source, out=out, chart_grid=chart,
+                                    log=messages.append)
+    assert (db.sha256_of(source), db.sha256_of(source + '.provenance.json')) == before
+    array, dataset = _read(out)
+    assert dataset.GetGeoTransform() == (360000.0, 2.0, 0.0, 4770000.0, 0.0, -2.0)
+    assert dataset.GetRasterBand(1).GetNoDataValue() == db.OUTPUT_NODATA
+    assert array[10, 10] == array[39, 39] == db.OUTPUT_NODATA
+    assert array[0, 0] == array[0, 5] == array[0, 19] == -20.0
+    assert array[3, 3] == np.float32(-0.5) and array[0, 22] == np.float32(-1.0)
+    on_disk = json.load(open(out + '.provenance.json'))
+    assert on_disk == json.loads(json.dumps(provenance))
+    assert on_disk['output_sha256'] == db.sha256_of(out)
+    assert on_disk['source']['sha256'] == before[0]
+    assert on_disk['source']['provenance']['sha256'] == before[1]
+    assert on_disk['land']['chart_grid']['sha256'] == db.sha256_of(chart)
+    assert on_disk['land']['rule'] == db.LAND_RULE and on_disk['land']['depth'] == -20.0
+    assert on_disk['land']['counts']['cells_raised'] == 40 * 20 - 2
+    assert on_disk['vertical_datum'] == 'MLLW-ish'
+    assert any('land raised' in m for m in messages)
+    assert sorted(os.listdir(tmp_path / 'raised')) == ['grid_land20.tif',
+                                                       'grid_land20.tif.provenance.json']
+
+
+def test_raise_land_file_never_writes_over_its_source_and_needs_force(tmp_path):
+    source, chart = _land_source(tmp_path), _land_chart(tmp_path)
+    before = db.sha256_of(source)
+    for out in (source, source + '.provenance.json'):
+        with pytest.raises(db.DemoBathyError, match='new file'):
+            db.raise_land_file(source=source, out=out, chart_grid=chart, force=True,
+                               log=lambda m: None)
+    assert db.sha256_of(source) == before
+    out = str(tmp_path / 'raised.tif')
+    db.raise_land_file(source=source, out=out, chart_grid=chart, log=lambda m: None)
+    with pytest.raises(db.DemoBathyError, match='--force'):
+        db.raise_land_file(source=source, out=out, chart_grid=chart, log=lambda m: None)
+    db.raise_land_file(source=source, out=out, chart_grid=chart, force=True,
+                       elevation_m=30.0, log=lambda m: None)
+    assert _read(out)[0][0, 0] == -30.0
+
+
+def test_raise_land_file_refuses_a_grid_it_did_not_write(tmp_path):
+    other = str(tmp_path / 'other.tif')
+    dataset = gdal.GetDriverByName('GTiff').Create(other, 4, 4, 1, gdal.GDT_Float32)
+    dataset.SetGeoTransform((360000.0, 2.0, 0, 4770000.0, 0, -2.0))
+    dataset.SetProjection(_srs(32619).ExportToWkt())
+    dataset = None
+    with pytest.raises(db.DemoBathyError, match='not a grid build_demo_bathy wrote'):
+        db.raise_land_file(source=other, out=str(tmp_path / 'o.tif'),
+                           chart_grid=_land_chart(tmp_path), log=lambda m: None)
+
+
+def test_raise_main_reports_a_failure_as_one_line_and_exit_one(tmp_path, capsys):
+    code = db.raise_main(['--in', str(tmp_path / 'none.tif'), '--out', str(tmp_path / 'o.tif')])
+    assert code == 1
+    assert capsys.readouterr().err.startswith('raise_demo_land: source grid')
+    assert db.parse_raise_args(['--in', 'a', '--out', 'b']).land_elevation == 20.0
+
+
+def test_build_with_a_land_elevation_raises_the_land_as_raise_land_file_does(tmp_path, chart):
+    network, _, _ = _network(tmp_path)
+    assert db.parse_args(['--bbox', '0', '0', '1', '1', '--out', 'x']).land_elevation is None
+    plain, _, _ = _build(tmp_path, chart, network)
+    out = str(tmp_path / 'out' / 'land.tif')
+    provenance = db.build(bbox=BBOX, out=out, chart_grid=chart, opener=network,
+                          resolution=4.0, land_elevation=20.0, log=lambda m: None)
+    array, _ = _read(out)
+    grid = db.output_grid(BBOX, 4.0)
+    # The fixture's chart land is -3 m, above the plateau: higher ground, raised.
+    assert _cell(array, grid, 0.25, 0.97) == -20.0
+    assert _cell(array, grid, 0.25, 0.3) == pytest.approx(5.0, abs=1e-3)
+    assert _cell(array, grid, 0.02, 0.5) == -9999.0
+    assert provenance['options']['land_elevation'] == 20.0
+    assert provenance['land']['counts']['higher_ground'] > 0
+    after = str(tmp_path / 'after.tif')
+    db.raise_land_file(source=plain, out=after, chart_grid=chart, log=lambda m: None)
+    assert np.array_equal(_read(after)[0], array)

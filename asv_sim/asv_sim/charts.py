@@ -196,7 +196,16 @@ def make_projection(lon0, lat0):
         x, y = transform.TransformPoint(lat, lon)[:2]
         return x, y
 
+    inverse = osr.CoordinateTransformation(target, source)
+
+    def inverse_degrees(x, y):
+        """Return ``(lon, lat)`` degrees of a point of the local frame."""
+        lat, lon = inverse.TransformPoint(x, y)[:2]
+        return lon, lat
+
     project.degrees = project_degrees
+    project.inverse_degrees = inverse_degrees
+    project.centre = (lon0, lat0)
     return project
 
 

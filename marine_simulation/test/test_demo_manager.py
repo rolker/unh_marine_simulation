@@ -54,6 +54,7 @@ CONFIG = PACKAGE / 'config' / 'demo_manager.yaml'
 SHIPPED_PERSPECTIVE = PACKAGE / 'config' / 'demo.perspective'
 ROSTER = PACKAGE / 'config' / 'demo_roster.yaml'
 POLYGON = PACKAGE / 'config' / 'demo_target_polygon_camp.json'
+RECORD_CONFIG = PACKAGE / 'config' / 'demo_record.yaml'
 _spec = importlib.util.spec_from_file_location('demo_manager', SCRIPT)
 demo_manager = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(demo_manager)
@@ -80,12 +81,13 @@ def spec():
 def test_the_shipped_configuration_loads_with_the_roster(spec):
     assert spec.name == 'demo_manager' and spec.default_profile == 'demo'
     assert spec.exit_when_all_stopped
-    assert set(spec.groups) == {'discovery', 'boats', 'camp', 'scorer', 'target_area', 'layout',
-                                'rqt'}
-    assert spec.profiles['demo'] == ['discovery', 'boats', 'camp', 'scorer', 'target_area',
-                                     'layout', 'rqt']
-    assert spec.profiles['headless'] == ['discovery', 'boats', 'scorer', 'target_area']
-    assert spec.profiles['boats'] == ['discovery', 'boats']
+    assert set(spec.groups) == {'discovery', 'record', 'nav_map', 'boats', 'cube', 'camp',
+                                'scorer', 'target_area', 'keeper', 'layout', 'rqt'}
+    assert spec.profiles['demo'] == ['discovery', 'record', 'cube', 'nav_map', 'boats', 'camp',
+                                     'scorer', 'target_area', 'keeper', 'layout', 'rqt']
+    assert spec.profiles['headless'] == ['discovery', 'record', 'cube', 'nav_map', 'boats',
+                                         'scorer', 'target_area', 'keeper']
+    assert spec.profiles['boats'] == ['discovery', 'cube', 'nav_map', 'boats']
 
 
 def test_closing_camp_stops_the_demo_is_expressed_as_follows(spec):
@@ -124,15 +126,19 @@ def test_a_boat_subset_narrows_regex_and_expectation():
     boats = spec.groups['boats'].arguments
     assert boats['boats'].default == ','.join(names)
     assert boats['enable_joysticks'].default == 'false'
+    # the boats' shared map origin and the static costmap map come from the target area
+    assert boats['target_file'].default == '/t.json'
 
 
 def test_scorer_is_one_lifecycle_node_at_a_fixed_name(spec):
     scorer = spec.groups['scorer']
     assert scorer.lifecycle.nodes == ['/coverage_assessment']
     params = _scorer_params()
-    assert params['ros__parameters']['source_names'] == roster_names()
-    assert params['ros__parameters']['grid_topics'] == [
-        '/%s/sensors/mbes/grid' % n for n in roster_names()]
+    # the one fused grid of the cube group, which the scorer therefore requires
+    assert params['ros__parameters']['source_names'] == ['fleet']
+    assert params['ros__parameters']['grid_topics'] == ['/demo/mbes/grid']
+    assert params['ros__parameters']['map_frame'] == 'demo_survey'
+    assert 'cube' in scorer.requires
 
 
 def _scorer_params(names=None):
@@ -140,20 +146,20 @@ def _scorer_params(names=None):
     return demo_manager.scorer_parameters(boats)['/**/coverage_assessment']
 
 
-def test_scorer_map_frame_is_the_first_boats_map_frame():
-    """Boats publish earth -> <boat>/map; a plain 'map' left the scorer never assessing."""
+def test_scorer_map_frame_is_the_grids_and_the_tide_is_the_first_boats():
+    """The grid lives in the static demo_survey frame; a plain 'map' would never assess."""
     p = _scorer_params()['ros__parameters']
     first = roster_names()[0]
-    assert p['map_frame'] == first + '/map'
+    assert p['map_frame'] == 'demo_survey'
     assert p['water_surface_frame'] == first + '/map_tide'
     assert p['water_surface_boat_frame'] == first + '/base_link'
 
 
-def test_scorer_map_frame_follows_the_selected_boats():
+def test_scorer_tide_frames_follow_the_selected_boats_and_the_source_does_not():
     second = roster_names()[1]
     p = _scorer_params([second])['ros__parameters']
-    assert p['map_frame'] == second + '/map'
-    assert p['source_names'] == [second]
+    assert p['water_surface_frame'] == second + '/map_tide'
+    assert p['source_names'] == ['fleet'] and p['map_frame'] == 'demo_survey'
 
 
 def test_every_placeholder_in_the_file_is_provided():
@@ -236,14 +242,16 @@ def _camp_start(monkeypatch, tmp_path, **arguments):
     monkeypatch.setattr(demo, 'running_camp_pids', lambda *a, **k: [])
     started = []
     monkeypatch.setattr(demo, 'camp_node',
-                        lambda settings_home, project_file='': started.append(
-                            (settings_home, project_file)) or 'camp-node')
+                        lambda settings_home, project_file='', hide_left_panel=False:
+                        started.append((settings_home, project_file, hide_left_panel))
+                        or 'camp-node')
     demo.release_demo_locks()
     context = LaunchContext()
     values = {'boats': '', 'roster_file': str(ROSTER),
               'camp_profile': str(PACKAGE / 'config' / 'demo_camp_profile.conf'),
               'camp_view_config': str(PACKAGE / 'config' / 'demo_camp_view.yaml'),
               'layout_config': str(PACKAGE / 'config' / 'demo_layout.yaml'), 'camp_fresh': 'false',
+              'camp_hide_left_panel': 'true', 'camp_hide_ais': 'true',
               'target_area_file': str(POLYGON)}
     values.update(arguments)
     context.launch_configurations.update(values)
@@ -262,14 +270,18 @@ def test_the_camp_group_runs_the_demo_camp_launch(spec):
 
 def test_manager_camp_gets_the_private_settings_directory(monkeypatch, tmp_path):
     demo, actions, started = _camp_start(monkeypatch, tmp_path)
-    assert started == [(demo.settings_root(str(tmp_path)), str(POLYGON))]
+    # the demo's default: the left panel snapped shut (camp_hide_left_panel true)
+    assert started == [(demo.settings_root(str(tmp_path)), str(POLYGON), True)]
     assert actions[-1] == 'camp-node'
     conf = pathlib.Path(demo.settings_root(str(tmp_path)), 'UNH-CCOMJHC',
                         'CCOMAutonomousMissionPlanner.conf')
     text = conf.read_text()
     assert 'cache_dir=' in text and demo.cache_dir(str(tmp_path)) in text
+    # the one grid layer is seeded visible, nothing per boat, the tile layer switched off
+    assert demo.grid_layer_key('/demo/mbes/grid') + '\\visible=true' in text
+    assert demo.live_layer_key(demo.LIVE_SOURCE_NAMESPACE) + '\\live_enabled=false' in text
     for name in roster_names():
-        assert demo.live_layer_key(name) + '\\live_enabled=true' in text
+        assert name not in text
 
 
 def test_manager_camp_start_empties_the_tile_cache(monkeypatch, tmp_path):
@@ -333,6 +345,7 @@ def test_manager_camp_restarts_keep_the_manager_lock(monkeypatch, tmp_path, held
             'camp_profile': str(PACKAGE / 'config' / 'demo_camp_profile.conf'),
             'camp_view_config': str(PACKAGE / 'config' / 'demo_camp_view.yaml'),
             'layout_config': str(PACKAGE / 'config' / 'demo_layout.yaml'), 'camp_fresh': 'false',
+            'camp_hide_left_panel': 'true', 'camp_hide_ais': 'true',
             'target_area_file': str(POLYGON)})
         assert module.launch_setup(context)[-1] == 'camp-node'
     del first, second
@@ -341,6 +354,39 @@ def test_manager_camp_restarts_keep_the_manager_lock(monkeypatch, tmp_path, held
     with open(_lock_path(tmp_path), 'w') as other:    # still held: a third party is refused
         with pytest.raises(BlockingIOError):
             fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_the_manager_can_keep_the_left_panel_open(monkeypatch, tmp_path):
+    demo, actions, started = _camp_start(monkeypatch, tmp_path, camp_hide_left_panel='false')
+    assert started[0][2] is False
+
+
+def test_the_camp_launch_declares_the_hidden_left_panel_on_by_default():
+    from launch.actions import DeclareLaunchArgument
+    from launch import LaunchContext
+    module = _camp_launch_module()
+    declared = {e.name: e for e in module.generate_launch_description().entities
+                if isinstance(e, DeclareLaunchArgument)}
+    default = declared['camp_hide_left_panel'].default_value
+    assert ''.join(s.perform(LaunchContext()) for s in default) == 'true'
+
+
+def test_the_camp_launch_hides_the_ais_layer_by_default(monkeypatch, tmp_path):
+    from launch.actions import DeclareLaunchArgument
+    from launch import LaunchContext
+    module = _camp_launch_module()
+    declared = {e.name: e for e in module.generate_launch_description().entities
+                if isinstance(e, DeclareLaunchArgument)}
+    default = declared['camp_hide_ais'].default_value
+    assert ''.join(s.perform(LaunchContext()) for s in default) == 'true'
+    for value, written in (('true', ['CAMP\\Layers\\AIS\\visible=false']), ('false', [])):
+        demo, actions, started = _camp_start(monkeypatch, tmp_path, camp_hide_ais=value)
+        conf = pathlib.Path(demo.settings_root(str(tmp_path)), 'UNH-CCOMJHC',
+                            'CCOMAutonomousMissionPlanner.conf').read_text()
+        assert [line for line in conf.splitlines()
+                if line.startswith('CAMP\\Layers\\AIS\\')] == written
+    with pytest.raises(ValueError, match='camp_hide_ais'):
+        _camp_start(monkeypatch, tmp_path, camp_hide_ais='maybe')
 
 
 def test_the_camp_launch_does_not_take_the_lock():
@@ -388,7 +434,7 @@ def test_main_reports_scorer_parameter_failures_without_a_traceback(
 
 def test_the_scorer_waits_for_the_target_area_and_the_boats(spec):
     scorer = spec.groups['scorer']
-    assert sorted(scorer.requires) == ['boats', 'target_area']
+    assert sorted(scorer.requires) == ['boats', 'cube', 'target_area']
     assert scorer.follows == ['camp']
 
 
@@ -399,6 +445,18 @@ def test_the_target_area_publisher_is_a_group_that_stops_with_camp(spec):
     assert group.restart == 'on-failure'
     assert group.ready_nodes == ['/survey_area_publisher']
     assert group.arguments['target_area_file'].default == '/t.json'
+
+
+def test_the_boat_keeper_runs_after_the_boats_and_stops_with_camp(spec):
+    group = spec.groups['keeper']
+    assert (group.package, group.file) == ('marine_simulation', 'demo_boat_keeper_launch.py')
+    assert group.requires == ['boats'] and group.follows == ['camp']
+    assert group.restart == 'on-failure'
+    assert group.ready_nodes == ['/demo_boat_keeper']
+    assert group.arguments['target_area_file'].default == '/t.json'
+    assert group.arguments['roster_file'].default == str(ROSTER)
+    assert not any('keeper' in other.follows or 'keeper' in other.requires
+                   for other in spec.groups.values())
 
 
 def test_the_window_placement_is_a_run_once_group_after_camp(spec):
@@ -451,6 +509,39 @@ def test_the_target_area_launch_runs_the_publisher_on_the_given_file(tmp_path):
     assert node.node_package == 'marine_simulation'
     assert node.node_executable == 'publish_survey_area.py'
     assert _node_parameters(node) == {'file': str(target)}
+
+
+def test_the_boat_keeper_launch_runs_the_keeper_on_the_given_files(tmp_path):
+    target = tmp_path / 'target.json'
+    target.write_text('{}')
+    (node,) = _perform_launch_setup(_launch_module('demo_boat_keeper_launch.py'),
+                                    boats='bluefin,clownfish', roster_file=str(ROSTER),
+                                    target_area_file=str(target), margin_m='600',
+                                    grace_s='', cooldown_s='', stale_s='')
+    assert node.node_package == 'marine_simulation'
+    assert node.node_executable == 'demo_boat_keeper.py'
+
+    def value(v):      # a list parameter is a tuple of substitution lists
+        if isinstance(v, (list, tuple)) and v and isinstance(v[0], list):
+            return [yaml.safe_load(''.join(s.text for s in item)) for item in v]
+        return v if isinstance(v, float) else yaml.safe_load(v[0].text)
+
+    parameters = {key[0].text: value(v)
+                  for group in node._Node__parameters for key, v in group.items()}
+    assert parameters == {'boats': ['bluefin', 'clownfish'], 'roster_file': str(ROSTER),
+                          'target_file': str(target), 'margin_m': 600.0}
+
+
+def test_the_boat_keeper_launch_refuses_a_missing_file_or_a_bad_number(tmp_path):
+    module = _launch_module('demo_boat_keeper_launch.py')
+    blank = {'boats': '', 'roster_file': '', 'target_area_file': '', 'margin_m': '',
+             'grace_s': '', 'cooldown_s': '', 'stale_s': ''}
+    (node,) = _perform_launch_setup(module, **blank)
+    assert not node._Node__parameters              # the keeper's own defaults
+    with pytest.raises(ValueError, match='target_area_file'):
+        _perform_launch_setup(module, **dict(blank, target_area_file=str(tmp_path / 'no')))
+    with pytest.raises(ValueError, match='margin_m'):
+        _perform_launch_setup(module, **dict(blank, margin_m='wide'))
 
 
 def test_the_target_area_launch_without_a_file_leaves_the_publishers_default():
@@ -582,15 +673,66 @@ def run_manager_spy(monkeypatch, tmp_path, held_locks):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(demo_manager, 'check_layout_tool', lambda layout: None)
     monkeypatch.setattr(demo_support, 'running_camp_pids', lambda *a, **k: [])
+    # the real clean would run fastdds on this computer's /dev/shm
+    monkeypatch.setattr(demo_support, 'clean_shared_memory', lambda: 'shared memory: (test)')
+    # the recording configuration of this source tree (the installed one may be older);
+    # the log root is the conftest's temporary one
+    monkeypatch.setattr(demo_manager, 'default_record_config', lambda share: str(RECORD_CONFIG))
     return seen
+
+
+def test_the_shared_memory_is_cleaned_after_the_lock_and_before_the_manager(
+        run_manager_spy, monkeypatch, capsys):
+    order = []
+    from launch_manager_proto import manager
+    real_run = manager.run_manager
+    monkeypatch.setattr(manager, 'run_manager',
+                        lambda spec, node_environment=None: (order.append('manager'),
+                                                             real_run(spec, node_environment))[1])
+    monkeypatch.setattr(demo_support, 'clean_shared_memory',
+                        lambda: (order.append('clean'), 'shared memory: cleaned (test)')[1])
+    assert demo_manager.main(['--no-joysticks', '--clean-shm']) == 0
+    assert order == ['clean', 'manager']
+    assert 'shared memory: cleaned (test)' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('argv, expected', [
+    ([], False),                                  # the default leaves /dev/shm alone
+    (['--clean-shm'], True),
+    (['--no-clean-shm'], False),
+    (['--clean-shm', '--no-clean-shm'], False),   # the last one wins (run_demo.sh's undo)
+])
+def test_the_shared_memory_is_cleaned_only_with_clean_shm(run_manager_spy, monkeypatch, argv,
+                                                          expected):
+    cleaned = []
+    monkeypatch.setattr(demo_support, 'clean_shared_memory',
+                        lambda: (cleaned.append(1), 'shared memory: (test)')[1])
+    assert demo_manager.main(['--no-joysticks'] + argv) == 0
+    assert len(run_manager_spy) == 1                # the demo started either way
+    assert cleaned == ([1] if expected else [])
+
+
+def test_a_refused_start_cleans_nothing(monkeypatch, tmp_path, held_locks):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    cleaned = []
+    monkeypatch.setattr(demo_support, 'clean_shared_memory', lambda: cleaned.append(1))
+    proc = _other_process_holding(_lock_path(tmp_path))
+    try:
+        assert demo_manager.main(['--no-joysticks', '--clean-shm']) == 2   # the lock is held
+    finally:
+        _release(proc)
+    assert demo_manager.main(['--profile', 'nope', '--clean-shm']) == 2   # refused later
+    assert cleaned == []
 
 
 def test_the_default_demo_starts_every_part_with_the_installed_files(run_manager_spy):
     assert demo_manager.main(['--no-joysticks']) == 0
     (spec,) = run_manager_spy
     assert spec.default_profile == 'demo'
-    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'layout', 'rqt']
+    assert spec.profiles['demo'] == ['record', 'cube', 'boats', 'camp', 'scorer', 'target_area',
+                                     'keeper', 'layout', 'rqt']
     assert 'discovery' not in spec.groups       # peer to peer unless --discovery-server
+    assert 'nav_map' not in spec.groups         # no costmaps without --nav
     share = pathlib.Path(get_package_share_directory('marine_simulation'), 'config')
     polygon = str(share / 'demo_target_polygon_camp.json')
     assert spec.groups['camp'].arguments['target_area_file'].default == polygon
@@ -615,7 +757,16 @@ def test_no_layout_takes_the_placement_out_of_every_profile(run_manager_spy):
     assert demo_manager.main(['--no-joysticks', '--no-layout']) == 0
     (spec,) = run_manager_spy
     assert all('layout' not in members for members in spec.profiles.values())
-    assert spec.profiles['demo'] == ['boats', 'camp', 'scorer', 'target_area', 'rqt']
+    assert spec.profiles['demo'] == ['record', 'cube', 'boats', 'camp', 'scorer', 'target_area',
+                                     'keeper', 'rqt']
+
+
+def test_no_keeper_takes_the_boat_keeper_out_of_every_profile(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--no-keeper']) == 0
+    (spec,) = run_manager_spy
+    assert all('keeper' not in members for members in spec.profiles.values())
+    assert spec.profiles['demo'] == ['record', 'cube', 'boats', 'camp', 'scorer', 'target_area',
+                                     'layout', 'rqt']
 
 
 def test_the_layout_and_no_layout_switches_exclude_each_other(run_manager_spy, capsys):
@@ -723,10 +874,10 @@ def _boats_arguments(spec):
 
 
 def test_a_declared_boats_launch_argument_reaches_the_boats_group(run_manager_spy):
-    assert demo_manager.main(['--no-joysticks', 'tide_speed_factor:=0', 'cell_size:=2.5']) == 0
+    assert demo_manager.main(['--no-joysticks', 'tide_speed_factor:=0', 'beam_count:=90']) == 0
     (spec,) = run_manager_spy
     arguments = _boats_arguments(spec)
-    assert arguments['tide_speed_factor'] == '0' and arguments['cell_size'] == '2.5'
+    assert arguments['tide_speed_factor'] == '0' and arguments['beam_count'] == '90'
     assert arguments['lifecycle_guard'] is False       # the manager's own settings are intact
     from launch_manager_proto.manager import launch_argument_text
     assert launch_argument_text(arguments['tide_speed_factor']) == '0'
@@ -897,14 +1048,14 @@ def test_nav_is_off_by_default_and_the_option_has_a_no_form():
     assert parser.parse_args(['--nav', '--no-nav']).nav is False
 
 
-def test_nav_raises_the_expected_lifecycle_nodes_by_mission_manager_only():
+def test_nav_raises_the_expected_lifecycle_nodes_by_mission_manager():
     names = roster_names()
     off = demo_manager.substitutions(names, '', True, '/s', '/r', '/j', '/l', '/t')
     on = demo_manager.substitutions(names, '', True, '/s', '/r', '/j', '/l', '/t',
                                     enable_nav=True)
     per_boat = demo_manager.MIN_LIFECYCLE_NODES_PER_BOAT
     assert off['boats_expect'] == str(per_boat * len(names))
-    assert on['boats_expect'] == str((per_boat + 1) * len(names))
+    assert on['boats_expect'] == str((per_boat + 1) * len(names))     # + mission_manager
     assert (off['enable_nav'], on['enable_nav']) == ('false', 'true')
     loaded = config.load_config(str(CONFIG), on)
     assert loaded.groups['boats'].lifecycle.expect == (per_boat + 1) * len(names)
@@ -915,12 +1066,15 @@ def test_the_boats_group_leaves_nav2s_own_lifecycle_nodes_to_nav2(spec):
     life = spec.groups['boats'].lifecycle
     name = roster_names()[0]
     found = [n for n in ('/%s/helm_manager' % name, '/%s/mission_manager' % name,
-                         '/%s/sensors/mbes/cube_bathymetry' % name,
+                         '/%s/sensors/mbes/detections_to_pointcloud' % name,
+                         '/demo/mbes/cube_bathymetry',
                          '/%s/controller_server' % name, '/%s/bt_task_navigator' % name,
                          '/%s/global_costmap/global_costmap' % name)
              if re.search(life.match, n) and not re.search(life.exclude, n)]
+    # the one CUBE is the cube group's lifecycle node, not a boat's
     assert found == ['/%s/helm_manager' % name, '/%s/mission_manager' % name,
-                     '/%s/sensors/mbes/cube_bathymetry' % name]
+                     '/%s/sensors/mbes/detections_to_pointcloud' % name]
+    assert spec.groups['cube'].lifecycle.nodes == ['/demo/mbes/cube_bathymetry']
 
 
 def test_enable_nav_is_owned_by_the_manager_so_an_extra_one_is_refused(spec):
@@ -935,6 +1089,11 @@ def test_main_passes_nav_to_the_boats_group(run_manager_spy):
     assert spec.groups['boats'].arguments['enable_nav'].default == 'true'
     assert spec.groups['boats'].lifecycle.expect % (demo_manager.MIN_LIFECYCLE_NODES_PER_BOAT
                                                     + 1) == 0
+    # the costmaps' shared map server runs with nav, before the boats, latched
+    assert 'nav_map' in spec.groups
+    members = spec.profiles['demo']
+    assert members.index('nav_map') < members.index('boats')
+    assert 'nav_map' in spec.groups['boats'].requires
 
 
 def _text(log_info):
@@ -1056,7 +1215,7 @@ def test_the_discovery_group_runs_the_server_launch_first_and_the_boats_wait_for
     assert group.restart == 'never' and group.follows == ['camp']
     assert spec.groups['target_area'].requires == ['discovery']
     assert spec.groups['rqt'].requires == ['discovery']
-    assert spec.groups['boats'].requires == ['discovery']
+    assert spec.groups['boats'].requires == ['discovery', 'nav_map']
     for name in ('demo', 'headless', 'boats'):
         assert spec.profiles[name][0] == 'discovery'
 
@@ -1101,7 +1260,39 @@ def test_without_the_switch_the_group_is_taken_out_of_every_profile_and_requires
     demo_manager.apply_discovery_server(spec, False)
     assert 'discovery' not in spec.groups
     assert all('discovery' not in members for members in spec.profiles.values())
-    assert spec.groups['boats'].requires == [] and spec.groups['boats'].follows == ['camp']
+    assert spec.groups['boats'].requires == ['nav_map']
+    assert spec.groups['boats'].follows == ['camp']
+
+
+# -- the costmaps' shared map server (nav_map), only with --nav --------------------------------
+
+def test_the_nav_map_group_serves_one_map_server_the_boats_wait_for(spec):
+    group = spec.groups['nav_map']
+    assert (group.package, group.file) == ('marine_simulation', 'demo_nav_map_launch.py')
+    assert group.requires == ['cube'] and group.follows == ['camp']     # the survey frame
+    assert group.lifecycle.nodes == ['/demo/nav/map_server']
+    assert group.restart == 'on-failure'
+    assert group.arguments['target_file'].default == spec.groups['boats'].arguments[
+        'target_file'].default
+    assert 'nav_map' in spec.groups['boats'].requires
+    for name in ('demo', 'headless', 'boats'):
+        members = spec.profiles[name]
+        assert members.index('cube') < members.index('nav_map') < members.index('boats')
+
+
+def test_without_nav_the_map_server_group_is_taken_out_of_every_profile_and_requires(spec):
+    demo_manager.apply_nav_map(spec, False)
+    assert 'nav_map' not in spec.groups
+    assert all('nav_map' not in members for members in spec.profiles.values())
+    assert 'nav_map' not in spec.groups['boats'].requires
+
+
+def test_with_nav_the_map_server_group_stays(spec):
+    def state():
+        return sorted(spec.groups), dict(spec.profiles), list(spec.groups['boats'].requires)
+    before = state()
+    demo_manager.apply_nav_map(spec, True)
+    assert state() == before
 
 
 def test_with_the_switch_the_configuration_is_unchanged(spec):
@@ -1206,6 +1397,68 @@ def test_main_runs_the_watchdog_by_default(run_manager_spy):
     assert spec.groups['boats'].arguments['enable_watchdog'].default == 'true'
 
 
+def test_ais_is_on_by_default_and_the_option_has_a_no_form():
+    parser = demo_manager.build_parser()
+    assert parser.parse_args([]).ais is True
+    assert parser.parse_args(['--no-ais']).ais is False
+    assert parser.parse_args(['--no-ais', '--ais']).ais is True
+
+
+def test_enable_ais_is_owned_by_the_manager_so_an_extra_one_is_refused(spec):
+    with pytest.raises(ValueError, match='set by the demo'):
+        demo_manager.boats_launch_arguments(
+            spec, ['enable_ais:=false'], ['boats', 'enable_ais'])
+
+
+def test_main_passes_no_ais_to_the_boats_group(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--nav', '--no-ais']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['boats'].arguments['enable_ais'].default == 'false'
+    assert spec.groups['boats'].arguments['enable_watchdog'].default == 'true'
+
+
+def test_main_runs_ais_by_default(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--nav']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['boats'].arguments['enable_ais'].default == 'true'
+
+
+def test_auto_reset_is_on_by_default_and_the_option_has_a_no_form():
+    parser = demo_manager.build_parser()
+    assert parser.parse_args([]).auto_reset is True
+    assert parser.parse_args(['--no-auto-reset']).auto_reset is False
+    assert parser.parse_args(['--no-auto-reset', '--auto-reset']).auto_reset is True
+
+
+def test_enable_auto_reset_is_owned_by_the_manager_so_an_extra_one_is_refused(spec):
+    assert spec.groups['boats'].arguments['enable_auto_reset'].default == 'true'
+    with pytest.raises(ValueError, match='set by the demo'):
+        demo_manager.boats_launch_arguments(
+            spec, ['enable_auto_reset:=false'], ['boats', 'enable_auto_reset'])
+
+
+def test_the_auto_reset_thresholds_pass_to_the_boats_launch(spec):
+    extra = demo_manager.boats_launch_arguments(
+        spec, ['auto_reset_coverage_threshold:=0.6', 'auto_reset_hold_s:=45',
+               'auto_reset_min_interval_s:=300'])
+    assert extra == {'auto_reset_coverage_threshold': '0.6', 'auto_reset_hold_s': '45',
+                     'auto_reset_min_interval_s': '300'}
+
+
+def test_main_passes_no_auto_reset_to_the_boats_group(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--nav', '--no-auto-reset']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['boats'].arguments['enable_auto_reset'].default == 'false'
+    assert spec.groups['boats'].arguments['enable_watchdog'].default == 'true'
+    assert spec.groups['boats'].arguments['enable_ais'].default == 'true'
+
+
+def test_main_runs_the_auto_reset_by_default(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--nav']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['boats'].arguments['enable_auto_reset'].default == 'true'
+
+
 def test_a_missing_fastdds_tool_is_refused_with_the_reason(monkeypatch):
     monkeypatch.setattr(demo_support.shutil, 'which', lambda name: None)
     with pytest.raises(ValueError, match='fastdds tool is not on the PATH'):
@@ -1218,3 +1471,132 @@ def test_a_super_client_exported_in_the_callers_shell_does_not_reach_the_groups(
     assert demo_manager.main(['--no-joysticks', '--discovery-server']) == 0
     assert environments == [{'ROS_SUPER_CLIENT': 'TRUE'}]
     assert 'ROS_SUPER_CLIENT' not in os.environ
+
+
+# -- the recording (record group) ---------------------------------------------------------------
+
+def test_the_record_group_needs_nothing_follows_camp_and_is_never_restarted(spec):
+    group = spec.groups['record']
+    assert group.package == 'marine_simulation' and group.file == 'demo_record_launch.py'
+    assert group.requires == ['discovery'] and group.follows == ['camp']
+    assert group.restart == 'never'
+    assert group.lifecycle is None or not group.lifecycle.nodes
+    assert not group.ready_nodes
+    # nothing waits for it or stops with it
+    for other in spec.groups.values():
+        assert 'record' not in other.requires and 'record' not in other.follows
+    assert 'record' not in spec.profiles['boats']       # the self-test's boats-only profile
+
+
+def test_every_run_is_recorded_into_a_new_run_directory_by_default(run_manager_spy, capsys):
+    root = pathlib.Path(os.environ['DEMO_LOG_ROOT'])
+    assert demo_manager.main(['--no-joysticks']) == 0
+    (spec,) = run_manager_spy
+    assert 'record' in spec.profiles['demo']
+    (run,) = list(root.iterdir())
+    assert re.fullmatch(r'\d{8}-\d{6}', run.name)
+    arguments = spec.groups['record'].arguments
+    assert arguments['run_dir'].default == str(run)
+    assert arguments['record_config'].default == str(RECORD_CONFIG)
+    assert arguments['boats'].default == '' and arguments['roster_file'].default.endswith(
+        'demo_roster.yaml')
+    assert list(run.iterdir()) == []            # the bag is made by the recorder
+    err = capsys.readouterr().err
+    assert 'Free disk space for the recording' in err and 'Recording into %s/bag' % run in err
+
+
+def test_the_run_directory_of_run_demo_is_used(run_manager_spy, monkeypatch, tmp_path):
+    run = tmp_path / 'logs' / '20261023-100000'
+    run.mkdir(parents=True)
+    (run / 'console.log').write_text('the console\n')
+    monkeypatch.setenv('DEMO_RUN_DIR', str(run))
+    assert demo_manager.main(['--no-joysticks']) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['record'].arguments['run_dir'].default == str(run)
+    assert (run / 'console.log').read_text() == 'the console\n'
+    assert list(pathlib.Path(os.environ['DEMO_LOG_ROOT']).iterdir()) == []
+
+
+def test_run_dir_on_the_command_line_wins_and_is_made_when_missing(
+        run_manager_spy, tmp_path, monkeypatch):
+    monkeypatch.setenv('DEMO_RUN_DIR', str(tmp_path / 'from_env'))
+    assert demo_manager.main(['--no-joysticks', '--run-dir', str(tmp_path / 'mine')]) == 0
+    (spec,) = run_manager_spy
+    assert spec.groups['record'].arguments['run_dir'].default == str(tmp_path / 'mine')
+    assert (tmp_path / 'mine').is_dir() and not (tmp_path / 'from_env').exists()
+
+
+def test_no_record_takes_the_recorder_out_and_makes_nothing(run_manager_spy, capsys):
+    assert demo_manager.main(['--no-joysticks', '--no-record']) == 0
+    (spec,) = run_manager_spy
+    assert all('record' not in members for members in spec.profiles.values())
+    assert list(pathlib.Path(os.environ['DEMO_LOG_ROOT']).iterdir()) == []
+    assert 'Recording is off (--no-record)' in capsys.readouterr().err
+
+
+def test_record_after_no_record_records_again(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--no-record', '--record']) == 0
+    (spec,) = run_manager_spy
+    assert 'record' in spec.profiles['demo']
+
+
+def test_too_little_free_disk_runs_the_demo_without_recording(run_manager_spy, monkeypatch,
+                                                              capsys):
+    from marine_simulation import demo_record
+    monkeypatch.setattr(demo_record, 'check_free_space', lambda path, gb, **kw: (
+        False, 'only 1.0 GB free on the disk of %s, less than the %g GB the recording needs: '
+               'NOT RECORDING (the demo runs)' % (path, gb)))
+    assert demo_manager.main(['--no-joysticks']) == 0         # the demo starts
+    (spec,) = run_manager_spy
+    assert all('record' not in members for members in spec.profiles.values())
+    assert 'camp' in spec.profiles['demo'] and 'boats' in spec.profiles['demo']
+    assert list(pathlib.Path(os.environ['DEMO_LOG_ROOT']).iterdir()) == []
+    err = capsys.readouterr().err
+    assert 'WARNING: only 1.0 GB free' in err and 'than the 5 GB' in err
+
+
+def test_the_free_disk_threshold_can_be_given(run_manager_spy, monkeypatch):
+    from marine_simulation import demo_record
+    seen = []
+    monkeypatch.setattr(demo_record, 'check_free_space',
+                        lambda path, gb, **kw: (seen.append(gb), (True, 'free'))[1])
+    assert demo_manager.main(['--no-joysticks', '--record-min-free-gb', '50']) == 0
+    (spec,) = run_manager_spy
+    assert seen == [50.0]
+    assert spec.groups['record'].arguments['min_free_gb'].default == '50.0'
+
+
+def test_a_broken_recording_configuration_never_stops_the_demo(run_manager_spy, tmp_path,
+                                                               capsys):
+    bad = tmp_path / 'record.yaml'
+    bad.write_text('record: {per_boat: [/joy]}\n')
+    assert demo_manager.main(['--no-joysticks', '--record-config', str(bad)]) == 0
+    (spec,) = run_manager_spy
+    assert 'record' not in spec.profiles['demo'] and 'camp' in spec.profiles['demo']
+    assert 'WARNING: NOT RECORDING: the recording configuration' in capsys.readouterr().err
+
+
+def test_a_run_directory_that_cannot_be_made_never_stops_the_demo(
+        run_manager_spy, tmp_path, monkeypatch, capsys):
+    blocker = tmp_path / 'a_file'
+    blocker.write_text('x')
+    monkeypatch.setenv('DEMO_LOG_ROOT', str(blocker / 'logs'))
+    assert demo_manager.main(['--no-joysticks']) == 0
+    (spec,) = run_manager_spy
+    assert 'record' not in spec.profiles['demo']
+    assert 'WARNING: NOT RECORDING' in capsys.readouterr().err
+    assert blocker.read_text() == 'x'
+
+
+def test_the_boats_profile_does_not_record(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--profile', 'boats']) == 0
+    (spec,) = run_manager_spy
+    assert 'record' not in spec.profiles['boats']
+    assert list(pathlib.Path(os.environ['DEMO_LOG_ROOT']).iterdir()) == []
+
+
+def test_the_headless_profile_records(run_manager_spy):
+    assert demo_manager.main(['--no-joysticks', '--profile', 'headless']) == 0
+    (spec,) = run_manager_spy
+    assert 'record' in spec.profiles['headless']
+    assert len(list(pathlib.Path(os.environ['DEMO_LOG_ROOT']).iterdir())) == 1

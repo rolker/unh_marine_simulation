@@ -1,5 +1,30 @@
 {
   "groups": {
+    "mainwindow": {
+      "groups": {
+        "toolbar_areas": {
+          "groups": {},
+          "keys": {
+            "MinimizedDockWidgetsToolbar": {
+              "repr": "'8'",
+              "type": "repr"
+            }
+          }
+        }
+      },
+      "keys": {
+        "geometry": {
+          "pretty-print": "       )   d   N   d        N   d",
+          "repr(QByteArray.hex)": "QtCore.QByteArray(b'01d9d0cb0003000000000c870000002900000eef0000086400000c870000004e00000eef0000086400000000000000000f0000000c870000004e00000eef00000864')",
+          "type": "repr(QByteArray.hex)"
+        },
+        "state": {
+          "pretty-print": "                   i                                                                                                                                                                                                                                                                         o                                                                    )       i                                                      ",
+          "repr(QByteArray.hex)": "QtCore.QByteArray(b'000000ff00000000fd000000010000000300000269000007e7fc0100000001fc0000000000000269000000f900fffffffc0200000005fb0000005e007200710074005f0063006f007600650072006100670065005f005f007200710074005f0063006f007600650072006100670065005f005f0043006f0076006500720061006700650050006c007500670069006e005f005f0031005f005f0100000018000000e80000008200fffffffb00000074007200710074005f00700069006e0067005f00700072006f00660069006c0065005f005f007200710074005f00700069006e0067005f00700072006f00660069006c0065005f005f00500069006e006700500072006f00660069006c00650050006c007500670069006e005f005f0032005f005f01000001060000019a0000008f00fffffffb00000074007200710074005f00700069006e0067005f00700072006f00660069006c0065005f005f007200710074005f00700069006e0067005f00700072006f00660069006c0065005f005f00500069006e006700500072006f00660069006c00650050006c007500670069006e005f005f0031005f005f01000002a6000001c30000008f00fffffffb00000074007200710074005f00700069006e0067005f00700072006f00660069006c0065005f005f007200710074005f00700069006e0067005f00700072006f00660069006c0065005f005f00500069006e006700500072006f00660069006c00650050006c007500670069006e005f005f0033005f005f010000046f000001b40000008f00fffffffb00000074007200710074005f00700069006e0067005f00700072006f00660069006c0065005f005f007200710074005f00700069006e0067005f00700072006f00660069006c0065005f005f00500069006e006700500072006f00660069006c00650050006c007500670069006e005f005f0034005f005f0100000629000001d60000008f00ffffff000002690000000000000004000000040000000800000008fc00000001000000030000000100000036004d0069006e0069006d0069007a006500640044006f0063006b00570069006400670065007400730054006f006f006c0062006100720000000000ffffffff0000000000000000')",
+          "type": "repr(QByteArray.hex)"
+        }
+      }
+    },
     "pluginmanager": {
       "groups": {
         "plugin__rqt_coverage__rqt_coverage__CoveragePlugin__1": {
@@ -40,7 +65,7 @@
               "groups": {},
               "keys": {
                 "config_yaml": {
-                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ntitle: bluefin\\ntopic: /bluefin/sensors/mbes/detections\\n'",
+                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ndepth_readout: true\\nfit_swath: true\\nshallow_alarm_m: 1.0\\ntitle: bluefin\\ntopic: /bluefin/sensors/mbes/detections\\n'",
                   "type": "repr"
                 }
               }
@@ -63,7 +88,7 @@
               "groups": {},
               "keys": {
                 "config_yaml": {
-                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ntitle: clownfish\\ntopic: /clownfish/sensors/mbes/detections\\n'",
+                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ndepth_readout: true\\nfit_swath: true\\nshallow_alarm_m: 1.0\\ntitle: clownfish\\ntopic: /clownfish/sensors/mbes/detections\\n'",
                   "type": "repr"
                 }
               }
@@ -86,7 +111,7 @@
               "groups": {},
               "keys": {
                 "config_yaml": {
-                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ntitle: urchin\\ntopic: /urchin/sensors/mbes/detections\\n'",
+                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ndepth_readout: true\\nfit_swath: true\\nshallow_alarm_m: 1.0\\ntitle: urchin\\ntopic: /urchin/sensors/mbes/detections\\n'",
                   "type": "repr"
                 }
               }
@@ -109,7 +134,30 @@
               "groups": {},
               "keys": {
                 "config_yaml": {
-                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ntitle: beluga\\ntopic: /beluga/sensors/mbes/detections\\n'",
+                  "repr": "'depth_max: 30.0\\ndepth_min: 0.0\\ndepth_mode: fixed\\ndepth_readout: true\\nfit_swath: true\\nshallow_alarm_m: 1.0\\ntitle: beluga\\ntopic: /beluga/sensors/mbes/detections\\n'",
+                  "type": "repr"
+                }
+              }
+            }
+          },
+          "keys": {}
+        },
+        "plugin__rqt_sim_tide__rqt_sim_tide__SimTidePlugin__1": {
+          "groups": {
+            "dock_widget__": {
+              "groups": {},
+              "keys": {
+                "dock_widget_title": {
+                  "repr": "'Tide and reset'",
+                  "type": "repr"
+                }
+              }
+            },
+            "plugin": {
+              "groups": {},
+              "keys": {
+                "config_yaml": {
+                  "repr": "'confirm_seconds: 0.0\\ncube_reset_service: /demo/mbes/cube_bathymetry/reset\\nhistory_minutes: 7.0\\nlookahead_cycles: 1.0\\nreset_topic: /asv_sim/sim_reset\\nscorer_reset_service: /coverage_assessment/reset\\n'",
                   "type": "repr"
                 }
               }
@@ -120,7 +168,7 @@
       },
       "keys": {
         "running-plugins": {
-          "repr": "{'rqt_coverage/rqt_coverage/CoveragePlugin': [1], 'rqt_ping_profile/rqt_ping_profile/PingProfilePlugin': [1, 2, 3, 4]}",
+          "repr": "{'rqt_coverage/rqt_coverage/CoveragePlugin': [1], 'rqt_ping_profile/rqt_ping_profile/PingProfilePlugin': [1, 2, 3, 4], 'rqt_sim_tide/rqt_sim_tide/SimTidePlugin': [1]}",
           "type": "repr"
         }
       }

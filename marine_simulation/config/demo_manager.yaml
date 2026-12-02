@@ -36,8 +36,47 @@ groups:
     # the running demo, which has to be started again.
     restart: never
 
+  record:
+    description: records the small topics of the run into its directory (demo_record_launch.py)
+    # Every run, unless --no-record: the pads, the modes, the poses, the commands, the mission
+    # status, the node logs (config/demo_record.yaml) into ~/data/logs/demo/<stamp>/bag, beside
+    # the run's console.log. demo_manager.py takes the group out of every profile with
+    # --no-record, or when the disk has less than min_free_gb free (the demo runs). It needs
+    # nothing (it starts with the first groups, so the boats' start-up is in the bag) and
+    # nothing needs it: a recorder that fails is FAILED here and nothing else stops. It stops
+    # with CAMP; the stop is SIGINT, which closes the bag (launch waits 30 s before SIGTERM).
+    launch: {package: marine_simulation, file: demo_record_launch.py}
+    arguments:
+      run_dir: {type: string, default: '${record_run_dir}'}
+      boats: {type: string, default: '${boats}'}
+      roster_file: {type: string, default: '${roster_file}'}
+      record_config: {type: string, default: '${record_config}'}
+      min_free_gb: {type: string, default: '${record_min_free_gb}'}
+    requires: [discovery]
+    follows: [camp]
+    # a clean exit (no room left on the disk) just ends the group
+    restart: never
+
+  nav_map:
+    description: the one map server of the nav2 costmaps' static layer (only with --nav)
+    # Land and the shallows of the truth grid, served to every boat's costmaps from one
+    # process outside the nav2 containers (four in-container map servers loading the same
+    # image segfaulted one container, 2026-10-21). Present in every profile; demo_manager.py
+    # takes it out again (and out of the requires of boats) without --nav. It requires the
+    # cube group for the static demo_survey frame the map is published in, and the boats
+    # require it, so the transient-local map is latched before any costmap subscribes.
+    launch: {package: marine_simulation, file: demo_nav_map_launch.py}
+    arguments:
+      target_file: {type: string, default: '${target_file}'}
+    requires: [cube]
+    follows: [camp]
+    lifecycle:
+      nodes: [/demo/nav/map_server]
+      target: active
+    restart: on-failure
+
   boats:
-    description: the boats, their sonars and CUBE chains (demo_boats_launch.py)
+    description: the boats and their sonars (demo_boats_launch.py); the CUBE is the cube group
     launch: {package: marine_simulation, file: demo_boats_launch.py}
     arguments:
       boats: {type: string, default: '${boats}'}
@@ -45,10 +84,18 @@ groups:
       enable_joysticks: {type: bool, default: '${enable_joysticks}'}
       enable_nav: {type: bool, default: '${enable_nav}'}
       enable_watchdog: {type: bool, default: '${enable_watchdog}'}
+      # with --nav: the simulated AIS between the boats and the costmaps' AIS layer
+      enable_ais: {type: bool, default: '${enable_ais}'}
+      # with --nav and the watchdog: reset the demo when the survey is mostly done and
+      # nobody is playing (scripts/demo_auto_reset.py); --no-auto-reset turns it off
+      enable_auto_reset: {type: bool, default: '${enable_auto_reset}'}
       joystick_config: {type: string, default: '${joystick_config}'}
+      # the boats' shared map origin (and, with nav, the static costmap map) come from
+      # the target area's centre
+      target_file: {type: string, default: '${target_file}'}
       # The manager is the one convergence loop; the launch's own guard stays off.
       lifecycle_guard: {type: bool, default: false}
-    requires: [discovery]
+    requires: [discovery, nav_map]
     follows: [camp]
     lifecycle:
       match: '^/(${boats_regex})/'
@@ -58,6 +105,23 @@ groups:
       expect: ${boats_expect}
       target: active
     ready: {timeout: 180}
+    restart: on-failure
+
+  cube:
+    description: the one fused CUBE grid of every boat's soundings (demo_cube_launch.py)
+    launch: {package: marine_simulation, file: demo_cube_launch.py}
+    arguments:
+      # The same file CAMP opens and the scorer scores against: the grid's window is
+      # centred on it and sized to it (plus window_margin_m).
+      target_area_file: {type: string, default: '${target_file}'}
+    # The boats publish into it, but it needs nothing of theirs to start (a cloud that
+    # arrives before its TF is known is dropped with a warning, the next one is folded in);
+    # it stops with CAMP like the scorer.
+    requires: [discovery]
+    follows: [camp]
+    lifecycle:
+      nodes: [/demo/mbes/cube_bathymetry]
+      target: active
     restart: on-failure
 
   camp:
@@ -96,12 +160,29 @@ groups:
     launch: {package: coverage_assessment, file: coverage_assessment_launch.py}
     arguments:
       params_file: {type: string, default: '${scorer_params}'}
-    # The scorer scores against the target area, so that is published first.
-    requires: [boats, target_area]
+    # The scorer scores against the target area, so that is published first, and folds in
+    # the one CUBE's grid.
+    requires: [boats, target_area, cube]
     follows: [camp]
     lifecycle:
       nodes: [/coverage_assessment]
       target: active
+    restart: on-failure
+
+  keeper:
+    description: resets a boat that strays off the audience's map to its start (demo_boat_keeper.py)
+    launch: {package: marine_simulation, file: demo_boat_keeper_launch.py}
+    arguments:
+      boats: {type: string, default: '${boats}'}
+      roster_file: {type: string, default: '${roster_file}'}
+      # The same file CAMP opens and the scorer scores against: the keeper allows the
+      # survey area grown by its margin (400 m unless margin_m:= is given).
+      target_area_file: {type: string, default: '${target_file}'}
+    # It resets through asv_sim's per-boat sim_reset topic, so the boats come first; like
+    # the scorer it stops with CAMP. --no-keeper takes it out of every profile.
+    requires: [boats]
+    follows: [camp]
+    ready: {nodes: [/demo_boat_keeper], timeout: 60}
     restart: on-failure
 
   layout:
@@ -134,8 +215,9 @@ groups:
 
 profiles:
   # everything the event needs
-  demo: [discovery, boats, camp, scorer, target_area, layout, rqt]
+  demo: [discovery, record, cube, nav_map, boats, camp, scorer, target_area, keeper, layout,
+         rqt]
   # the boats and the scorer without a display (live checks, a head-less laptop)
-  headless: [discovery, boats, scorer, target_area]
-  # only the boats (what demo_boats_selftest.py drives)
-  boats: [discovery, boats]
+  headless: [discovery, record, cube, nav_map, boats, scorer, target_area, keeper]
+  # only the boats and their grid (what demo_boats_selftest.py drives)
+  boats: [discovery, cube, nav_map, boats]

@@ -27,7 +27,8 @@
 # ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-"""Launch full Gazebo simulation: Portsmouth Harbor + BEN + autonomy stack.
+"""
+Launch full Gazebo simulation: Portsmouth Harbor + BEN + autonomy stack.
 
 Parallel to simulator_launch.py but uses Gazebo instead of asv_sim for
 physics and gazebo_helm instead of asv_helm for thruster control.

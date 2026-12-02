@@ -165,3 +165,26 @@ def test_node_that_appears_after_the_manager_is_picked_up():
         assert driver.wait(driver.converger.all_on_target), driver.converger.report()
     late.destroy_node()
     driver.node.destroy_node()
+
+
+def test_a_node_restarted_after_its_clients_were_forgotten_converges_again():
+    """A group stopped then started again: the retired clients are reused, never destroyed."""
+    first = FakeLifecycleNode('lmp_again', namespace='/t10')
+    driver = ConvergeDriver(['/t10/lmp_again'])
+    with Spinner(first, driver.node) as spinner:
+        assert driver.wait(driver.converger.all_on_target), driver.converger.report()
+        clients = list(driver.node.clients)
+        driver.converger.suspend()
+        driver.backend.forget('/t10/lmp_again')
+        spinner.executor.remove_node(first)
+        first.destroy_node()
+        second = FakeLifecycleNode('lmp_again', namespace='/t10')
+        spinner.executor.add_node(second)
+        driver.converger = core.LifecycleConverger(
+            driver.backend, time.monotonic, driver.converger.config, target=core.ACTIVE)
+        driver.converger.add_node('/t10/lmp_again')
+        assert driver.wait(driver.converger.all_on_target), driver.converger.report()
+        assert second.model.received == ['configure', 'activate']
+        assert list(driver.node.clients) == clients
+    second.destroy_node()
+    driver.node.destroy_node()
