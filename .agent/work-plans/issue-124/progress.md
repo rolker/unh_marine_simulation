@@ -510,3 +510,80 @@ Outside reviewers:
 - [ ] (suggestion) Merge artifact: the `drag_exponent` block was inserted between `drag_noise`'s assignment and its `need_update = True`. It is harmless today (`drag_noise` is read directly). — `asv_sim/asv_sim/model.py:444-448`
 - [ ] (suggestion) Depth contour: `gdal.Warp` errors (a grid with no CRS) raise `RuntimeError` past the clean "refused" path, and `simplify` measures distance to the infinite line, so a near-closed open contour can lose a long inlet. — `marine_simulation/marine_simulation/depth_contour.py:232-236, 274-278`
 - [ ] (proposed issue) Hardening candidates from Gemini, not individually verified: stale free-water state right after a reset, the `demo_record` pre-exec parent-death race, `AutoResetCore` taking coverage during a reset, the AIS velocity rotated by a stale heading, the CUBE's two lifecycle writers, the costmap cache key without a version, `--record-min-free-gb nan`, `topic_patterns` alternation anchoring, and `RESERVED_NAMES` without `demo`. Full list: `review-gemini-findings.md` in the sim124 scratchpad (`xmodel_pr1/`).
+
+## Integrated Review
+**Status**: complete
+**When**: 2026-12-02 13:23 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Reviews-read**: none
+
+**PR**: #125 at `8fe4171`
+**Sources**: 3 (Local Review @ `8fe4171` (PR mode, Jazzy, Codex and Gemini ran); the stale Local Review (Pre-Push) @ `8085fa1` for its three open proposed issues; the host's Jazzy build and test of `8fe4171`, `BUILD_TEST.md` in the sim124 scratchpad). No GitHub review, no conversation comment, no CI check.
+**Cross-source confirmations**: 0 (no GitHub comment to confirm against; S3 was raised by both Codex and Gemini inside the one local review)
+**CI**: none
+
+### CI: why no check ran
+`.github/workflows/ci.yml` triggers on `pull_request` to `jazzy` (and `rolling`), with no path filter. The workflow is `active`, Actions is enabled, and the branch does not change the file. PR #125 is from the same repository, not a draft, and `MERGEABLE`/`CLEAN`; the merge ref exists. No pushed commit message carries a skip directive. Still, GitHub created no workflow run and no `github-actions` check suite for the head or the merge ref (`gh run list --branch feature/issue-124` is empty; the head has only the `travis-ci` and `claude` app suites, both `queued`). The repository's events feed has no PushEvent or PullRequestEvent for the branch or #125 today.
+
+**Cause**: GitHub's incident "Incident with Webhooks and Actions" (githubstatus.com), opened 16:26 UTC and still `investigating` at 18:13 UTC. The PR was opened at 17:02 UTC and `8fe4171` was pushed at about 17:29 UTC, both inside it. GitHub's updates say "Some Actions workflow runs may be delayed or fail to start" and "Some background work has been temporarily paused ... and will be processed once service recovers". The workflow was not changed. If no run appears once the incident is resolved, the host's next push to the branch (this entry and the PR-mode review commit) sends a new `synchronize` event. Note for the merge question: when it does run, CI builds and tests only `asv_sim_msgs`, `asv_helm`, `asv_sim` and `mbes_sim` (jazzy job only). `marine_simulation` and `launch_manager_proto` are covered only by the host's Jazzy run (all pass except `portsmouth_nh_gazebo`'s lint, identical on `jazzy`).
+
+### How the findings were classified
+By the owner's standing directions: no big changes during the port, so an improvement or a defect left alone becomes a drafted issue (2026-11-23). He also said today that the demo was quick outreach work, he does not want to keep the demo working now, and the real-world improvements should reach the single-boat simulator. So a demo-only item is at most a line in a demo follow-up. Single-boat or shared code is fixed here only if the fix is small and clearly correct and the defect came in with this import or became reachable through it. **None meets that bar, so nothing is fixed in this pull request.**
+
+Code paths: `mbes_sim` (`swath.py`, the node) and `asv_sim` are used by the single-boat simulator (`simulator_launch.py` → `sim_robot_launch.py` → `mbes_sim_launch.py`, default `swath_angle` 120 degrees) and by the demo. `watchdog_core`, `depth_contour`, `demo_manager`, `demo_nav` and `launch_manager_proto` are used only by the demo.
+
+### Findings
+- [x] (suggestion, Local Review @ `8fe4171`, S4; path: both) Valid. The terrain-following ray cast is new with the import (on `jazzy`, `mbes_sim.py` used a flat-seabed swath). It keeps the last fixed-point iterate whether or not it converged. By the docstring's own rule the error shrinks by `slope · tan(beam angle)` per iteration. On the single-boat default (60-degree outer beams) that stays well under 1, and the soundings are close. The metre-scale errors come at the demo's 75-degree beams on steep ground. A fix needs a decision: what residual counts as converged, and whether to drop the beam or iterate more. Dropping beams changes coverage, so this is not a mechanical fix. — `mbes_sim/mbes_sim/swath.py:286-307` (deferred: follow-up draft **I1**)
+- [x] (suggestion, Local Review @ `8fe4171`, S5; path: both) Valid, pre-existing. `max(min(nan, 1), -1)` is NaN in the callbacks. `Dynamics.update`'s clamp then turns a NaN throttle into -1, full astern. A NaN rudder makes `_step` slew right with no bound. The same clamps are on `jazzy` (`sim_platform.py:243-248` there), so the import did not make this reachable. The reverse-prop fix only changes what full astern does. The fix is small (`math.isfinite` in both callbacks), but by the owner's rule it is a follow-up. — `asv_sim/asv_sim/sim_platform.py:285, 289`; `asv_sim/asv_sim/dynamics.py:186` (deferred: follow-up draft **I2**)
+- [x] (suggestion, Local Review @ `8fe4171`, S7; path: both, but no behaviour change) Valid, cosmetic. Field commit `1acd4d3` put the `drag_exponent` block between `drag_noise`'s assignment and its `need_update = True`. `update_coefficients()` does not read `drag_noise`, so nothing changes. — `asv_sim/asv_sim/model.py:443-448` (deferred: one line in follow-up draft **I2**)
+- [x] (suggestion, Local Review @ `8fe4171`, S1; path: demo only) Valid as stated. Its own contract (README line 1190) documents it. — `marine_simulation/config/demo_manager.yaml:101-107` (deferred: line in follow-up draft **I3**)
+- [x] (suggestion, Local Review @ `8fe4171`, S2; path: demo only) The fact is known, and the owner has said it need not hold this merge. It is recorded for the merge question below, not as a finding. The README note or preflight it suggests is a demo item. — `marine_simulation/marine_simulation/demo_nav.py:263-267, 520-534` (deferred: line in follow-up draft **I3**)
+- [x] (suggestion, Local Review @ `8fe4171`, S3, Codex and Gemini both; path: demo only) Valid: the extra `name:=value` arguments reach only `spec.groups['boats']`, never `nav_map`. — `marine_simulation/scripts/demo_manager.py:490-491` (deferred: line in follow-up draft **I3**)
+- [x] (suggestion, Local Review @ `8fe4171`, S6; path: demo only) Plausible by reading, not reproduced. `on_heartbeat` latches `_yielded`, and `on_world_reset` does not clear it. — `marine_simulation/marine_simulation/watchdog_core.py:369-376, 637-659` (deferred: line in follow-up draft **I3**)
+- [x] (suggestion, Local Review @ `8fe4171`, S8; path: demo only) Valid by reading: `gdal.Warp` is outside the refused path, and `simplify` uses the distance to the infinite line. — `marine_simulation/marine_simulation/depth_contour.py:232-236, 274-278` (deferred: line in follow-up draft **I3**)
+- [x] (proposed issue, Local Review @ `8fe4171`; Gemini's unverified hardening list) Split by code path. The items the entry names are demo only → **I3**. The full list in `xmodel_pr1/review-gemini-findings.md` also has items in the shared simulator: H6, H9 and M3 (`mbes_sim` `PoseBuffer`/`SonarSim`); H7 and M4 (`bathy_grid`, which this PR does not change); H15 and M1 (`asv_sim` collision and parameter validation). Those go to **I1**/**I2** as unverified candidates. C5, H13 and M6 (`launch_manager_proto`) go to **I4**. The scratchpad file is machine-local, so copy the items into the issue when it is filed. (deferred: drafts I1 to I4)
+- [x] (proposed issue, carried from the stale Local Review (Pre-Push) @ `8085fa1`; path: demo only, `launch_manager_proto` is used only by the demo manager) Exit guard and reaper edge cases. (deferred: follow-up draft **I4**)
+- [x] (proposed issue, carried from @ `8085fa1`; path: both) At the default `idle_rpm` 750 and clutch 0, thrust steps at stick centre. — `asv_sim/asv_sim/dynamics.py:662` (deferred: follow-up draft **I2**)
+- [x] (proposed issue, carried from @ `8085fa1`; path: both, since `sim_robot_launch.py`'s default `mbes_grid_file` is `US5NH02M.tiff`) The packaged chart puts all land at +2 m MLLW. With the intertidal fix, a tide above 2 m pings over land. (deferred: follow-up draft **I1**)
+- [x] (proposed issue, carried from the Implementation entry at `428da0e`; path: both) The body-frame nav velocity drops its z component. (deferred: follow-up draft **I2**)
+
+Not re-drafted here: the `demo_costmap.py` → `s57_grids` issue the host already owes the owner, and the Rolling-line items (Qt 6 enums, bash 5.3 ctrl-c, `vrx_project11`). The Implementation entry's "`launch_manager_proto` runs no tests under `colcon test`" does not hold on Jazzy (254 run, `BUILD_TEST.md` §4), so it is dropped.
+
+### Follow-up issue drafts (for the owner to file; none created)
+**I1. mbes_sim: sounding accuracy on steep ground and wide swaths, and the packaged chart's land height**
+The terrain-following ray cast (`swath.py` `cast_swath`, new with the 2026-10-26 field import) keeps the last fixed-point iterate whether or not it converged. With the demo's 150-degree swath it is off by about 1 m on a 15 % slope and by 14 m on 25 % (reproduced with `cast_swath`), and its docstring understates this. The single-boat default of 120 degrees is much less affected. Decide on a convergence check (residual threshold; drop the beam or iterate more). Two more items: the packaged `US5NH02M.tiff` puts all land at +2 m MLLW, so with the intertidal fix a tide above 2 m pings over land; and Gemini's unverified `mbes_sim`/`bathy_grid` candidates (H6, H7, H9, M3, M4 from the PR 125 cross-model review) are to be checked.
+
+**I2. asv_sim: command and velocity edge cases from the field import review**
+A NaN throttle becomes full astern and a NaN rudder slews without bound, because the clamps in `sim_platform.py`'s callbacks and in `Dynamics.update` pass NaN through to `min`/`max`. This was already so on `jazzy`; drop non-finite commands in the callbacks. Also: the thrust step at stick centre at the default `idle_rpm` 750 and clutch 0 (`dynamics.py:662`); the body-frame nav velocity dropping its z component (check what the real boats publish in z first); the `drag_exponent` block's misplaced `need_update` in `model.py:443-448` (cosmetic); and Gemini's unverified H15 (collision) and M1 (parameter validation).
+
+**I3. Demo (parked): hardening left from the field import review**
+These are demo-only items from the PR 125 review, parked until the demo is worked on again (the owner, 2026-12-02: no demo upkeep for now):
+- with `--nav`, `boats` shows READY while nav2's bring-up failed (a read-only nav2 readiness probe);
+- `--nav` needs unh_marine_navigation's field import part 4 (`EndGateGoalChecker`), and neither the README nor a preflight says so;
+- extra `name:=value` arguments reach `boats` but not `nav_map`;
+- the watchdog's `_yielded` latch survives a world reset;
+- `depth_contour`'s `gdal.Warp` errors and infinite-line `simplify`;
+- Gemini's unverified demo list (C1 to C4, C6, H1 to H5, H8, H10 to H12, H14, M2, M5, M7 to M9).
+
+**I4. launch_manager_proto: exit guard and reaper edge cases**
+The exit guard and reaper edge cases from the first pre-push review of PR 125:
+- after a stop of more than 30 s, the freeze exit ends a healthy manager;
+- a closed terminal's double SIGHUP counts as the hard signal;
+- the freeze watchdog starts only after `rclpy.init`;
+- the reaper misses tagged children forked after its first scan;
+- the `os._exit` paths leak `/tmp/demo_manager_*`;
+- any detached process that inherits the tag is killed.
+
+Fold in Gemini's unverified C5 (signal inside `Timer.cancel()`), H13 and M6. Today the package is used only by the demo manager.
+
+### Facts for the merge question (not findings)
+- `--nav` does not start against `jazzy`'s navigation until unh_marine_navigation's field import part 4 lands. `controller_server` aborts at configure on `EndGateGoalChecker` (observed, `BUILD_TEST.md` §6). By the owner's words this need not hold the merge. Without `--nav` (the default, and the desktop icon) none of it loads.
+- **Pending**: the separate check of whether the Ben single-boat simulator behaves the same before and after the import. Its result is to be added before the merge question.
+- CI has not run (above). The host's Jazzy build and test of `8fe4171` passed everything except `portsmouth_nh_gazebo`'s lint, which is identical on `jazzy`. The three defect fixes each fail their test when reverted on Jazzy.
+- Merge with a merge commit only (hashes kept), then check `git merge-base --is-ancestor 404d1056e46f79a30914d901db9fe3e2d443892a origin/jazzy`.
+
+### False positives
+- none
+
+### Next step
+There are no open findings and no fix plan. The PR is ready for the merge decision once the Ben single-boat check is in and CI has run, or its absence is accepted. `merge_pr.sh` also wants a `## Decision summary` in the PR body or a comment.
