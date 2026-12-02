@@ -282,3 +282,68 @@ Each fix's source was reverted in a scratch copy of the tree at `7cbba14`, then 
 - `clean_shared_memory`: in, out, or opt-in.
 - Whether this merges before unh_marine_navigation#117's last part.
 - `7cbba14` is a code fix outside the plan. It is one character, in a help string.
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-02 11:46 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Verdict**: changes-requested
+
+**Branch**: feature/issue-124 at `8085fa1`
+**Base**: origin/jazzy
+**Depth**: Deep (reason: 129 files, +29,829 -1,120; process handling, signals and shared memory)
+**Must-fix**: 1 | **Suggestions**: 8
+**Round**: 1 | **Ship**: continue — round 1: 1 must-fix, mechanical; first round always re-reviews after fixes
+
+Reviewed as a whole, as the owner settled. Read closely: `asv_sim` dynamics.py in full; the sim_platform.py nav and truth-pose code; the diffs of asv_sim_node.py, model.py, environment.py and collision.py; the three fixes `04aa7bd`, `2787c8d` and `34b217e`; mbes_sim.py and swath.py in full; all of `asv_helm`; and `launch_manager_proto`'s manager.py diff, reaper.py, lifecycle_rclpy.py and the exit, reaper and stuck-tick tests. In `marine_simulation`, read `clean_shared_memory`, `reset_state_dir`, the demo lock, the demo_manager.py call site and argparse, `demo_costmap.write_occupancy_map` and the demo_record.py validation.
+
+Scanned only, by grep for files, processes, signals and shm: the rest of `marine_simulation` (about 24,000 lines). Also scanned: the rest of collision.py, charts.py, demo_bathy.py, and the asv_sim tests other than prop_reverse, body_velocity, truth_pose and update_rate.
+
+Checked and correct:
+- `04aa7bd`: the body-frame conversion, its signs and the frame. The only consumer, `ais_core.py`, was updated.
+- `2787c8d`: right in all four quadrants, with no division by speed.
+- `34b217e`: datum and sign right; an unknown tide keeps the old behaviour; its test fails without the fix.
+- Every opt-in capability leaves dynamics unchanged at its declared default.
+- The throttle floor at its defaults (0.5, 0) is exactly the old `0.5*|rudder|`.
+- `7cbba14` is correct. An AST check of every argparse help, description and epilog in the repository finds no other unescaped `%`.
+
+Not opt-in, all intended and documented:
+- The body-frame velocity and the reverse-prop fix reach every user.
+- The `<ns>/sim/truth_pose` topic is on by default.
+- New `heel` and `trim` diagnostics.
+- Nav is now published on every 4th dynamics tick; the rate is the same.
+
+Static analysis (ament_flake8, Rolling) on the 102 changed `.py` files finds 13 `CNL100` and 7 `C420`:
+- 12 of the `CNL100` come from the import; the 13th, `mbes_sim/test/test_demo_bathy.py:324`, is on `origin/jazzy` already.
+- All 7 `C420` are in new field files. `origin/jazzy`'s only 2 were in demo_boats_selftest.py, and the merge removes them.
+
+Cross-model:
+- Codex: the scripted run failed, because the prompt of 1.82 M characters is over its limit of 1.05 M. It was re-run directly on a scoped prompt (the five risk areas, read-only sandbox) and completed with 9 findings:
+  - two confirmed: the ExitGuard lock and the throttle above 1;
+  - one agreed: body z dropped;
+  - one kept as a suggestion: demo_record NaN;
+  - `mbes_sim.py:231`, PoseWithCovariance passed to `do_transform_pose_stamped`: false positive, because the function reads only `.pose`;
+  - the PID-reuse race: dismissed, negligible;
+  - the watchdog starting late and children forked after the scan: moved to a proposed issue;
+  - `/dev/shm`: folded into the owner's facts.
+- Gemini (agy): failed again, with an empty response and a headless-mode Bash denial. This is the fourth failure.
+
+### Findings
+- [ ] (must-fix) `_stubborn_pids()` SIGKILLs every process of the user, machine-wide, whose command line contains `SIG_IGN`. That includes test_reaper's and test_launch_runner's children, the same test in another worktree, and any unrelated program; it can also fail its own assert. Match the harness token too, as `Harness.leftovers()` does. — `launch_manager_proto/test/test_launch_manager.py:332`
+- [ ] (suggestion) `ExitGuard` uses a plain `threading.Lock`, and the SIGINT, SIGTERM and SIGHUP handlers call `guard.arm()` on the main thread, which also arms and disarms it at teardown. A signal at that moment deadlocks the hang guard itself. Use `threading.RLock` (Codex agrees). — `launch_manager_proto/launch_manager_proto/manager.py:131`
+- [ ] (suggestion) The throttle floor factor is validated only as finite and >= 0, and the floor is applied after the [-1, 1] clamp, so a factor above 1 publishes |throttle| > 1. Cap the factor at 1, or clamp after the floor (Codex agrees). — `asv_helm/include/asv_helm/throttle_floor.hpp:27`
+- [ ] (suggestion) A NaN tide now pings and publishes depth NaN (the old guard `> 0` rejected it). Add `math.isfinite(self.tide_level)` to the guard. — `mbes_sim/mbes_sim/mbes_sim.py:315`
+- [ ] (suggestion) `beam_count < 1` raises ValueError in the timer callback and stops the node; the other parameters fall back with a warning. — `mbes_sim/mbes_sim/mbes_sim.py` (beam_angles call)
+- [ ] (suggestion) The body-frame twist drops the body z component, so horizontal speed reads about 1-2 % low at the demo's trim and under waves. Publish it as `linear.z` (Codex agrees). — `asv_sim/asv_sim/sim_platform.py:404`
+- [ ] (suggestion) The recording config accepts `.nan`/`.inf`. A NaN `min_free_gb` disables the free-space stop, and an infinite `split_seconds` crashes at `int()`. Add `math.isfinite`. — `marine_simulation/marine_simulation/demo_record.py:196`
+- [ ] (suggestion) The 12 `CNL100` from the import are worth one commit (a blank line after each class line). They fail `test_flake8` in `asv_sim` and `marine_simulation` on Rolling, and probably on Jazzy too, since ament_flake8 depends on flake8-class-newline. Test files only. — asv_sim 1, launch_manager_proto 6, marine_simulation 5
+- [ ] (suggestion) The records call the 7 `C420` failures "environmental, also fails on e699a42". They are in new field code (auto_reset_core.py, demo_boat_keeper.py) and are flagged only by Rolling's newer flake8-comprehensions. Relabel them in the PR body. — `.agent/work-plans/issue-124/progress.md:224`
+- [ ] (proposed issue) launch_manager_proto exit guard and reaper edge cases:
+  - after a stop of more than 30 s (ctrl-z, SIGSTOP), faulthandler's freeze exit ends a healthy manager;
+  - a closed terminal's double SIGHUP counts as the second, hard signal;
+  - the freeze watchdog starts only after `rclpy.init`;
+  - the reaper ignores tagged children forked after its first scan;
+  - the `os._exit` paths leak `/tmp/demo_manager_*`;
+  - any detached process that inherits the tag is killed (document whether that is intended).
+- [ ] (proposed issue) At the default `idle_rpm` 750 and clutch 0, thrust flips from +c·w_idle² at throttle 0 to -0.2·c·w_idle² at -0.01, a step at stick centre (the jet already had it). — `asv_sim/asv_sim/dynamics.py:662`
+- [ ] (proposed issue) The packaged chart `US5NH02M.tiff` puts all land at +2 m MLLW, so with the intertidal fix any tide above 2 m (the sim reaches +3.2 m) lets boats ping and drive over all land on the default grid.
