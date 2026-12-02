@@ -587,3 +587,18 @@ Fold in Gemini's unverified C5 (signal inside `Timer.cancel()`), H13 and M6. Tod
 
 ### Next step
 There are no open findings and no fix plan. The PR is ready for the merge decision once the Ben single-boat check is in and CI has run, or its absence is accepted. `merge_pr.sh` also wants a `## Decision summary` in the PR body or a comment.
+
+## Local Review
+**Status**: failed
+**When**: 2026-12-02 13:26 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Verdict**: none (the review did not run)
+
+**PR**: #125 at `89a13c5`
+**Depth**: Deep (reason: 31,413 changed lines, 129 files); single-agent Codex read per handoff, did not run (Codex usage limit)
+**Must-fix**: 0 | **Suggestions**: 0 (nothing was reviewed)
+
+Codex (codex-cli 0.156.1) was started twice in parallel at 13:25:36 through `_cli_review.sh codex` (cross_model_review.sh cannot take a path-limited diff). Prompt 1: title, URL and `git diff origin/jazzy...HEAD` limited to 65 production files (no tests, Markdown, `.agent/`, `demo.perspective`), 818,778 characters. Prompt 2: the same header with the 54 changed test files, 784,122 characters. No plan context and no earlier review material in either. Both exited 1 within 15 s with no review. Codex's error text: "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 2:25 PM." (the tests run reported it as "Error running remote compact task: You've hit your usage limit ..."). No other reader was substituted. This pull request has no cold read yet.
+
+### Findings
+- [ ] Cold read did not run: Codex usage limit, retry after 14:25 -05:00
