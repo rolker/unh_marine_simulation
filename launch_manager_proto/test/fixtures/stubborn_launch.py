@@ -32,11 +32,13 @@ Launch file for the launch-level tests: a process that ignores SIGINT and SIGTER
 
 nav2's composed containers behave this way under load (seen 2026-10-21): launch has to
 escalate to SIGKILL, and the manager must still reach "every group is stopped" afterwards.
+The process carries 'stubborn_<token>' as an argument so a test finds only its own.
 """
 import sys
 
 from launch import LaunchDescription
-from launch.actions import ExecuteProcess
+from launch.actions import DeclareLaunchArgument, ExecuteProcess
+from launch.substitutions import LaunchConfiguration
 
 STUBBORN = ('import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); '
             'signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(3600)')
@@ -44,6 +46,8 @@ STUBBORN = ('import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); 
 
 def generate_launch_description():
     return LaunchDescription([
-        ExecuteProcess(cmd=[sys.executable, '-c', STUBBORN], output='screen',
+        DeclareLaunchArgument('token', default_value='x'),
+        ExecuteProcess(cmd=[sys.executable, '-c', STUBBORN,
+                            ['stubborn_', LaunchConfiguration('token')]], output='screen',
                        sigterm_timeout='2', sigkill_timeout='2'),
     ])

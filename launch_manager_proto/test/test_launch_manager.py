@@ -77,6 +77,7 @@ def config_text(token, closer_seconds=8, scoped_extra=None, once_code=None, stub
         # launch has to escalate to SIGKILL and the manager must still finish
         groups['stubborn'] = {
             'launch': {'path': os.path.join(FIXTURES, 'stubborn_launch.py')},
+            'arguments': {'token': {'type': 'string', 'default': token}},
             'follows': ['closer'],
         }
         profiles['all'] = ['fakes', 'closer', 'stubborn']
@@ -329,15 +330,18 @@ def test_interrupting_the_manager_alone_stops_every_group(tmp_path):
         harness.cleanup()
 
 
-def _stubborn_pids():
+def _stubborn_pids(token):
+    """Return pids of this test's stubborn process: SIG_IGN and its own token argument."""
     found = []
+    mark = ('stubborn_%s' % token).encode()
     for entry in os.listdir('/proc'):
         if not entry.isdigit():
             continue
         try:
             with open('/proc/%s/cmdline' % entry, 'rb') as f:
-                if b'SIG_IGN' in f.read():
-                    found.append(int(entry))
+                args = f.read().split(b'\0')
+            if mark in args and any(b'SIG_IGN' in arg for arg in args):
+                found.append(int(entry))
         except OSError:
             continue
     return found
@@ -358,10 +362,13 @@ def test_a_process_that_ignores_signals_is_killed_and_the_manager_still_exits(tm
         assert "escalating to 'SIGKILL'" in text
         assert 'every group is stopped' in text
         assert 'did not exit' not in text          # the guard never had to fire
-        assert _stubborn_pids() == []
+        assert _stubborn_pids('a9') == []
     finally:
-        for pid in _stubborn_pids():
-            os.kill(pid, signal.SIGKILL)
+        for pid in _stubborn_pids('a9'):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
         watcher.close()
         harness.cleanup()
 
