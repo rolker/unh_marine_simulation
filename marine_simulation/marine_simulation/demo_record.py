@@ -47,6 +47,7 @@ anchored expression ``ros2 bag record --regex`` takes for the boats of a run.
 """
 
 import datetime
+import math
 import os
 import re
 import shutil
@@ -194,7 +195,9 @@ def load_config(path: str) -> dict:
     numbers = {}
     for key, default, low in (('split_seconds', 600, 60), ('min_free_gb', 5.0, 0.0)):
         value = raw.get(key, default)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < low:
+        # .nan and .inf are floats too: a NaN min_free_gb would turn the free-space stop off
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or \
+                not math.isfinite(value) or value < low:
             problems.append('%s must be a number of at least %g' % (key, low))
             value = default
         numbers[key] = value

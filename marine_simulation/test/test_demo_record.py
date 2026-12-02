@@ -215,6 +215,10 @@ GOOD = {'per_boat': ['/{boat}/joy'], 'global': ['/rosout'], 'exclude': ['costmap
     ({'split_seconds': 5}, 'split_seconds must be a number of at least 60'),
     ({'min_free_gb': -1}, 'min_free_gb must be'),
     ({'min_free_gb': True}, 'min_free_gb must be'),
+    ({'min_free_gb': float('nan')}, 'min_free_gb must be'),
+    ({'min_free_gb': float('inf')}, 'min_free_gb must be'),
+    ({'split_seconds': float('inf')}, 'split_seconds must be'),
+    ({'split_seconds': float('nan')}, 'split_seconds must be'),
     ({'storage_preset': 'gzip'}, 'storage_preset must be one of'),
 ])
 def test_a_bad_configuration_is_refused_with_the_reason(tmp_path, change, words):
