@@ -141,3 +141,144 @@ The Plan Review at `47f895f` (plan `31eff6c`) found: (1) medium, the field hashe
 Host decision, open to the owner's veto: the stale `asv_sim.platform` mention in the docstring of `demo_boat_keeper.py` is corrected in its own one-line commit after the test import repair.
 
 Left for the owner at the pull request, as the plan presents them: whether `demo_costmap.py` comes in, stays out or is off by default; whether `clean_shared_memory` comes in, stays out or runs only on request; whether this merges before unh_marine_navigation#117's last part. The implement pass imports both as the field branch has them and changes neither.
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-02 11:40 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Branch**: feature/issue-124 at `7cbba14`
+
+The field branch is merged by hash, keeping its 156 commits and their hashes. Three small follow-up commits come after it. Everything below was built and tested on **ROS 2 Rolling** (Ubuntu 26.04, Python 3.14, bash 5.3). None of it is a Jazzy result. `demo_costmap.py` and `clean_shared_memory` are imported exactly as the field branch has them, and the owner still decides whether they stay.
+
+### Commits (for the pull request body)
+
+| Commit | Subject |
+|---|---|
+| `ee8e98e` | Merge field server branch jazzy (gitcloud:field/unh_marine_simulation) at 404d105 (#124) |
+| `14d7b63` | asv_sim tests: import Platform and enu_to_body from asv_sim.sim_platform |
+| `1db3b01` | demo_boat_keeper: docstring names asv_sim.sim_platform after the rename |
+| `7cbba14` | demo_manager: escape the percent sign in the --auto-reset help |
+
+The merge commit:
+- The tree was clean before the merge, which started from `cb915aa`.
+- The field branch was fetched into the temporary ref `refs/field-import/jazzy`. Its tip was `404d1056e46f79a30914d901db9fe3e2d443892a`.
+- `git merge --no-ff` of that hash completed with no conflicts.
+- `HEAD^2` is `404d1056e46f79a30914d901db9fe3e2d443892a`.
+- `git diff 22869ce ee8e98e` shows only `.agent/work-plans/issue-124/plan.md` and `progress.md`.
+- `git rev-list --count e699a42..HEAD^2` is 156, of which 11 are merges. The field commits are dated 2026-10-21 to 2026-10-26, with merge base `423ff56`.
+- Against `e699a42` the merge changes 127 files, +29,400 -1,120.
+- The temporary ref was deleted.
+
+`7cbba14` is a defect found in this pass and is outside the plan:
+- `demo_manager.py`'s `--auto-reset` help says "70 % of". argparse formats help strings with `%`, so it reads `% o` as a conversion.
+- On Python 3.12 (Jazzy), `demo_manager.py --help` raises `TypeError`.
+- On Python 3.14, the parser refuses the string as soon as it is built, which failed 80 of the 176 tests in `test_demo_manager.py`.
+- The fix is `70 %%`, which prints as "70 %".
+- It came in with field commit `866c5ce`.
+
+**Merging the pull request (hashes kept):** merge with a merge commit only (`merge_pr.sh`, or `gh pr merge --merge`), never squash or rebase. Never rebase `feature/issue-124`; to update it, merge `jazzy` into it. After the merge, `git merge-base --is-ancestor 404d1056e46f79a30914d901db9fe3e2d443892a origin/jazzy` must succeed.
+
+### Parameter documentation (plan step 3)
+
+Each parameter the merge adds was checked against that package's README, one name at a time:
+- `declare_parameter` names: `asv_sim`, `mbes_sim`, `asv_helm`, `marine_simulation`.
+- every key in `asv_sim/config/demo.yaml`.
+- new `argparse` options of the scripts.
+
+All are documented. `costmap_origin_longitude` is written as "`costmap_origin_latitude`/`longitude`". `--ais` is documented as `--no-ais`. `--min-free-gb` is the internal form of `--record-min-free-gb`. No commit was needed.
+
+This was a check by name only. The 29,400 lines were not read line by line.
+
+### Rolling build (package worktree `build.sh --parallel-workers 4`, at `7cbba14`)
+
+| Package | Result |
+|---|---|
+| `asv_sim_msgs`, `asv_sim`, `mbes_sim`, `launch_manager_proto`, `marine_simulation`, `marine_charts_to_gazebo_world`, `portsmouth_nh_gazebo` | build |
+| `asv_helm` (C++, with the new `throttle_floor.hpp`) | builds. No compiler warnings; the only output is CMake's `cmake_minimum_required` deprecation notice. |
+| `vrx_project11` | fails: `Unknown CMake command "ament_target_dependencies"`, which Rolling removed. The merge does not touch this package. Environmental (Rolling) and already the case before the merge. |
+
+### Rolling tests at `7cbba14`
+
+Run with `test.sh --parallel-workers 4` in the package worktree. Each failure was compared with `e699a42`, built and tested the same way in a scratch workspace on the same environment.
+
+| Package | Rolling result | Failures and their label |
+|---|---|---|
+| `asv_sim_msgs` | 2 tests, 0 failures | |
+| `asv_helm` | `test_throttle_floor` 5 tests, 0 failures | |
+| `mbes_sim` | 137 tests, 0 failures | |
+| `asv_sim` | 548 tests, 1 failure, 2 skipped | `test_flake8`: one `CNL100` in `test/test_sideslip.py:492`. **Caused by the import** (lint); flake8 passes on `e699a42`. |
+| `asv_sim` `test_tide_integration` (`launch_test`) | 4 tests OK | Passes under `launch_test`, as the plan review found at `e699a42` and `22869ce`. `conftest.py` keeps it out of plain pytest, so it was never a real failure. |
+| `launch_manager_proto` (`colcon test`) | runs no tests ("NO TESTS RAN", exit 5) | **Pre-existing**: the same happens at `e699a42`. |
+| `launch_manager_proto` (`python3 -m pytest test`, at `1db3b01`; the package is unchanged at `7cbba14`) | 253 tests, 2 failures | `test_flake8`: six `CNL100` in `test_exit_guard.py`, `test_retired_clients.py` and `test_tick_watchdog.py`. **Caused by the import** (lint); flake8 passes on `e699a42`. `test_launch_manager.py::test_a_run_once_group_that_fails_is_loud_and_the_rest_keeps_running`: **pre-existing**, fails the same way at `e699a42`. `test_copyright` passes, so the plan's `test_copyright` failure was not real. |
+| `marine_simulation` | 1,822 test cases, 60 failures, 38 skipped | See the next table. |
+
+The 60 `marine_simulation` failures (24 + 7 + 14 + 2 + 1 + 7 + 5 = 60):
+
+| Count | Where | Label |
+|---|---|---|
+| 24 | `test_demo_boats_launch` | Environmental: "the mission_manager package is not installed". The navigation stack is not in this Rolling workspace. `e699a42` has 8 of the same kind. |
+| 7 | `test_demo_boats_launch` (3), `test_demo_nav` (4) | Environmental: `package 'ben_project11' not found`. Also seen at `e699a42`. |
+| 14 | `test_demo_perspective` (11), `test_demo_manager` (3) | Rolling-only, caused by the import: `QSettings` has no `IniFormat` under Qt6. These are new tests. This belongs to the PyQt5 work for the later `jazzy` into `rolling` merge; not expected on Jazzy (Qt5). |
+| 2 | `test_run_demo::test_ctrl_c_still_reaches_the_manager_...[plain,hold]` | Environmental, new tests. Under bash 5.3, a process substitution's `trap '' INT` does not leave SIGINT ignored in the `tee` it execs (seen in `/proc/<pid>/status`). Ctrl-c kills the tees and the script dies of SIGPIPE. It fails the same way with GNU `tee`. Not expected on 24.04 (bash 5.2); this matters for the Rolling line. |
+| 1 | `test_demo_boats_launch::test_a_missing_shim_is_refused_with_the_reason` | Pre-existing: fails the same way at `e699a42`. |
+| 7 | `flake8` C420 (`auto_reset_core.py`, `demo_boat_keeper.py`) | Environmental (linter version): Rolling's flake8-comprehensions has rule C420, which also fails on `e699a42`. |
+| 5 | `flake8` CNL100 in field test files | **Caused by the import** (lint). Whether Jazzy's lint flags it depends on its flake8 plugins; the Jazzy agent checks. |
+
+`copyright` and `pep257` pass for `marine_simulation` after the merge. At `e699a42`, `copyright` had 1 failure and `pep257` had 3.
+
+### The three defect fixes: the test that fails without each (Rolling)
+
+Each fix's source was reverted in a scratch copy of the tree at `7cbba14`, then the field's tests were run against it.
+
+| Fix | Test | Without the fix | With it |
+|---|---|---|---|
+| `34b217e` intertidal silence (`mbes_sim`) | `mbes_sim/test/test_mbes_sim_node.py::test_ground_above_low_water_pings_when_the_tide_covers_it` | 1 failed, 13 passed | 14 passed |
+| `2787c8d` reversed prop (`asv_sim`) | `asv_sim/test/test_prop_reverse.py` | 6 failed, 5 passed | 11 passed |
+| `04aa7bd` nav velocity in body axes (`asv_sim`) | `asv_sim/test/test_sideslip.py::test_the_body_velocity_shows_a_skid_as_sway`. `test_body_velocity.py` only tests the `enu_to_body` helper. | Two publish lines in `sim_platform.py` reverted: 1 failed, 57 passed | 58 passed (needs `14d7b63`) |
+
+### What the Jazzy agent must build and run (24.04, Jazzy)
+
+1. Fresh `colcon build --parallel-workers 4` of `asv_sim_msgs`, `asv_sim`, `mbes_sim`, `asv_helm`, `launch_manager_proto`, `marine_simulation` and the repository's other packages, with `MAKEFLAGS=-j4`. Note any `asv_helm` warning.
+2. `colcon test --parallel-workers 4` of the same packages. Check each failure against `jazzy` before the merge (`e699a42`). In particular:
+   - Does flake8 flag the 12 `CNL100` in the field's test files (`asv_sim` 1, `launch_manager_proto` 6, `marine_simulation` 5)? If it does, that is a one-commit fix (a blank line after each class line).
+   - Does `launch_manager_proto` run any tests under `colcon test`? If not, run `python3 -m pytest test` in that package.
+3. By name:
+   - `asv_sim/test/test_prop_reverse.py`
+   - `asv_sim/test/test_body_velocity.py`
+   - `asv_sim/test/test_sideslip.py`
+   - `mbes_sim/test/test_mbes_sim_node.py`
+   - `asv_helm` `test_throttle_floor`
+   - every `launch_manager_proto` test: `test_exit_guard`, `test_reaper`, `test_stuck_tick`, `test_tick_watchdog`, `test_retired_clients`, `test_launch_manager`
+   - `marine_simulation/test/test_demo_manager.py`, `test_demo_perspective.py` and `test_run_demo.py`. These fail on Rolling for Qt6 and bash 5.3 reasons and are expected to pass on Jazzy.
+   - `launch_test asv_sim/test/test_tide_integration.py`, which `conftest.py` excludes from plain pytest.
+4. For each of the three fixes, confirm its test fails with the fix reverted:
+   - `34b217e`: the `mbes_sim.py` hunk.
+   - `2787c8d`: the `dynamics.py` hunks.
+   - `04aa7bd`: the two `twcs.twist.twist.linear.x/y` lines in `sim_platform.py`.
+5. Check that `git grep -n "asv_sim\.platform" -- ':!.agent'` finds nothing.
+6. Check that `ros2 run marine_simulation demo_manager.py --help` prints, including the `--auto-reset` text.
+7. The demo launch (`marine_simulation` demo launch and manager) with navigation, cube_bathymetry, camp and `joy_to_helm` at their post-import versions:
+   - every parameter the demo sets exists on the pinned versions;
+   - the demo comes up and a boat drives a line;
+   - `clean_shared_memory` behaves as the owner decided and runs nowhere unexpected.
+8. Merge only after unh_marine_navigation#117, cube_bathymetry#188, camp (rolker/camp#250) and unh_marine_autonomy#439 are on `jazzy`. Whether to merge before navigation #117's last part is the owner's decision.
+9. Merge with a merge commit only. Then confirm `404d105` is an ancestor of `jazzy`.
+
+### Proposed issues (not fixed here)
+
+- **launch_manager_proto: `colcon test` runs no tests.** colcon reports "NO TESTS RAN" and exits 5, at `e699a42` and after the merge (Rolling). Its 253 pytest tests run only under `python3 -m pytest`. This is likely how colcon detects pytest for this `ament_python` package.
+- **run_demo.sh: ctrl-c kills the log tees under bash 5.3.**
+  - On Ubuntu 26.04 (bash 5.3), `trap '' INT` in the process substitution does not stop SIGINT reaching the `tee`.
+  - Ctrl-c ends the tees and the script dies of SIGPIPE, which `test_run_demo`'s two ctrl-c tests show.
+  - This is for the Rolling line; the field ran on 24.04.
+- **launch_manager_proto: `test_a_run_once_group_that_fails_is_loud_and_the_rest_keeps_running` fails on Rolling.** It fails before and after the merge; the cause was not determined.
+- **Field test files fail flake8 `CNL100`.** 12 places in 8 files. Only if the Jazzy lint flags it; otherwise it can wait for the Rolling port.
+- **(Already noted for the Rolling merge) demo_perspective uses Qt5 enum names.** `QSettings.IniFormat` fails under Qt6 in 14 tests.
+- **(Already noted for the Rolling merge) `vrx_project11` uses `ament_target_dependencies`,** which Rolling removed.
+
+### Left for the owner at the pull request
+
+- `demo_costmap.py`: in, out, or in but off by default.
+- `clean_shared_memory`: in, out, or opt-in.
+- Whether this merges before unh_marine_navigation#117's last part.
+- `7cbba14` is a code fix outside the plan. It is one character, in a help string.
