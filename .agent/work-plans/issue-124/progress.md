@@ -646,3 +646,13 @@ Summary: four of Codex's six findings are already in the Integrated Review's fol
 - `test_demo_record.py` only, headless (`QT_QPA_PLATFORM=offscreen ROS_DOMAIN_ID=88 timeout -k 10 240`), three runs in a row: 48 passed (5.17 s), 48 passed (5.38 s), 48 passed (5.25 s). No supervisor or fake recorder process left afterwards (`ps`).
 - `flake8` on the file: 0 findings before, 0 after.
 - Full test suite not run (owner's instruction); left to the host.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-02 14:52 -05:00
+**By**: Claude Code Agent (claude-fable-5-2)
+**Decided-by**: owner
+**After**: merge
+**Decision**: merge
+
+At the findings question the owner answered "go with your recomendations": fix the two test-only findings of the Codex cold read here (`a4a5b76`, `ea56436`), defer the other four to the follow-up drafts I1 to I4. Asked then whether to merge now, and told that the demo's `--nav` will not start until navigation field import part 4 is on `jazzy` and that the two fix commits have had no review round, he answered: "merge the sim import".
