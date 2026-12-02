@@ -74,3 +74,11 @@ The owner started this drive on 2026-12-02 with a standing go-ahead: "yes, keep 
 
 - Since 2026-12-02 the pull request is prepared and reviewed on this machine (Rolling only) and then built, tested and merged by an agent on the owner's Jazzy machine. The plan names what that agent must build and run.
 - The issue says this import goes last, after unh_marine_navigation#117, cube_bathymetry#188, camp and unh_marine_autonomy#439. cube_bathymetry#188 and unh_marine_autonomy#439 are on `jazzy`; camp is pull request rolker/camp#250, in testing; unh_marine_navigation#117 has parts 1 and 2 of 5 on `jazzy` and part 3 waits for the owner. Preparing this pull request does not wait for them; whether it merges before navigation's last part is the owner's at the merge question.
+
+## Plan Authored
+**Status**: complete
+**When**: 2026-12-02 13:00 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Plan**: `.agent/work-plans/issue-124/plan.md` at `31eff6cca850bb6a4ce34cfa0d91a10d3ed8de15`
+
+One reviewed merge pull request to `jazzy`: `git merge --no-ff` of the field tip `404d105` by hash (156 commits, 127 files, +29,400 -1,120; merge clean on the real refs), then small follow-up commits (the `asv_sim.platform` test import repair first). The plan separates what was checked here on Rolling (Python tests; the three fixes' tests checked by reverting each fix: 34b217e and 2787c8d fail without the fix, 04aa7bd's own test covers only a helper and its real coverage is `test_sideslip`, which needs the import repair) from the list the Jazzy agent must build and run, and presents `demo_costmap.py` and `clean_shared_memory` to the owner with the risk and the follow-up commit for each choice.
