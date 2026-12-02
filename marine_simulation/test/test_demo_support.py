@@ -113,7 +113,7 @@ def test_point_variant_matches_qt_for_random_points(tmp_path):
     for number in range(300):
         x, y = rng.uniform(-2e7, 2e7), rng.uniform(-2e7, 2e7)
         path = str(tmp_path / ('s%d.conf' % number))
-        settings = qtcore.QSettings(path, qtcore.QSettings.IniFormat)
+        settings = qtcore.QSettings(path, qtcore.QSettings.Format.IniFormat)
         settings.setValue('MainWindow/mapCenter', qtcore.QPointF(x, y))
         settings.sync()
         line = [row for row in open(path).read().splitlines()
@@ -150,7 +150,7 @@ def test_the_grid_layer_key_is_read_back_by_qt_as_camp_opens_the_group(tmp_path)
     qtcore = pytest.importorskip('PyQt5.QtCore')
     path = tmp_path / 'p.conf'
     path.write_text('[MapItem]\n%s\\visible=false\n' % demo.grid_layer_key('/demo/mbes/grid'))
-    settings = qtcore.QSettings(str(path), qtcore.QSettings.IniFormat)
+    settings = qtcore.QSettings(str(path), qtcore.QSettings.Format.IniFormat)
     settings.beginGroup('MapItem')
     settings.beginGroup('CAMP/Layers//demo/mbes/grid')     # exactly what itemID() yields
     assert settings.contains('visible') and settings.value('visible', type=bool) is False
@@ -289,7 +289,7 @@ def test_the_grid_layer_seed_is_read_back_by_qt_as_camp_reads_it(tmp_path):
     template = (CONFIG / 'demo_camp_profile.conf').read_text()
     path = tmp_path / 'p.conf'
     path.write_text(demo.build_profile(template, [_boat('one')], 43.074296, -70.7105, 0.9))
-    settings = qtcore.QSettings(str(path), qtcore.QSettings.IniFormat)
+    settings = qtcore.QSettings(str(path), qtcore.QSettings.Format.IniFormat)
     settings.beginGroup('MapItem')
     settings.beginGroup('CAMP/Layers/' + demo.demo_cube.GRID_TOPIC)   # GridMap::itemID()
     assert settings.value('range_mode') == 'manual' and settings.value('colormap') == 'viridis'
@@ -348,7 +348,7 @@ def test_profile_reads_back_the_same_view_in_qt(tmp_path):
     template = (CONFIG / 'demo_camp_profile.conf').read_text()
     path = tmp_path / 'p.conf'
     path.write_text(demo.build_profile(template, [_boat('one')], 43.074296, -70.7105, 0.9))
-    settings = qtcore.QSettings(str(path), qtcore.QSettings.IniFormat)
+    settings = qtcore.QSettings(str(path), qtcore.QSettings.Format.IniFormat)
     point = settings.value('MainWindow/mapCenter')
     assert (point.x(), point.y()) == pytest.approx(demo.web_mercator(43.074296, -70.7105))
     assert float(settings.value('MainWindow/mapScale')) == 0.9
@@ -560,13 +560,13 @@ def test_qt_strings_match_what_qt_writes(tmp_path):
             '/home/roland/.local/state/x', '/with space/and,comma', '/semi;colon', 'a=b',
             ' lead', 'trail ', 'say "hi"', 'back\\slash', 'plain']):
         path = str(tmp_path / ('q%d.conf' % number))
-        settings = qtcore.QSettings(path, qtcore.QSettings.IniFormat)
+        settings = qtcore.QSettings(path, qtcore.QSettings.Format.IniFormat)
         settings.setValue('LiveTileCache/cache_dir', text)
         settings.sync()
         line = [row for row in open(path).read().splitlines()
                 if row.startswith('cache_dir=')][0]
         assert line == 'cache_dir=' + demo.qt_ini_string(text), text
-        reread = qtcore.QSettings(path, qtcore.QSettings.IniFormat)
+        reread = qtcore.QSettings(path, qtcore.QSettings.Format.IniFormat)
         assert reread.value('LiveTileCache/cache_dir') == text
 
 
