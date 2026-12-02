@@ -32,7 +32,7 @@ setup(
     maintainer_email='roland@ccom.unh.edu',
     description='Generate Gazebo Harmonic SDF worlds from S57 ENC chart data',
     license='Apache-2.0',
-    tests_require=['pytest'],
+    extras_require={'test': ['pytest']},
     entry_points={
         'console_scripts': [
             'generate_world = marine_charts_to_gazebo_world.generate_world:main',
