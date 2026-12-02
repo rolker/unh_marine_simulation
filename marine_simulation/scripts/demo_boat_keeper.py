@@ -202,9 +202,9 @@ class Keeper:
         self.cooldown_s = cooldown_s
         self.stale_s = stale_s
         self._fix: Dict[str, Tuple[float, float]] = {}        # name -> (time, metres outside)
-        self._outside_since: Dict[str, Optional[float]] = {b: None for b in boats}
-        self._reset_at: Dict[str, Optional[float]] = {b: None for b in boats}
-        self._stale_warned: Dict[str, bool] = {b: False for b in boats}
+        self._outside_since: Dict[str, Optional[float]] = dict.fromkeys(boats, None)
+        self._reset_at: Dict[str, Optional[float]] = dict.fromkeys(boats, None)
+        self._stale_warned: Dict[str, bool] = dict.fromkeys(boats, False)
 
     def fix(self, name: str, lat: float, lon: float, now: float) -> None:
         """Record a navigation fix of ``name`` taken at ``now``."""
