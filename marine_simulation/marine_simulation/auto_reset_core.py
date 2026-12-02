@@ -181,10 +181,10 @@ class AutoResetCore:
         self.boats = boats
         self.params = params
         self.log = log or (lambda text: None)
-        self._state: Dict[str, Optional[str]] = {b: None for b in boats}
-        self._received: Dict[str, Optional[float]] = {b: None for b in boats}
-        self._since: Dict[str, Optional[float]] = {b: None for b in boats}
-        self._bad_logged: Dict[str, bool] = {b: False for b in boats}
+        self._state: Dict[str, Optional[str]] = dict.fromkeys(boats, None)
+        self._received: Dict[str, Optional[float]] = dict.fromkeys(boats, None)
+        self._since: Dict[str, Optional[float]] = dict.fromkeys(boats, None)
+        self._bad_logged: Dict[str, bool] = dict.fromkeys(boats, False)
         self._areas: Dict[str, Tuple[float, float]] = {}
         self.last_reset: Optional[float] = None
         self.in_progress = False
