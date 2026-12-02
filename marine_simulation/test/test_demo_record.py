@@ -472,7 +472,7 @@ import os, signal, sys, time
 out = sys.argv[sys.argv.index('--output') + 1]
 os.mkdir(out)
 log = open(os.path.join(out, 'fake.log'), 'a', buffering=1)
-log.write('started sid=%d pgid=%d\n' % (os.getsid(0), os.getpgid(0)))
+log.write('started pid=%d sid=%d pgid=%d\n' % (os.getpid(), os.getsid(0), os.getpgid(0)))
 def stop(signum, frame):
     log.write('got %s\n' % signal.Signals(signum).name)
     time.sleep(float(os.environ.get('FAKE_CLOSE_S', '0.3')))
@@ -497,15 +497,33 @@ def fake_ros2(tmp_path):
     run.mkdir()
     env = dict(os.environ, PATH='%s:%s' % (bin_dir, os.environ['PATH']),
                PYTHONPATH=os.pathsep.join([str(PACKAGE)] + sys.path))
-    return run, env
+    started = []
+    yield run, env, started
+    # Teardown runs even when a test failed: no supervisor or recorder outlives it.
+    for proc in started:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        proc.communicate(timeout=10)
+    log = run / 'bag' / 'fake.log'
+    if log.exists():
+        for word in log.read_text().split():
+            if word.startswith('pid='):
+                try:
+                    os.kill(int(word[4:]), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
 
-def _start(run, env):
+def _start(run, env, started):
     proc = subprocess.Popen(
         [sys.executable, str(SCRIPT), '--run-dir', str(run), '--roster', str(ROSTER),
          '--config', str(CONFIG), '--min-free-gb', '0'],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         start_new_session=True)
+    started.append(proc)
     log = run / 'bag' / 'fake.log'
     end = time.monotonic() + 20
     while time.monotonic() < end:
@@ -518,8 +536,8 @@ def _start(run, env):
 
 @pytest.mark.parametrize('sig', [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 def test_ctrl_c_a_closed_terminal_or_a_stop_reach_the_recorder_as_one_sigint(fake_ros2, sig):
-    run, env = fake_ros2
-    proc, log = _start(run, env)
+    run, env, started = fake_ros2
+    proc, log = _start(run, env, started)
     text = log.read_text()
     assert 'sid=%d' % proc.pid not in text          # a session of its own
     assert 'hup=True' in text
@@ -533,8 +551,8 @@ def test_ctrl_c_a_closed_terminal_or_a_stop_reach_the_recorder_as_one_sigint(fak
 
 
 def test_a_killed_supervisor_still_lets_the_recorder_close_its_bag(fake_ros2):
-    run, env = fake_ros2
-    proc, log = _start(run, env)
+    run, env, started = fake_ros2
+    proc, log = _start(run, env, started)
     proc.kill()
     proc.wait(timeout=10)
     end = time.monotonic() + 10
@@ -544,9 +562,9 @@ def test_a_killed_supervisor_still_lets_the_recorder_close_its_bag(fake_ros2):
 
 
 def test_the_supervisor_waits_for_a_slow_close(fake_ros2):
-    run, env = fake_ros2
+    run, env, started = fake_ros2
     env['FAKE_CLOSE_S'] = '2'
-    proc, log = _start(run, env)
+    proc, log = _start(run, env, started)
     started = time.monotonic()
     proc.send_signal(signal.SIGINT)
     proc.communicate(timeout=20)
