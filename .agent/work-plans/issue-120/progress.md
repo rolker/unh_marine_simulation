@@ -131,3 +131,13 @@ The plan is well-scoped and answers every Issue Review action. As written, thoug
 - [ ] Add `ci.yml` to the plan: resolve helm_manager and mru_transform for rosdep or do not declare them; drop marine_autonomy.
 - [ ] Exclude the check's own node and `launch_ros_*` from the `/tf`-subscriber and node-list assertions.
 - [ ] Apply suggestions 6–13 as fits.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-03 15:34 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner
+**After**: plan
+**Decision**: revise
+
+The plan review (9538124) has 5 must-fix and 8 suggestions; revise for all of them. The owner decided the CI question in must-fix 4: asked how asv_sim should carry helm_manager and mru_transform, he answered "Skip keys in ci.yml (Recommended)": declare both as exec_depend in asv_sim's package.xml and add `--skip-keys "helm_manager mru_transform"` to ci.yml's rosdep line (CI builds and tests asv_sim; the launch is not run in CI). Drop the marine_autonomy exec_depend (not needed). Host decision (owner may veto): helm_manager is built into a scratch overlay for verification (with -DBUILD_TESTING=OFF and --log-base in scratch); hosted layers untouched. Drop joy_to_helm: the graph is four nodes.
