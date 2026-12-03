@@ -38,7 +38,8 @@ asv_sim_loop_check --compare a.json b.json compares two records (a Rolling
 and a Jazzy run, or two runs on one machine) within reduced_loop.TOLERANCES.
 
 Exit status: 0 when every assertion (or comparison) holds, 1 otherwise, 2
-when the graph did not come up.
+when the graph did not come up, 3 when stopped by SIGINT, SIGTERM or
+SIGHUP. The launch is stopped on every exit path.
 """
 
 import argparse
@@ -62,6 +63,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy
 from rclpy.qos import QoSProfile
+from rclpy.signals import SignalHandlerOptions
 from std_msgs.msg import Bool
 from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
@@ -303,99 +305,71 @@ def _leg(node, throttle, rudder, seconds):
     return start, time.monotonic(), start_stamp
 
 
+class _Stop(Exception):
+    """Raised in the main thread by SIGINT, SIGTERM or SIGHUP."""
+
+
+def _raise_stop(signum, frame):
+    raise _Stop(signal.Signals(signum).name)
+
+
+def _teardown(steps):
+    """Run every teardown step, even when an earlier one raises."""
+    for step in steps:
+        try:
+            step()
+        except Exception as error:  # noqa: B902 - teardown must go on
+            print('teardown: {}'.format(error), file=sys.stderr)
+
+
 def run(args):
-    workdir = tempfile.mkdtemp(prefix='asv_sim_loop_check_')
-    launch = LaunchProcess(args.noise, workdir)
-    rclpy.init()
-    node = LoopCheck()
-    executor = SingleThreadedExecutor()
-    executor.add_node(node)
-    spinner = threading.Thread(target=executor.spin, daemon=True)
-    spinner.start()
+    # The launch runs in its own session, so a signal to this process does
+    # not reach it: every exit path, signals included, must stop it here.
+    previous = {sig: signal.signal(sig, _raise_stop)
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    workdir = launch = node = executor = spinner = None
     record = None
     try:
+        workdir = tempfile.mkdtemp(prefix='asv_sim_loop_check_')
+        launch = LaunchProcess(args.noise, workdir)
+        # rclpy's own handlers would only shut the context down; ours stop
+        # the run and tear everything down.
+        rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+        node = LoopCheck()
+        executor = SingleThreadedExecutor()
+        executor.add_node(node)
+        spinner = threading.Thread(target=executor.spin, daemon=True)
+        spinner.start()
         ok, status = _wait_ready(node, launch, args.ready_timeout)
         if not ok:
             print('graph not ready: ' + status, file=sys.stderr)
             print(launch.tail(), file=sys.stderr)
             return 2
-        lifecycle = node.lifecycle_states()
-        graph = node.snapshot()
-
-        legs = {}
-        windows = {}
-        mode_ok = False
-        current_mode = None
-        for leg, mode, seconds, throttle, rudder in rl.HELM_SEQUENCE:
-            if leg == 'turn':
-                rudder = args.turn_rudder
-            if mode != current_mode:
-                # No helm while the mode changes: each leg starts from the
-                # mode it names, confirmed on <mode>/active (transient_local).
-                node.command = None
-                mode_ok = node.set_mode(mode)
-                current_mode = mode
-                if mode == 'standby':
-                    # The helm publisher must be matched with helm_manager,
-                    # or the gating test would pass for the wrong reason.
-                    deadline = time.monotonic() + 10.0
-                    while (node.helm_pub.get_subscription_count() == 0
-                           and time.monotonic() < deadline):
-                        time.sleep(0.1)
-                    mode_ok = (mode_ok
-                               and node.helm_pub.get_subscription_count() > 0)
-                if not mode_ok:
-                    print('piloting mode {} not confirmed active'.format(mode),
-                          file=sys.stderr)
-            start, end, start_stamp = _leg(node, throttle, rudder, seconds)
-            windows[leg] = (start, end)
-            metrics = rl.leg_metrics(node.odom_between(*windows[leg]))
-            metrics.update({'mode': mode, 'mode_active': mode_ok,
-                            'throttle': throttle, 'rudder': rudder,
-                            'start_stamp': start_stamp})
-            if leg == 'standby':
-                hc = node.have_commands_between(*windows[leg])
-                metrics['have_commands_samples'] = len(hc)
-                metrics['have_commands_true'] = sum(1 for v in hc if v)
-            legs[leg] = metrics
-        node.command = None
-
-        straight = windows['straight']
-        tf_stamps = node.tf_stamps_between(*straight)
-        rates = {k: rl.stamp_rate(sorted(v)) for k, v in tf_stamps.items()}
-        odom_straight = node.odom_between(*straight)
-        final_time = legs['turn']['start_stamp'] + rl.FINAL_POSE_ELAPSED_S
-        final = rl.interpolate_pose(node.odom_all(), final_time)
-        if final is None:
-            final = (math.nan, math.nan, math.nan)
-        record = {
-            'ros_distro': os.environ.get('ROS_DISTRO', ''),
-            'noise': args.noise,
-            'noise_params': rl.NOISE_SETS[args.noise],
-            'sequence': [list(s) for s in rl.HELM_SEQUENCE],
-            'turn_rudder': args.turn_rudder,
-            'nodes': graph['nodes'],
-            'lifecycle': lifecycle,
-            'publisher_counts': graph['publisher_counts'],
-            'tf': {
-                'publishers': graph['tf_publishers'],
-                'subscribers': graph['tf_subscribers'],
-                'edges': node.edges_seen(),
-                'rates_hz': rates,
-            },
-            'odom': {'rate_hz': rl.stamp_rate([s[0] for s in odom_straight])},
-            'legs': legs,
-            'final': {'x_m': final[0], 'y_m': final[1],
-                      'yaw_deg': math.degrees(final[2]),
-                      'elapsed_s': rl.FINAL_POSE_ELAPSED_S},
-        }
+        record = _drive(node, args)
+    except _Stop as stop:
+        print('stopped by {}'.format(stop), file=sys.stderr)
+        return 3
     finally:
-        node.command = None
-        executor.shutdown()
-        node.destroy_node()
-        rclpy.try_shutdown()
-        launch.stop()
-        shutil.rmtree(workdir, ignore_errors=True)
+        steps = []
+        if node is not None:
+            steps.append(lambda: setattr(node, 'command', None))
+        if executor is not None:
+            steps.append(executor.shutdown)
+        if spinner is not None:
+            steps.append(lambda: spinner.join(timeout=5.0))
+        if node is not None:
+            steps.append(node.destroy_node)
+        steps.append(rclpy.try_shutdown)
+        if launch is not None:
+            steps.append(launch.stop)
+        if workdir is not None:
+            steps.append(lambda: shutil.rmtree(workdir, ignore_errors=True))
+        # No signal may interrupt the teardown itself.
+        for sig in previous:
+            signal.signal(sig, signal.SIG_IGN)
+        _teardown(steps)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
     checks = rl.check_record(record)
     record['checks'] = [{'name': n, 'passed': p, 'detail': d}
@@ -404,6 +378,80 @@ def run(args):
         with open(args.out, 'w') as f:
             json.dump(record, f, indent=2, sort_keys=True)
     return _report(checks)
+
+
+def _drive(node, args):
+    """Run the helm sequence on a ready graph and return the record."""
+    lifecycle = node.lifecycle_states()
+    graph = node.snapshot()
+
+    legs = {}
+    windows = {}
+    mode_ok = False
+    current_mode = None
+    for leg, mode, seconds, throttle, rudder in rl.HELM_SEQUENCE:
+        if leg == 'turn':
+            rudder = args.turn_rudder
+        if mode != current_mode:
+            # No helm while the mode changes: each leg starts from the
+            # mode it names, confirmed on <mode>/active (transient_local).
+            node.command = None
+            mode_ok = node.set_mode(mode)
+            current_mode = mode
+            if mode == 'standby':
+                # The helm publisher must be matched with helm_manager,
+                # or the gating test would pass for the wrong reason.
+                deadline = time.monotonic() + 10.0
+                while (node.helm_pub.get_subscription_count() == 0
+                       and time.monotonic() < deadline):
+                    time.sleep(0.1)
+                mode_ok = (mode_ok
+                           and node.helm_pub.get_subscription_count() > 0)
+            if not mode_ok:
+                print('piloting mode {} not confirmed active'.format(mode),
+                      file=sys.stderr)
+        start, end, start_stamp = _leg(node, throttle, rudder, seconds)
+        windows[leg] = (start, end)
+        metrics = rl.leg_metrics(node.odom_between(*windows[leg]))
+        metrics.update({'mode': mode, 'mode_active': mode_ok,
+                        'throttle': throttle, 'rudder': rudder,
+                        'start_stamp': start_stamp})
+        if leg == 'standby':
+            hc = node.have_commands_between(*windows[leg])
+            metrics['have_commands_samples'] = len(hc)
+            metrics['have_commands_true'] = sum(1 for v in hc if v)
+        legs[leg] = metrics
+    node.command = None
+
+    straight = windows['straight']
+    tf_stamps = node.tf_stamps_between(*straight)
+    rates = {k: rl.stamp_rate(sorted(v)) for k, v in tf_stamps.items()}
+    odom_straight = node.odom_between(*straight)
+    final_time = legs['turn']['start_stamp'] + rl.FINAL_POSE_ELAPSED_S
+    final = rl.interpolate_pose(node.odom_all(), final_time)
+    if final is None:
+        final = (math.nan, math.nan, math.nan)
+    return {
+        'ros_distro': os.environ.get('ROS_DISTRO', ''),
+        'noise': args.noise,
+        'noise_params': rl.NOISE_SETS[args.noise],
+        'sequence': [list(s) for s in rl.HELM_SEQUENCE],
+        'turn_rudder': args.turn_rudder,
+        'nodes': graph['nodes'],
+        'lifecycle': lifecycle,
+        'publisher_counts': graph['publisher_counts'],
+        'tf': {
+            'publishers': graph['tf_publishers'],
+            'subscribers': graph['tf_subscribers'],
+            'edges': node.edges_seen(),
+            'rates_hz': rates,
+        },
+        'odom': {'rate_hz': rl.stamp_rate([s[0] for s in odom_straight])},
+        'legs': legs,
+        'final': {'x_m': final[0], 'y_m': final[1],
+                  'yaw_deg': math.degrees(final[2]),
+                  'elapsed_s': rl.FINAL_POSE_ELAPSED_S},
+    }
 
 
 def _report(results):
