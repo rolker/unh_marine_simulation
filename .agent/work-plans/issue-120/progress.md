@@ -235,3 +235,31 @@ Host direction (don't widen the final-position tolerance; fix the cause) applied
 - Negative: noise:=ben fails standby_no_motion (4.55 m) and straight_holds_heading (-18.46 deg), gating held (have_commands 0 of 100); --turn-rudder -0.5 fails only turn_starboard (+155.66 deg).
 - colcon test asv_sim: 579 tests, 0 failures. helm_manager rebuilt in a scratch overlay; ROS_DOMAIN_ID 78; hosted layers untouched.
 - Note: the remaining position spread (about 0.4-0.5 m) is command-to-step timing: each command reaches the dynamics on asv_sim's next 20 Hz step.
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-03 16:16 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Verdict**: changes-requested
+
+**Branch**: feature/issue-120 at `8dbc72c`
+**Base**: origin/rolling
+**Depth**: Deep (reason: ~1400 new lines across launch, runner, logic, CI and package.xml; static review only, ROS graph not launched per host)
+**Must-fix**: 2 | **Suggestions**: 8
+**Round**: 1 | **Ship**: continue — round 1: 2 must-fix; first round always re-reviews after fixes
+
+Verified: test/test_loop_check_logic.py 31 passed (plain pytest, --noconftest: the package conftest imports rcl_interfaces); flake8 (99) clean on the four new Python files; package.xml well-formed. Cross-model: gemini and codex both completed. Claude adversarial completed.
+
+On the open point (position spread ~0.4-0.5 m): the 20 Hz step cannot explain it. Each command is applied over the whole interval since the previous step, so start jitter is at most 0.05 s: about 0.2 m and 0.4 deg at the turn. The yaw spread (1.14-1.76 deg at about 7.75 deg/s) needs about 0.15-0.23 s. mru_transform builds /ben/odom in its velocity callback with the velocity's stamp but the latest position and orientation it has processed (mru_transform.cpp updateVelocity). These arrive on three best-effort subscriptions, so when velocity is processed first the pose is one nav period (0.2 s) old under the new stamp. Every number fits that: 0.2 s x 2.3 m/s = 0.46 m; 0.2 s x 7.75 deg/s = 1.55 deg; the first pair's steady-speed difference 0.048 m/s = 0.46 m over the ~10 s half leg; and 12 of 21 pairs failing the old 0.13 m bound = 3 x 4, a two-mode split of seven runs. The Claude adversarial pass reached the same mechanism independently. The tolerances cover what was seen, but the stated cause is wrong and they absorb a possible pose/stamp skew in mru_transform, one of the ported nodes this check exists to test.
+
+### Findings
+- [ ] (must-fix) Tolerance rationale is wrong: the final-pose spread (0.38-0.49 m, 1.1-1.8 deg) and the first pair's 0.048 m/s speed difference fit a one-nav-period (0.2 s) odom pose/stamp skew in mru_transform's updateVelocity, not asv_sim's 20 Hz step. Take the final pose (and the straight speed) from stamped sources: the /tf edges ben/map->ben/base_link_north_up (position stamp) and ben/base_link_north_up->ben/base_link (orientation stamp), or asv_sim's ben/sim/truth_pose at 20 Hz. Then re-derive TOLERANCES from runs, correct the comment and README, and report the mru_transform skew to the owner, measured as odom pose against /tf at the same stamp. Do not record "no defect in mru_transform" until that is measured — `asv_sim/asv_sim/reduced_loop.py:107-119`, `asv_sim/asv_sim/loop_check.py:363-368`, `asv_sim/README.md:698-705`
+- [ ] (must-fix) Launch leak: the workdir and LaunchProcess (new session) are created before `try`. An exception in rclpy.init, LoopCheck() or the executor setup, or a SIGTERM/SIGHUP (no handler; start_new_session detaches the group), leaves four nodes on the domain. Also join the spinner before destroy_node, and make sure launch.stop() runs even if the ROS teardown raises (gemini, codex, Claude adversarial) — `asv_sim/asv_sim/loop_check.py:306-398`
+- [ ] (suggestion) Assert manual mode confirmed for the straight and turn legs (recorded, never asserted; the README says the legs run after it is confirmed). Also report an unmatched helm publisher separately from standby/active (codex, Claude adversarial, gemini) — `asv_sim/asv_sim/reduced_loop.py:332-368`, `asv_sim/asv_sim/loop_check.py:336-349`
+- [ ] (suggestion) `--compare` reports parity for two records that both failed per-run assertions. Fail the comparison when either record's `checks` did not hold, and add a test (codex) — `asv_sim/asv_sim/reduced_loop.py:402`
+- [ ] (suggestion) A hidden (underscore-prefixed) /tf publisher or listener is filtered out before `tf_one_publisher` and `tf_no_listener_node` see the list. Exclude only the check's own endpoint (codex, gemini) — `asv_sim/asv_sim/loop_check.py:225-227`
+- [ ] (suggestion) normalize_nodes deduplicates, so a second asv_sim, asv_helm or helm_manager on the domain passes `nodes`. Assert no duplicates, or publisher_counts of 1 (Claude adversarial) — `asv_sim/asv_sim/reduced_loop.py:187-189,293-295`
+- [ ] (suggestion) stamp_rate measures only first-to-last over the count, so two messages and then a stall still read 5 Hz. Also require the sample count to cover the window (gemini) — `asv_sim/asv_sim/reduced_loop.py:268-273`
+- [ ] (suggestion) Before the standby leg, confirm the downstream links too (helm_manager out/helm to asv_helm, asv_helm to asv_sim throttle/rudder). Otherwise "no motion" in standby could mean a broken pipe rather than gating (Claude adversarial) — `asv_sim/asv_sim/loop_check.py:338-346`
+- [ ] (suggestion) README run block: the `<core>` placeholder is parsed by bash as a redirection, and run2.json is compared but never produced (codex) — `asv_sim/README.md:620-631`
+- [ ] (suggestion) The check runs `ros2 launch` but the package does not declare an exec_depend on ros2launch (Claude adversarial) — `asv_sim/package.xml:25-35`
