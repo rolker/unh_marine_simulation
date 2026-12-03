@@ -118,20 +118,26 @@ NAV_PERIOD_S = 0.2
 # Run-to-run tolerances for --compare and for repeat runs, from noise-zero
 # Rolling runs on 2026-12-03 (the pose from /tf, above). With no noise the
 # runs differ only in where each command lands against asv_sim's 20 Hz
-# dynamics steps: a leg starts up to one step (0.05 s) later in one run than
-# in another. Each tolerance is twice the larger of the run 1 / run 2
-# difference and one step's worth of motion:
-#   final position: difference 0.065 m; one step at 2.34 m/s, 0.117 m
-#   final yaw: difference 0.000 deg; one step at 7.9 deg/s, 0.40 deg
-#   steady speed: difference 0.000 m/s; one step's distance over the 10 s
-#     half leg, 0.012 m/s
-#   turn rate: difference 0.0045 deg/s; one step's yaw over the 20 s leg,
-#     0.020 deg/s
+# dynamics steps: a leg starts up to one step (d = 0.05 s) later in one run
+# than in another.
+#   final position: run 1 / run 2 difference 0.065 m. Worst case of the
+#     step mechanism: a straight-leg start offset moves the pose by v*d, and
+#     a turn-leg start offset moves the pose 19 s in along the arc by
+#     v*d*2*sin(theta/2), theta the yaw turned (150 deg). At v = 2.34 m/s,
+#     v*d*(1 + 2*sin(theta/2)) = 0.117 * 2.93 = 0.343 m; the tolerance is
+#     that bound, rounded up.
+#   final yaw: difference 0.000 deg; one step at 7.9 deg/s is 0.40 deg;
+#     twice that.
+#   turn rate: difference 0.0045 deg/s; one step's yaw over the 20 s leg is
+#     0.020 deg/s; twice that.
+#   steady speed: difference 0.000 m/s. Step phase does not change a steady
+#     speed (seven runs spread 0.0000004 m/s), so nothing derives this one:
+#     0.024 m/s is a chosen margin, about 1 % of the speed.
 # Twice the run 1 / run 2 difference alone would have been too tight: those
 # two runs fell on the same step phase (yaw 0.000002 deg apart), and seven
 # runs spread 0.092 m, 0.22 deg, 0.0000004 m/s and 0.019 deg/s.
 TOLERANCES = {
-    'final_position_m': 0.24,
+    'final_position_m': 0.35,
     'final_yaw_deg': 0.8,
     'steady_speed_mps': 0.024,
     'turn_rate_dps': 0.04,
