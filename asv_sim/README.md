@@ -667,8 +667,9 @@ scope):
 
 and from the graph:
 
-- the four nodes, ignoring the check's own node, `launch_ros_<pid>` and
-  hidden nodes; `asv_helm` and `helm_manager` `active`;
+- the four nodes, each once (a second copy on the domain fails), ignoring
+  the check's own node, `launch_ros_<pid>` and hidden nodes; `asv_helm` and
+  `helm_manager` `active`;
 - `/tf` has one publisher, `mru_transform`, and no subscriber but
   `mru_transform` (and the check): no `transform_listener_impl_*` node. Only
   the check's own endpoint is set aside here; a hidden node on `/tf` counts;
