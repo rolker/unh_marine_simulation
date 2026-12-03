@@ -298,9 +298,12 @@ def test_missing_final_pose_fails():
     assert _failed(record) == ['final_pose']
 
 
-def test_stamp_rate():
-    assert rl.stamp_rate([i * 0.2 for i in range(26)]) == pytest.approx(5.0)
-    assert rl.stamp_rate([1.0]) == 0.0
+def test_window_rate():
+    stamps = [100.0 + i * 0.2 for i in range(100)]
+    assert rl.window_rate(stamps, 100.0, 120.0) == pytest.approx(5.0)
+    # Two messages, then a stall, is not 5 Hz.
+    assert rl.window_rate(stamps[:2], 100.0, 120.0) == pytest.approx(0.1)
+    assert rl.window_rate(stamps, 120.0, 120.0) == 0.0
 
 
 def test_zero_noise_set_zeroes_current():
