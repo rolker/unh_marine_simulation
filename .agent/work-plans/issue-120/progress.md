@@ -407,3 +407,11 @@ No open findings.
 
 ### False positives
 None.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-03 17:08 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner ("Merge now (Recommended)"; Codex cold read hit its usage limit, not re-run)
+**After**: merge
+**Decision**: merge
