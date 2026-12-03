@@ -148,6 +148,18 @@ def test_listener_node_fails():
     assert _failed(record) == ['tf_no_listener_node']
 
 
+def test_hidden_tf_publisher_fails():
+    record = _good_record()
+    record['tf']['publishers'].append('/_hidden_broadcaster')
+    assert _failed(record) == ['tf_one_publisher']
+
+
+def test_hidden_tf_listener_fails():
+    record = _good_record()
+    record['tf']['subscribers'].append('/_hidden_listener')
+    assert _failed(record) == ['tf_no_listener_node']
+
+
 def test_missing_edge_fails():
     record = _good_record()
     record['tf']['edges'].remove(rl.edge_name('ben/map', 'ben/odom'))

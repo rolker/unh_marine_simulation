@@ -184,6 +184,20 @@ def is_ignored_node(full_name):
             or bool(_LAUNCH_ROS_NODE.match(name)))
 
 
+def is_check_node(full_name):
+    """Return True for the check's own node only.
+
+    For /tf endpoints and publisher counts: a hidden node there is a real
+    publisher or listener and must be seen.
+    """
+    return full_name.rsplit('/', 1)[-1] == CHECK_NODE_NAME
+
+
+def without_check_node(full_names):
+    """Return the sorted endpoint nodes without the check's own."""
+    return sorted(n for n in full_names if not is_check_node(n))
+
+
 def normalize_nodes(full_names):
     """Return the sorted node names without the check's own nodes."""
     return sorted({n for n in full_names if not is_ignored_node(n)})
@@ -300,11 +314,10 @@ def check_record(record, thresholds=None):
         'lifecycle {}'.format(lifecycle))
 
     tf = record.get('tf', {})
-    pubs = normalize_nodes(tf.get('publishers', []))
-    add('tf_one_publisher',
-        len(tf.get('publishers', [])) == 1 and pubs == [MRU_TRANSFORM_NODE],
-        '/tf publishers {}'.format(tf.get('publishers', [])))
-    subs = normalize_nodes(tf.get('subscribers', []))
+    pubs = without_check_node(tf.get('publishers', []))
+    add('tf_one_publisher', pubs == [MRU_TRANSFORM_NODE],
+        '/tf publishers {}'.format(pubs))
+    subs = without_check_node(tf.get('subscribers', []))
     # A transform_listener_impl_* node, or any node but mru_transform.
     listeners = [s for s in subs if s != MRU_TRANSFORM_NODE]
     add('tf_no_listener_node', not listeners,

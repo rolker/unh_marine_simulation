@@ -221,12 +221,11 @@ class LoopCheck(Node):
         for topic in rl.COUNTED_TOPICS:
             pubs = self.endpoint_nodes(
                 self.get_publishers_info_by_topic(topic))
-            counts[topic] = len([p for p in pubs if not rl.is_ignored_node(p)])
+            counts[topic] = len(rl.without_check_node(pubs))
         return {
             'nodes': rl.normalize_nodes(self.node_names()),
-            'tf_publishers': [p for p in tf_pubs if not rl.is_ignored_node(p)],
-            'tf_subscribers': [s for s in tf_subs
-                               if not rl.is_ignored_node(s)],
+            'tf_publishers': rl.without_check_node(tf_pubs),
+            'tf_subscribers': rl.without_check_node(tf_subs),
             'publisher_counts': counts,
         }
 
