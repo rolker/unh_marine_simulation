@@ -658,7 +658,9 @@ successive positions, never the twist, whose body-frame speed is out of
 scope):
 
 - standby: displacement under 0.5 m, `have_commands` never true, standby
-  confirmed active;
+  confirmed active, and the check's helm publisher matched with
+  `helm_manager` (reported on its own);
+- manual confirmed active before the straight and turn legs;
 - straight: distance over 15 m, heading change under 3 degrees;
 - turn: yaw decreases by more than 10 degrees (positive rudder is a starboard
   turn), and odometry brackets the final pose 19 s into the leg;

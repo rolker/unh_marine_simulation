@@ -341,10 +341,19 @@ def check_record(record, thresholds=None):
         'displacement {:.3f} m (< {} m)'.format(
             standby.get('displacement_m', math.nan),
             th['standby_max_displacement_m']))
+    add('standby_helm_matched', standby.get('helm_matched') is True,
+        'helm publisher matched with helm_manager before the leg: {}'.format(
+            standby.get('helm_matched')))
     hc_total = standby.get('have_commands_samples', 0)
     hc_true = standby.get('have_commands_true', 0)
     add('standby_no_commands', hc_total > 0 and hc_true == 0,
         'have_commands true {} of {} samples'.format(hc_true, hc_total))
+
+    manual = {leg: legs.get(leg, {}).get('mode_active')
+              for leg in ('straight', 'turn')}
+    add('manual_mode_active', all(v is True for v in manual.values()),
+        'piloting_mode/manual/active read true before the legs: {}'.format(
+            manual))
 
     straight = legs.get('straight', {})
     add('straight_moves',

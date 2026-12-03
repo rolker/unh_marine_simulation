@@ -388,6 +388,7 @@ def _drive(node, args):
     legs = {}
     windows = {}
     mode_ok = False
+    helm_matched = False
     current_mode = None
     for leg, mode, seconds, throttle, rudder in rl.HELM_SEQUENCE:
         if leg == 'turn':
@@ -405,8 +406,10 @@ def _drive(node, args):
                 while (node.helm_pub.get_subscription_count() == 0
                        and time.monotonic() < deadline):
                     time.sleep(0.1)
-                mode_ok = (mode_ok
-                           and node.helm_pub.get_subscription_count() > 0)
+                helm_matched = node.helm_pub.get_subscription_count() > 0
+                if not helm_matched:
+                    print('helm publisher not matched with helm_manager',
+                          file=sys.stderr)
             if not mode_ok:
                 print('piloting mode {} not confirmed active'.format(mode),
                       file=sys.stderr)
@@ -417,6 +420,7 @@ def _drive(node, args):
                         'throttle': throttle, 'rudder': rudder,
                         'start_stamp': start_stamp})
         if leg == 'standby':
+            metrics['helm_matched'] = helm_matched
             hc = node.have_commands_between(*windows[leg])
             metrics['have_commands_samples'] = len(hc)
             metrics['have_commands_true'] = sum(1 for v in hc if v)
