@@ -326,8 +326,12 @@ def _leg(node, throttle, rudder, seconds):
     return start, time.monotonic(), start_stamp, node.now_stamp()
 
 
-class _Stop(Exception):
-    """Raised in the main thread by SIGINT, SIGTERM or SIGHUP."""
+class _Stop(BaseException):
+    """Raised in the main thread by SIGINT, SIGTERM or SIGHUP.
+
+    A BaseException, like KeyboardInterrupt, so that no ``except Exception``
+    on the way can swallow it.
+    """
 
 
 def _raise_stop(signum, frame):
@@ -371,6 +375,9 @@ def run(args):
         print('stopped by {}'.format(stop), file=sys.stderr)
         return 3
     finally:
+        # First: no signal may interrupt the teardown, nor raise _Stop here.
+        for sig in previous:
+            signal.signal(sig, signal.SIG_IGN)
         steps = []
         if node is not None:
             steps.append(lambda: setattr(node, 'command', None))
@@ -385,9 +392,6 @@ def run(args):
             steps.append(launch.stop)
         if workdir is not None:
             steps.append(lambda: shutil.rmtree(workdir, ignore_errors=True))
-        # No signal may interrupt the teardown itself.
-        for sig in previous:
-            signal.signal(sig, signal.SIG_IGN)
         _teardown(steps)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
