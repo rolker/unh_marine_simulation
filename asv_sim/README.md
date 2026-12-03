@@ -670,7 +670,8 @@ and from the graph:
 - the four nodes, ignoring the check's own node, `launch_ros_<pid>` and
   hidden nodes; `asv_helm` and `helm_manager` `active`;
 - `/tf` has one publisher, `mru_transform`, and no subscriber but
-  `mru_transform` (and the check): no `transform_listener_impl_*` node;
+  `mru_transform` (and the check): no `transform_listener_impl_*` node. Only
+  the check's own endpoint is set aside here; a hidden node on `/tf` counts;
 - the five edges `mru_transform` publishes: `earth` to `ben/map`, `ben/map`
   to `ben/odom`, `ben/map` to `ben/base_link_north_up` (on each position),
   `ben/base_link_north_up` to `ben/base_link` and to `ben/base_link_level`
