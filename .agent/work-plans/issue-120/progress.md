@@ -141,3 +141,12 @@ The plan is well-scoped and answers every Issue Review action. As written, thoug
 **Decision**: revise
 
 The plan review (9538124) has 5 must-fix and 8 suggestions; revise for all of them. The owner decided the CI question in must-fix 4: asked how asv_sim should carry helm_manager and mru_transform, he answered "Skip keys in ci.yml (Recommended)": declare both as exec_depend in asv_sim's package.xml and add `--skip-keys "helm_manager mru_transform"` to ci.yml's rosdep line (CI builds and tests asv_sim; the launch is not run in CI). Drop the marine_autonomy exec_depend (not needed). Host decision (owner may veto): helm_manager is built into a scratch overlay for verification (with -DBUILD_TESTING=OFF and --log-base in scratch); hosted layers untouched. Drop joy_to_helm: the graph is four nodes.
+
+## Plan Authored
+**Status**: complete
+**When**: 2026-12-03 15:35 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Dispatch**: resumed (agent a466e05d2ded6fe66, resume 1 of 3)
+**Plan**: `.agent/work-plans/issue-120/plan.md` at `5079c66`
+
+Revised for Plan Review 9538124 (all 5 must-fix, 8 suggestions) and the owner's checkpoint d56e0f9: four nodes, ci.yml `--skip-keys` as its own commit, no marine_autonomy dep, the real mru_transform edges, readiness by graph plus first data for the plain nodes, zero current in the zero-noise set, standby gating test from rest, check node and launch_ros_<pid> excluded from graph assertions.
