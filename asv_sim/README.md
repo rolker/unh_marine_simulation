@@ -662,9 +662,10 @@ runs with the default noise and current; `--turn-rudder -0.5` turns to port
 
 ### What it asserts
 
-From `/ben/odom` (positions and ENU yaw; speed and distance come from
-successive positions, never the twist, whose body-frame speed is out of
-scope):
+From the stamped `/tf` pose (`ben/map` to `ben/base_link_north_up` for the
+position, `ben/base_link_north_up` to `ben/base_link` for the ENU yaw, each
+at its own message stamp; speed and distance come from successive positions,
+never a twist):
 
 - standby: displacement under 0.5 m, `have_commands` never true, standby
   confirmed active, the check's helm publisher matched with `helm_manager`
@@ -672,7 +673,7 @@ scope):
 - manual confirmed active before the straight and turn legs;
 - straight: distance over 15 m, heading change under 3 degrees;
 - turn: yaw decreases by more than 10 degrees (positive rudder is a starboard
-  turn), and odometry brackets the final pose 19 s into the leg;
+  turn), and `/tf` brackets the final pose 19 s into the leg;
 
 and from the graph:
 
@@ -687,9 +688,21 @@ and from the graph:
   `ben/base_link_north_up` to `ben/base_link` and to `ben/base_link_level`
   (on each orientation); there is no `ben/odom` to `ben/base_link` edge;
 - `ben/map` to `ben/base_link_north_up`, the two orientation edges and
-  `/ben/odom` at 5 Hz within 10 % over the straight leg (messages stamped inside
-  the leg, counted over its whole length, so a stall reads as a low rate) (ben's 20 Hz
-  dynamics, navigation every 4th step).
+  `/ben/odom` at 5 Hz within 10 % over the straight leg (ben's 20 Hz
+  dynamics, navigation every 4th step). The messages stamped inside the leg
+  are counted over its whole length, so a stall reads as a low rate.
+
+Reported, not asserted: `/ben/odom`'s pose against the `/tf` pose at the same
+stamp while the boat moves (`odom_skew` in the record, an `INFO` line in the
+output). `mru_transform` builds each odometry message in its velocity
+callback, under the velocity's stamp, from the latest position and
+orientation it has processed. The three arrive on separate subscriptions, so
+when the velocity is processed first the pose is one navigation step (0.2 s,
+about 0.46 m at 2.3 m/s) older than its stamp. Over seven noise-zero runs on
+2026-12-03, 720 of 1400 odometry samples (0 to 91 % per run) carried the
+previous step's pose, the rest the right one, none other. That is a defect
+in `mru_transform`, for its own issue; the check measures motion from `/tf`
+so that it does not depend on it.
 
 ### The record and its tolerances
 
@@ -699,34 +712,35 @@ straight leg's steady speed (second half of the leg) and the turn rate, compared
 lifecycle states, compared exactly; the measured rates, compared against
 5 Hz within 10 %; and the noise set and `ROS_DISTRO`.
 
-Tolerances (`TOLERANCES`), set on Rolling on 2026-12-03 from noise-zero runs,
-twice the difference between two back-to-back runs, rounded up:
+Tolerances (`TOLERANCES`), set on Rolling on 2026-12-03 from noise-zero runs.
+With no noise the runs differ only in where each command lands against
+asv_sim's 20 Hz dynamics steps: a leg starts up to one step (0.05 s) later
+in one run than in another. Each tolerance is twice the larger of the run 1
+/ run 2 difference and one step's worth of motion:
 
-| Item | Run 1 | Run 2 | Difference | Tolerance |
-|---|---|---|---|---|
-| Final position (x, y), m | 62.355, 0.845 | 62.148, 0.527 | 0.379 | 0.76 |
-| Final yaw, deg | -118.16 | -119.30 | 1.14 | 2.3 |
-| Steady speed, m/s | 2.2936 | 2.3414 | 0.048 | 0.096 |
-| Turn rate, deg/s | -7.899 | -7.822 | 0.078 | 0.16 |
+| Item | Run 1 | Run 2 | Difference | One step | Tolerance |
+|---|---|---|---|---|---|
+| Final position (x, y), m | 62.196, 0.550 | 62.140, 0.516 | 0.065 | 0.117 | 0.24 |
+| Final yaw, deg | -119.340 | -119.340 | 0.000 | 0.40 | 0.8 |
+| Steady speed, m/s | 2.3414 | 2.3414 | 0.000 | 0.012 | 0.024 |
+| Turn rate, deg/s | -7.918 | -7.914 | 0.0045 | 0.020 | 0.04 |
 
-The final pose is the odometry pose 19 s after the turn leg starts (the stamp
-of its first helm, sent the moment the leg begins), interpolated between the
-two samples that bracket that time by their message stamps
-(`FINAL_POSE_ELAPSED_S`, `interpolate_pose`). It is not the leg's last 5 Hz
-sample, whose time moves by up to one navigation period (0.2 s, about 0.47 m
-at 2.3 m/s) with the wall-clock timing. Steady speed and turn rate come from
-the first pair of runs, before that change. With no noise the runs differ by
-timing only: each command reaches the dynamics on asv_sim's next 20 Hz step.
+Twice the two-run difference alone was too tight: runs 1 and 2 fell on the
+same step phase, and seven runs spread 0.092 m, 0.22 degrees, 0.0000004 m/s
+and 0.019 deg/s. The final pose is the `/tf` pose 19 s after the turn leg
+starts (the stamp of its first helm, sent the moment the leg begins),
+interpolated between the samples that bracket that time by their message
+stamps (`FINAL_POSE_ELAPSED_S`, `interpolate_pose`).
 
 Over seven runs every assertion held, the exact items were identical, and
-every pair stayed within tolerance (largest spread: 0.49 m, 1.76 degrees).
-With `noise:=ben` the standby leg drifted 4.6 m on the 1.0 m/s current and
-the straight leg's heading changed 18.5 degrees, both failing as expected,
-while gating (`have_commands` never true), the graph, the edges, the rates
-and the turn sign held. With `--turn-rudder -0.5` only the starboard
-assertion failed (yaw +155.7 degrees).
+every pair stayed within tolerance. With `noise:=ben` the standby leg
+drifted 4.8 m on the 1.0 m/s current and the straight leg's heading changed
+5.0 degrees, both failing as expected, while gating (`have_commands` never
+true), the control links, the graph, the edges, the rates and the turn sign
+held. With `--turn-rudder -0.5` only the starboard assertion failed (yaw
++157.1 degrees).
 
-Not compared: the odometry twist (body-frame speed), the roll, pitch and
+Not compared: the odometry pose and twist (body-frame speed), the roll, pitch and
 heave from waves, the tide, and anything on the `cmd_vel` path.
 
 ### Comparing with Jazzy

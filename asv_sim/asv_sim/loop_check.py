@@ -124,6 +124,8 @@ class LoopCheck(Node):
         self.lock = threading.Lock()
         self.odom = []          # (monotonic, stamp, x, y, yaw)
         self.tf = []            # (monotonic, stamp, parent, child)
+        self.tf_positions = []  # (stamp, x, y) of POSE_POSITION_EDGE
+        self.tf_orientations = []  # (stamp, yaw) of POSE_ORIENTATION_EDGE
         self.have_commands = []  # (monotonic, bool)
         self.mode_active = {}
         self.command = None     # (throttle, rudder) or None
@@ -160,8 +162,16 @@ class LoopCheck(Node):
         now = time.monotonic()
         with self.lock:
             for t in msg.transforms:
-                self.tf.append((now, _stamp(t.header), t.header.frame_id,
-                                t.child_frame_id))
+                edge = (t.header.frame_id, t.child_frame_id)
+                stamp = _stamp(t.header)
+                self.tf.append((now, stamp, edge[0], edge[1]))
+                if edge == rl.POSE_POSITION_EDGE:
+                    v = t.transform.translation
+                    self.tf_positions.append((stamp, v.x, v.y))
+                elif edge == rl.POSE_ORIENTATION_EDGE:
+                    q = t.transform.rotation
+                    self.tf_orientations.append(
+                        (stamp, rl.yaw_from_quaternion(q.x, q.y, q.z, q.w)))
 
     def _have_commands(self, msg):
         with self.lock:
@@ -257,14 +267,14 @@ class LoopCheck(Node):
                     return True
         return False
 
+    def tf_poses(self):
+        with self.lock:
+            return rl.join_pose(list(self.tf_positions),
+                                list(self.tf_orientations))
+
     def odom_all(self):
         with self.lock:
             return sorted((s[1], s[2], s[3], s[4]) for s in self.odom)
-
-    def odom_between(self, start, end):
-        with self.lock:
-            return [(s[1], s[2], s[3], s[4]) for s in self.odom
-                    if start <= s[0] <= end]
 
     def tf_stamps(self):
         edges = {}
@@ -388,6 +398,13 @@ def run(args):
     if args.out:
         with open(args.out, 'w') as f:
             json.dump(record, f, indent=2, sort_keys=True)
+    skew = record['odom']['skew']
+    print('INFO odom pose vs /tf at the same stamp (not asserted): '
+          '{} samples, {}; position error median {:.3f} m, max {:.3f} m; '
+          'yaw error max {:.2f} deg'.format(
+              skew['samples'], skew['counts'],
+              skew['position_error_m']['median'],
+              skew['position_error_m']['max'], skew['yaw_error_deg_max']))
     return _report(checks)
 
 
@@ -433,11 +450,10 @@ def _drive(node, args):
         start, end, start_stamp, end_stamp = _leg(
             node, throttle, rudder, seconds)
         windows[leg] = (start, end)
-        metrics = rl.leg_metrics(node.odom_between(*windows[leg]))
-        metrics.update({'mode': mode, 'mode_active': mode_ok,
-                        'throttle': throttle, 'rudder': rudder,
-                        'start_stamp': start_stamp,
-                        'end_stamp': end_stamp})
+        metrics = {'mode': mode, 'mode_active': mode_ok,
+                   'throttle': throttle, 'rudder': rudder,
+                   'start_stamp': start_stamp,
+                   'end_stamp': end_stamp}
         if leg == 'standby':
             metrics['helm_matched'] = helm_matched
             metrics['links'] = links
@@ -453,10 +469,20 @@ def _drive(node, args):
     rates = {k: rl.window_rate(v, *window)
              for k, v in node.tf_stamps().items()}
     odom_rate = rl.window_rate([s[0] for s in node.odom_all()], *window)
+    # Motion from the stamped /tf pose, by each leg's stamp window.
+    poses = node.tf_poses()
+    for leg in legs.values():
+        leg.update(rl.leg_metrics(
+            rl.between(poses, leg['start_stamp'], leg['end_stamp'])))
     final_time = legs['turn']['start_stamp'] + rl.FINAL_POSE_ELAPSED_S
-    final = rl.interpolate_pose(node.odom_all(), final_time)
+    final = rl.interpolate_pose(poses, final_time)
     if final is None:
         final = (math.nan, math.nan, math.nan)
+    # Reported, not asserted: /ben/odom's pose against /tf at the same stamp
+    # while the boat moves.
+    skew = rl.odom_skew(node.odom_all(), poses,
+                        legs['straight']['start_stamp'],
+                        legs['turn']['end_stamp'])
     return {
         'ros_distro': os.environ.get('ROS_DISTRO', ''),
         'noise': args.noise,
@@ -472,7 +498,7 @@ def _drive(node, args):
             'edges': node.edges_seen(),
             'rates_hz': rates,
         },
-        'odom': {'rate_hz': odom_rate},
+        'odom': {'rate_hz': odom_rate, 'skew': skew},
         'legs': legs,
         'final': {'x_m': final[0], 'y_m': final[1],
                   'yaw_deg': math.degrees(final[2]),
