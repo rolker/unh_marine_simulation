@@ -359,3 +359,26 @@ Tolerance rule: mostly honest. The yaw floor (0.40 deg) and the turn-rate floor 
 - Graph runs (domain 78, hosted underlay/core/platforms installs sourced directly, helm_manager from core): two runs, 19 of 19 each (odom skew in one: 52 of 199 samples one period late).
 - SIGTERM run: check signalled 25 s in, with the four nodes up; it printed "stopped by SIGTERM", exited 3, and left no node, launch or work directory.
 - No processes left; scratch removed. Full pre-commit pass left to the host.
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-03 16:49 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Dispatch**: resumed (agent a45be777484156280, resume 2 of 3)
+**Verdict**: approved
+
+**Branch**: feature/issue-120 at `5b0bb0c`
+**Base**: origin/rolling
+**Depth**: Deep (reason: round 3 convergence check per handoff, covering round 2's two suggestions and the fix diff since ce1ee7b, commits 537c570 and 2738d5f)
+**Must-fix**: 0 | **Suggestions**: 0
+**Round**: 3 | **Ship**: recommended — no must-fix findings; both round-2 suggestions resolved
+
+Cross-model: skipped (round-3 convergence check, per handoff).
+
+Verified: test_loop_check_logic.py passes 45 under plain pytest, and flake8 (99) is clean.
+- The 0.35 m floor checks out: 2.34 × 0.05 × (1 + 2·sin 75°) = 0.343 m. θ ≈ 150 deg matches the yaw turned by 19 s (about 157 deg over the 20 s leg, at 7.9 deg/s). Under a pure time shift the formula is exact. The bound leaves out the few-ms delivery jitter through the helm chain, which only matters with both offsets at their extremes. Noted; not a finding.
+- The steady-speed wording ("nothing derives this one ... a chosen margin, about 1 %") is accurate, in both the code comment and the README.
+- The `finally` now ignores the signals before anything else, and `_Stop` derives from BaseException. Nothing on the path catches BaseException, and `except _Stop` still catches it.
+
+### Findings
+- [ ] No issues found. LGTM.
