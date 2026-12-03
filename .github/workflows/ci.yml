@@ -19,7 +19,13 @@
 #
 # rosdep is given only the paths of the build step's --packages-up-to closure,
 # taken from colcon list, with no -r: a key that does not install fails the
-# job. The test step does not source install/setup.bash: colcon test gives each
+# job, with one exception: asv_sim declares exec_depends on helm_manager and
+# mru_transform for its reduced simulator launch (launch/reduced_sim_launch.py).
+# Neither is a rosdep key nor in this workspace, so both are passed to
+# --skip-keys. CI builds and tests asv_sim; it does not run that launch, which
+# needs both packages on the path.
+#
+# The test step does not source install/setup.bash: colcon test gives each
 # package the environment of its declared workspace dependencies only, so a
 # missing workspace test_depend fails here instead of being hidden by the whole
 # overlay.
@@ -92,8 +98,12 @@ jobs:
             exit 1
           fi
           echo "$paths"
+          # helm_manager and mru_transform: asv_sim exec_depends for the
+          # reduced simulator launch; not rosdep keys and not in this
+          # workspace. CI does not run that launch.
           # shellcheck disable=SC2086
-          DEBIAN_FRONTEND=noninteractive rosdep install --ignore-src -y --from-paths $paths
+          DEBIAN_FRONTEND=noninteractive rosdep install --ignore-src -y --from-paths $paths \
+            --skip-keys "helm_manager mru_transform"
 
       - name: Build
         working-directory: ../ws
@@ -195,8 +205,12 @@ jobs:
             exit 1
           fi
           echo "$paths"
+          # helm_manager and mru_transform: asv_sim exec_depends for the
+          # reduced simulator launch; not rosdep keys and not in this
+          # workspace. CI does not run that launch.
           # shellcheck disable=SC2086
-          DEBIAN_FRONTEND=noninteractive rosdep install --ignore-src -y --from-paths $paths
+          DEBIAN_FRONTEND=noninteractive rosdep install --ignore-src -y --from-paths $paths \
+            --skip-keys "helm_manager mru_transform"
 
       - name: Build
         working-directory: ../ws
