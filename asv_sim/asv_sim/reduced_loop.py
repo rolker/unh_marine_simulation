@@ -151,6 +151,21 @@ RATE_EDGES = (
     ('ben/map', 'ben/base_link_north_up'),
 ) + ORIENTATION_EDGES
 
+# The control path downstream of helm_manager, (topic, publisher,
+# subscriber), confirmed before the standby leg: without it "no motion in
+# standby" could be a broken pipe rather than gating.
+CONTROL_LINKS = (
+    ('/ben/marine/control/helm', '/ben/helm_manager', '/ben/asv_helm'),
+    ('/ben/control/throttle', '/ben/asv_helm', '/asv_sim'),
+    ('/ben/control/rudder', '/ben/asv_helm', '/asv_sim'),
+)
+
+
+def link_name(topic, publisher, subscriber):
+    """Return the record key of a control link."""
+    return '{} -> {} -> {}'.format(publisher, topic, subscriber)
+
+
 # Topics whose publisher counts are recorded (the check's own excluded).
 COUNTED_TOPICS = (
     '/tf',
@@ -365,6 +380,11 @@ def check_record(record, thresholds=None):
     add('standby_helm_matched', standby.get('helm_matched') is True,
         'helm publisher matched with helm_manager before the leg: {}'.format(
             standby.get('helm_matched')))
+    links = standby.get('links', {})
+    missing_links = [link_name(*k) for k in CONTROL_LINKS
+                     if links.get(link_name(*k)) is not True]
+    add('control_links', not missing_links,
+        'downstream links before the leg; missing {}'.format(missing_links))
     hc_total = standby.get('have_commands_samples', 0)
     hc_true = standby.get('have_commands_true', 0)
     add('standby_no_commands', hc_total > 0 and hc_true == 0,

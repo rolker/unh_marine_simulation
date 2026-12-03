@@ -232,6 +232,17 @@ class LoopCheck(Node):
             'publisher_counts': counts,
         }
 
+    def control_links(self):
+        """Return {link: matched} for reduced_loop.CONTROL_LINKS."""
+        out = {}
+        for topic, publisher, subscriber in rl.CONTROL_LINKS:
+            pubs = self.endpoint_nodes(self.get_publishers_info_by_topic(topic))
+            subs = self.endpoint_nodes(
+                self.get_subscriptions_info_by_topic(topic))
+            out[rl.link_name(topic, publisher, subscriber)] = (
+                publisher in pubs and subscriber in subs)
+        return out
+
     # --- helpers for the main thread ---------------------------------------
 
     def set_mode(self, mode, timeout=10.0):
@@ -389,6 +400,7 @@ def _drive(node, args):
     windows = {}
     mode_ok = False
     helm_matched = False
+    links = {}
     current_mode = None
     for leg, mode, seconds, throttle, rudder in rl.HELM_SEQUENCE:
         if leg == 'turn':
@@ -410,6 +422,11 @@ def _drive(node, args):
                 if not helm_matched:
                     print('helm publisher not matched with helm_manager',
                           file=sys.stderr)
+                # And the path downstream of helm_manager.
+                while (not all(node.control_links().values())
+                       and time.monotonic() < deadline):
+                    time.sleep(0.1)
+                links = node.control_links()
             if not mode_ok:
                 print('piloting mode {} not confirmed active'.format(mode),
                       file=sys.stderr)
@@ -423,6 +440,7 @@ def _drive(node, args):
                         'end_stamp': end_stamp})
         if leg == 'standby':
             metrics['helm_matched'] = helm_matched
+            metrics['links'] = links
             hc = node.have_commands_between(*windows[leg])
             metrics['have_commands_samples'] = len(hc)
             metrics['have_commands_true'] = sum(1 for v in hc if v)

@@ -59,6 +59,9 @@ def _good_record():
         'legs': {
             'standby': {'samples': 25, 'displacement_m': 0.0,
                         'mode_active': True, 'helm_matched': True,
+                        'links': dict.fromkeys(
+                            (rl.link_name(*k) for k in rl.CONTROL_LINKS),
+                            True),
                         'have_commands_samples': 100,
                         'have_commands_true': 0},
             'straight': {'samples': 100, 'distance_m': 44.0,
@@ -133,6 +136,13 @@ def test_manual_mode_not_confirmed_fails(leg):
     record = _good_record()
     record['legs'][leg]['mode_active'] = False
     assert _failed(record) == ['manual_mode_active']
+
+
+def test_broken_control_link_fails():
+    record = _good_record()
+    key = rl.link_name(*rl.CONTROL_LINKS[1])
+    record['legs']['standby']['links'][key] = False
+    assert _failed(record) == ['control_links']
 
 
 def test_two_tf_publishers_fail():
