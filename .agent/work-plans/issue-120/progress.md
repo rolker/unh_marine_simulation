@@ -339,3 +339,23 @@ Tolerance rule: mostly honest. The yaw floor (0.40 deg) and the turn-rate floor 
 **Decided-by**: host (orchestrator: round 2 approved; its two suggestions are small and one is a tolerance honesty point, so fix before publishing)
 **After**: publish
 **Decision**: address
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-03 16:48 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Dispatch**: resumed (agent a5fe95b01a57e54a8, resume 3 of 3)
+
+**Branch**: feature/issue-120 at `2738d5f`
+**Addressed**: Local Review (Pre-Push) at `2f6ba2c` (2026-12-03 16:44 -05:00)
+**Commits**: 537c570, 2738d5f
+
+### Actions
+- [x] Final-position tolerance raised to the step mechanism's worst case: v*d*(1 + 2*sin(theta/2)) = 0.117 * 2.93 = 0.343 m, so 0.35 m (was 0.24); derivation in the comment and README; steady-speed 0.024 m/s stated as a chosen margin, not derived — `asv_sim/asv_sim/reduced_loop.py`, `asv_sim/README.md` (537c570)
+- [x] Teardown ignores SIGINT/SIGTERM/SIGHUP as the finally's first statement; _Stop derives from BaseException — `asv_sim/asv_sim/loop_check.py` (2738d5f)
+
+### Checks
+- Logic tests under plain pytest, no ROS sourced: 45 passed. flake8 clean.
+- Graph runs (domain 78, hosted underlay/core/platforms installs sourced directly, helm_manager from core): two runs, 19 of 19 each (odom skew in one: 52 of 199 samples one period late).
+- SIGTERM run: check signalled 25 s in, with the four nodes up; it printed "stopped by SIGTERM", exited 3, and left no node, launch or work directory.
+- No processes left; scratch removed. Full pre-commit pass left to the host.
