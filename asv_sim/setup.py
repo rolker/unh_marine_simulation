@@ -31,6 +31,7 @@ setup(
     entry_points={
         'console_scripts': [
             'asv_sim = asv_sim.asv_sim_node:main',
+            'asv_sim_loop_check = asv_sim.loop_check:main',
         ],
     },
 )
