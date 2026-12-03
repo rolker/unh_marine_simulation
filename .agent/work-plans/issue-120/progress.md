@@ -150,3 +150,50 @@ The plan review (9538124) has 5 must-fix and 8 suggestions; revise for all of th
 **Plan**: `.agent/work-plans/issue-120/plan.md` at `5079c66`
 
 Revised for Plan Review 9538124 (all 5 must-fix, 8 suggestions) and the owner's checkpoint d56e0f9: four nodes, ci.yml `--skip-keys` as its own commit, no marine_autonomy dep, the real mru_transform edges, readiness by graph plus first data for the plain nodes, zero current in the zero-noise set, standby gating test from rest, check node and launch_ros_<pid> excluded from graph assertions.
+
+## Plan Review
+**Status**: complete
+**When**: 2026-12-03 15:35 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Dispatch**: resumed (agent ab49c10a5b57f27e2, resume 1 of 3)
+**Verdict**: ready
+
+**Issue**: #120 — Add a reduced simulator launch and a control-loop check
+**Plan**: `.agent/work-plans/issue-120/plan.md` at `5079c66`
+**Branch**: `feature/issue-120`
+**Serves**: root goal: a first real run of the ported control and transform code (rolker/unh_marine_autonomy#415); the project keeps no goals or design document (not flagged)
+
+Re-review of the revision (diff f179428..5079c66) against Plan Review 9538124 and the owner's Checkpoint d56e0f9 (CI decision settled).
+
+### Evaluation
+
+| Dimension | Verdict | Notes |
+|---|---|---|
+| Scope | Good | One PR; ci.yml as its own commit. |
+| Issue alignment | Good | All 5 must-fix taken in (see below); four nodes stated against the issue's five. |
+| File targeting | Good | `ci.yml` added. |
+| Consequences | Good | rosdep skip-keys on both jobs, the helm_manager hosting gap and the Jazzy backport are all in the table. |
+| Principle alignment | Good | `marine_autonomy` dep and inert PID dropped. |
+| ADR compliance | Good | ADR-0013 only. |
+| ROS conventions | Good | Lifecycle only for asv_helm/helm_manager; the real mru_transform edges; ENU yaw sign. |
+
+### Prior findings
+
+- Must-fix 1 (lifecycle): taken in. Readiness is lifecycle active for asv_helm and helm_manager, and graph presence plus first `/ben/odom` and `/tf` for the two plain nodes. The record holds only the two lifecycle states.
+- Must-fix 2 (edges): taken in. The five actual edges are listed and `/ben/odom` is named.
+- Must-fix 3 (standby): taken in. Zero current is in the zero set, and the standby leg starts from rest, publishes helm while in standby (a gating test), and has no final standby leg.
+- Must-fix 4 (CI): taken in, as the owner decided. `--skip-keys "helm_manager mru_transform"` is on both rosdep lines, and the `marine_autonomy` dep is dropped.
+- Must-fix 5 (own node): taken in. `loop_check` and `launch_ros_<pid>` are filtered from the graph and `/tf` assertions.
+- Suggestions 6–13: all taken in. They cover: the scratch build (`--log-base`, `-DBUILD_TESTING=OFF`, `env.sh` first); four nodes; 10 Hz helm; ENU yaw and speed from positions; PID left out and noted; the `ben_description` fact; the Jazzy backport precondition; ROS-free logic tests.
+
+### Findings
+
+1. **[Approach]** Suggestion, introduced by the new standby step. Readiness waits for helm_manager to be active, and activation applies `initial_piloting_mode: manual`. The check then sets `standby` on `piloting_mode`, a volatile depth-1 subscription. If that message goes out before discovery has matched the publisher, it is lost, and the "standby" leg runs in manual. The standby assertion would then fail, wrongly. Before starting the leg, wait for `piloting_mode/standby/active` to read true. That topic is transient_local, so its latest value is always available. Also wait for the helm publisher to match a subscriber. During the leg, record `/asv_sim/ben/have_commands` (expect false throughout) as positive evidence that gating held, not only that the boat did not move.
+
+### Summary
+
+The revision answers every must-fix and suggestion correctly. It introduces one small timing risk in the standby gating test (finding 1), which the implementation can handle. Ready for implementation.
+
+### Recommended Actions
+
+- [ ] In the check, confirm `piloting_mode/standby/active` and the subscription match before the standby leg; record `have_commands` during it.
