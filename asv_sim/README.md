@@ -678,7 +678,8 @@ and from the graph:
   `ben/base_link_north_up` to `ben/base_link` and to `ben/base_link_level`
   (on each orientation); there is no `ben/odom` to `ben/base_link` edge;
 - `ben/map` to `ben/base_link_north_up`, the two orientation edges and
-  `/ben/odom` at 5 Hz within 10 % over the straight leg (ben's 20 Hz
+  `/ben/odom` at 5 Hz within 10 % over the straight leg (messages stamped inside
+  the leg, counted over its whole length, so a stall reads as a low rate) (ben's 20 Hz
   dynamics, navigation every 4th step).
 
 ### The record and its tolerances

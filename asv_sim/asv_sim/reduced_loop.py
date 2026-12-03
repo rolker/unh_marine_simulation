@@ -283,12 +283,16 @@ def interpolate_pose(samples, t):
     return None
 
 
-def stamp_rate(stamps):
-    """Return the mean rate (Hz) of a list of message stamps (seconds)."""
-    if len(stamps) < 2:
+def window_rate(stamps, start, end):
+    """Return the rate (Hz) of the stamps inside [start, end).
+
+    The count over the whole window, not first-to-last: two messages and a
+    stall read as a low rate, not as the rate of those two.
+    """
+    span = end - start
+    if span <= 0:
         return 0.0
-    span = max(stamps) - min(stamps)
-    return (len(stamps) - 1) / span if span > 0 else 0.0
+    return sum(1 for t in set(stamps) if start <= t < end) / span
 
 
 def _rate_ok(rate, expected, tolerance):
