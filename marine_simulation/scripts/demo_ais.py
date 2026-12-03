@@ -159,7 +159,7 @@ class DemoAis(Node):
                 last = self._no_fix_logged.get(boat)
                 if last is None or now_ns - last > NO_FIX_LOG_PERIOD_S * 1e9:
                     self._no_fix_logged[boat] = now_ns
-                    self.get_logger().warn(
+                    self.get_logger().warning(
                         'no fix from %s in the last %g s: not reported'
                         % (boat, self.max_fix_age))
                 continue

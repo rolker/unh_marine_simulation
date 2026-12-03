@@ -111,10 +111,13 @@ start_console_log() { # make this run's directory, copy stdout and stderr to its
     # reaches it. Each tee ignores SIGINT, SIGTERM and SIGHUP, which ctrl-c and a closed
     # window send to the whole foreground process group: a tee that died with them would
     # turn the manager's orderly stop into writes to a broken pipe. A tee whose terminal is
-    # gone (EIO) keeps writing the file.
+    # gone (EIO) keeps writing the file. The `trap - INT` first: under bash 5.3 a plain
+    # `trap '' INT` in a process substitution leaves the exec'd tee with SIGINT at its default
+    # (its SigIgn in /proc shows TERM and HUP only), so ctrl-c killed it; earlier bash is the same
+    # with or without the reset.
     exec 3>&1 4>&2
-    exec > >(trap '' INT TERM HUP; exec tee -a -- "$log" >&3) \
-        2> >(trap '' INT TERM HUP; exec tee -a -- "$log" >&4)
+    exec > >(trap - INT; trap '' INT TERM HUP; exec tee -a -- "$log" >&3) \
+        2> >(trap - INT; trap '' INT TERM HUP; exec tee -a -- "$log" >&4)
     exec 3>&- 4>&-
     echo "Console log: $log"
 }
