@@ -308,6 +308,54 @@ def test_missing_final_pose_fails():
     assert _failed(record) == ['final_pose']
 
 
+def _track(stamps, speed=2.0):
+    """Poses moving east at speed m/s, yaw 0, at the given stamps."""
+    return [(t, speed * t, 0.0, 0.0) for t in stamps]
+
+
+def test_join_pose_by_stamp_and_interpolated_yaw():
+    positions = [(0.0, 0.0, 0.0), (0.2, 1.0, 0.0), (0.3, 2.0, 0.0)]
+    orientations = [(0.0, 0.0), (0.2, math.radians(10.0)),
+                    (0.4, math.radians(30.0))]
+    joined = rl.join_pose(positions, orientations)
+    assert [p[0] for p in joined] == [0.0, 0.2, 0.3]
+    assert math.degrees(joined[1][3]) == pytest.approx(10.0)
+    assert math.degrees(joined[2][3]) == pytest.approx(20.0)
+
+
+def test_join_pose_drops_positions_outside_orientations():
+    joined = rl.join_pose([(0.0, 0.0, 0.0), (5.0, 1.0, 0.0)],
+                          [(0.0, 0.0), (1.0, 0.0)])
+    assert [p[0] for p in joined] == [0.0]
+
+
+def test_odom_skew_aligned():
+    stamps = [i * 0.2 for i in range(50)]
+    poses = _track(stamps)
+    skew = rl.odom_skew(_track(stamps), poses, 1.0, 9.0)
+    assert skew['counts']['aligned'] == skew['samples'] > 0
+    assert skew['position_error_m']['max'] == pytest.approx(0.0)
+
+
+def test_odom_skew_one_period_late():
+    stamps = [i * 0.2 for i in range(50)]
+    poses = _track(stamps)
+    # The pose of the previous navigation step under the new stamp.
+    odom = [(t, 2.0 * (t - 0.2), 0.0, 0.0) for t in stamps]
+    skew = rl.odom_skew(odom, poses, 1.0, 9.0)
+    assert skew['counts']['one_period_late'] == skew['samples'] > 0
+    assert skew['position_error_m']['median'] == pytest.approx(0.4)
+
+
+def test_odom_skew_other_and_unbracketed():
+    stamps = [i * 0.2 for i in range(50)]
+    poses = _track(stamps)
+    odom = [(1.0, 0.0, 5.0, 0.0), (20.0, 0.0, 0.0, 0.0)]
+    skew = rl.odom_skew(odom, poses, 0.0, 30.0)
+    assert skew['counts']['other'] == 1
+    assert skew['counts']['unbracketed'] == 1
+
+
 def test_window_rate():
     stamps = [100.0 + i * 0.2 for i in range(100)]
     assert rl.window_rate(stamps, 100.0, 120.0) == pytest.approx(5.0)

@@ -98,24 +98,43 @@ THRESHOLDS = {
     'rate_tolerance': 0.10,
 }
 
-# The final pose is the odometry pose this long after the turn leg's start
-# (the stamp of its first helm), interpolated between the two samples that
-# bracket it: a fixed elapsed time, not the leg's last 5 Hz sample, whose
-# time moves by up to one navigation period with the wall-clock timing.
+# The motion is measured from stamped sources: mru_transform's /tf edges
+# POSE_POSITION_EDGE (translation = the position, at the position's stamp)
+# and POSE_ORIENTATION_EDGE (rotation = the attitude, at the orientation's
+# stamp), not from /ben/odom, whose pose is the latest one mru_transform has
+# processed when the velocity arrives, under the velocity's stamp (see
+# odom_skew). The final pose is that pose this long after the turn leg's
+# start (the stamp of its first helm), interpolated between the samples that
+# bracket it.
+POSE_POSITION_EDGE = ('ben/map', 'ben/base_link_north_up')
+POSE_ORIENTATION_EDGE = ('ben/base_link_north_up', 'ben/base_link')
 FINAL_POSE_ELAPSED_S = 19.0
 
-# Run-to-run tolerances for --compare and for repeat runs: twice the
-# difference between two back-to-back noise-zero Rolling runs, rounded up.
-# Final position and yaw (2026-12-03, the pose FINAL_POSE_ELAPSED_S into the
-# turn leg): 0.379 m and 1.14 deg. Steady speed and turn rate (2026-12-03,
-# first pair of runs): 0.048 m/s and 0.078 deg/s. With no noise the runs
-# differ by timing only: each command reaches the dynamics on asv_sim's next
-# 20 Hz step, so a leg starts up to 0.05 s later in one run than another.
+# odom_skew: an odometry pose within this distance of the /tf pose at some
+# stamp is taken to be that pose.
+SKEW_MATCH_M = 0.01
+NAV_PERIOD_S = 0.2
+
+# Run-to-run tolerances for --compare and for repeat runs, from noise-zero
+# Rolling runs on 2026-12-03 (the pose from /tf, above). With no noise the
+# runs differ only in where each command lands against asv_sim's 20 Hz
+# dynamics steps: a leg starts up to one step (0.05 s) later in one run than
+# in another. Each tolerance is twice the larger of the run 1 / run 2
+# difference and one step's worth of motion:
+#   final position: difference 0.065 m; one step at 2.34 m/s, 0.117 m
+#   final yaw: difference 0.000 deg; one step at 7.9 deg/s, 0.40 deg
+#   steady speed: difference 0.000 m/s; one step's distance over the 10 s
+#     half leg, 0.012 m/s
+#   turn rate: difference 0.0045 deg/s; one step's yaw over the 20 s leg,
+#     0.020 deg/s
+# Twice the run 1 / run 2 difference alone would have been too tight: those
+# two runs fell on the same step phase (yaw 0.000002 deg apart), and seven
+# runs spread 0.092 m, 0.22 deg, 0.0000004 m/s and 0.019 deg/s.
 TOLERANCES = {
-    'final_position_m': 0.76,
-    'final_yaw_deg': 2.3,
-    'steady_speed_mps': 0.096,
-    'turn_rate_dps': 0.16,
+    'final_position_m': 0.24,
+    'final_yaw_deg': 0.8,
+    'steady_speed_mps': 0.024,
+    'turn_rate_dps': 0.04,
 }
 
 # --- What the graph must hold -----------------------------------------------
@@ -239,10 +258,10 @@ def unwrap(angles):
 
 
 def leg_metrics(samples):
-    """Derive a leg's motion from its odometry samples.
+    """Derive a leg's motion from its pose samples.
 
-    samples: list of (t, x, y, yaw) with t in seconds (header stamp), x, y in
-    the odom frame (metres) and yaw ENU (radians). Speed and distance come
+    samples: list of (t, x, y, yaw) with t in seconds (message stamp), x, y
+    in the map frame (metres) and yaw ENU (radians), from /tf (join_pose). Speed and distance come
     from successive positions, not from the twist. The steady speed is taken
     over the second half of the leg.
     """
@@ -296,6 +315,80 @@ def interpolate_pose(samples, t):
             yaw = math.remainder(a[3] + f * dyaw, 2.0 * math.pi)
             return (a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2]), yaw)
     return None
+
+
+def join_pose(positions, orientations):
+    """Join /tf position and orientation samples into (t, x, y, yaw).
+
+    positions: (t, x, y); orientations: (t, yaw). One sample per position
+    stamp; the yaw at that stamp is interpolated from the orientations when
+    no orientation carries the same stamp. Positions outside the orientation
+    samples are dropped.
+    """
+    yaws = sorted({o[0]: o for o in orientations}.values())
+    by_stamp = {o[0]: o[1] for o in yaws}
+    yaw_track = [(t, 0.0, 0.0, yaw) for t, yaw in yaws]
+    out = []
+    for t, x, y in sorted({p[0]: p for p in positions}.values()):
+        if t in by_stamp:
+            out.append((t, x, y, by_stamp[t]))
+            continue
+        pose = interpolate_pose(yaw_track, t)
+        if pose is not None:
+            out.append((t, x, y, pose[2]))
+    return out
+
+
+def between(samples, start, end):
+    """Return the samples with start <= t <= end."""
+    return [s for s in samples if start <= s[0] <= end]
+
+
+def odom_skew(odom, poses, start, end, period=NAV_PERIOD_S,
+              match=SKEW_MATCH_M):
+    """Measure /ben/odom's pose against the /tf pose at the same stamp.
+
+    odom, poses: (t, x, y, yaw), stamps in seconds. For each odometry sample
+    stamped in [start, end] (the boat moving), its position is compared with
+    the /tf pose interpolated at its own stamp, and one navigation period
+    earlier and later. Reported, not asserted: a pose from another stamp is a
+    defect in mru_transform, for its own issue.
+    """
+    counts = {'aligned': 0, 'one_period_late': 0, 'one_period_early': 0,
+              'other': 0, 'unbracketed': 0}
+    errors = []
+    yaw_errors = []
+    for t, x, y, yaw in between(odom, start, end):
+        here = interpolate_pose(poses, t)
+        if here is None:
+            counts['unbracketed'] += 1
+            continue
+        error = math.hypot(x - here[0], y - here[1])
+        errors.append(error)
+        yaw_errors.append(abs(math.degrees(math.remainder(
+            yaw - here[2], 2.0 * math.pi))))
+        if error <= match:
+            counts['aligned'] += 1
+            continue
+        late = interpolate_pose(poses, t - period)
+        early = interpolate_pose(poses, t + period)
+        if late is not None and math.hypot(x - late[0], y - late[1]) <= match:
+            counts['one_period_late'] += 1
+        elif (early is not None
+              and math.hypot(x - early[0], y - early[1]) <= match):
+            counts['one_period_early'] += 1
+        else:
+            counts['other'] += 1
+    errors.sort()
+    return {
+        'samples': len(errors),
+        'counts': counts,
+        'position_error_m': {
+            'median': errors[len(errors) // 2] if errors else 0.0,
+            'max': errors[-1] if errors else 0.0,
+        },
+        'yaw_error_deg_max': max(yaw_errors) if yaw_errors else 0.0,
+    }
 
 
 def window_rate(stamps, start, end):
