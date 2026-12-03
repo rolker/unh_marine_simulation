@@ -263,3 +263,33 @@ On the open point (position spread ~0.4-0.5 m): the 20 Hz step cannot explain it
 - [x] (suggestion) Before the standby leg, confirm the downstream links too (helm_manager out/helm to asv_helm, asv_helm to asv_sim throttle/rudder). Otherwise "no motion" in standby could mean a broken pipe rather than gating (Claude adversarial) — `asv_sim/asv_sim/loop_check.py:338-346`
 - [x] (suggestion) README run block: the `<core>` placeholder is parsed by bash as a redirection, and run2.json is compared but never produced (codex) — `asv_sim/README.md:620-631`
 - [x] (suggestion) The check runs `ros2 launch` but the package does not declare an exec_depend on ros2launch (Claude adversarial) — `asv_sim/package.xml:25-35`
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-03 16:37 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Dispatch**: resumed (agent a5fe95b01a57e54a8, resume 2 of 3)
+
+**Branch**: feature/issue-120 at `f5b8805`
+**Addressed**: Local Review (Pre-Push) at `8dbc72c` (2026-12-03 16:16 -05:00)
+**Commits**: 355fb03, 2bfd12a, 578b09b, 9992d13, 6f832bb, 1741bb0, c2a9dc1, a4652be, fb05040, f5b8805 (plus 7dedaec, conftest)
+
+### Actions
+- [x] Motion and final pose from stamped /tf (map->base_link_north_up position, north_up->base_link yaw), not /ben/odom; tolerances re-derived; cause corrected in comment and README; odom skew measured and reported, not asserted (mru_transform untouched) — `asv_sim/asv_sim/reduced_loop.py`, `asv_sim/asv_sim/loop_check.py`, `asv_sim/README.md` (f5b8805)
+- [x] Launch always stopped: setup inside try, SIGINT/SIGTERM/SIGHUP raise in the main thread (rclpy handlers off), spinner joined before destroy_node, each teardown step runs even if one raises; exit 3 on a signal — `asv_sim/asv_sim/loop_check.py` (355fb03)
+- [x] manual_mode_active asserted for straight and turn; standby_helm_matched reported apart — `reduced_loop.py`, `loop_check.py` (2bfd12a)
+- [x] --compare fails when either record fails check_record; tests — `reduced_loop.py` (578b09b)
+- [x] /tf endpoints and publisher counts drop only the check's own node; hidden endpoints count; tests — (9992d13)
+- [x] Duplicate nodes kept so the node list fails; test — (6f832bb)
+- [x] window_rate counts stamps over the whole straight-leg window; test — (1741bb0)
+- [x] Downstream control links (helm_manager->asv_helm, asv_helm->asv_sim throttle/rudder) confirmed before standby and asserted (control_links); test — (c2a9dc1)
+- [x] README run block runs as written (CORE_SRC/SCRATCH set; run1 and run2 produced before --compare); the overlay block was executed verbatim — (a4652be)
+- [x] exec_depend ros2launch — `asv_sim/package.xml` (fb05040)
+- [x] Host request: conftest imports moved into fixtures, so test_loop_check_logic.py runs under plain pytest with no ROS sourced (45 pass; the review's 31 were with --noconftest, my earlier 33 included flake8 and pep257) — (7dedaec)
+
+### Runs (Rolling, hosted core with helm_manager installed after SECOND-BUILD-EXIT=1 per host note; ROS_DOMAIN_ID 78)
+- Seven noise-zero runs: 19 of 19 assertions each; exact items identical; all 21 pairs within tolerance.
+- Run 1 vs run 2: position 0.065 m, yaw 0.000002 deg, speed 0.0000003 m/s, turn rate 0.0045 deg/s. Seven-run spread: 0.092 m, 0.22 deg, 0.0000004 m/s, 0.019 deg/s. Plain 2x of run 1/2 would fail yaw and turn rate (that pair shared a step phase), so each tolerance is 2x the larger of the pair difference and one 20 Hz step of motion: final_position_m 0.24, final_yaw_deg 0.8, steady_speed_mps 0.024, turn_rate_dps 0.04.
+- Odom-vs-/tf skew (reported, not asserted): 720 of 1400 moving-leg odom samples one nav period late (per run 182, 158, 0, 88, 0, 162, 130 of 200), 0 early, 0 other; late samples off by 0.46 m median. A defect in mru_transform for its own issue (host drafts it).
+- Negative: noise:=ben fails standby_no_motion (4.79 m) and straight_holds_heading (-5.04 deg), gating/links/graph/rates/turn held; --turn-rudder -0.5 fails only turn_starboard (+157.09 deg).
+- colcon test asv_sim: 593 tests, 0 failures. No processes left; scratch removed.
