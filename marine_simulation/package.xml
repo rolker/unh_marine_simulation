@@ -31,6 +31,11 @@
   <exec_depend>helm_manager</exec_depend>
   <exec_depend>mission_manager</exec_depend>
   <exec_depend>nav2_bringup</exec_depend>
+  <exec_depend>nav2_map_server</exec_depend>
+  <exec_depend>python3-gdal</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <!-- contourpy, the depth contour's marching squares (no rosdep key of its own) -->
+  <exec_depend>python3-matplotlib</exec_depend>
   <exec_depend>nav2_common</exec_depend>
   <exec_depend>manda_coverage</exec_depend>
   <exec_depend>rclcpp_components</exec_depend>
@@ -62,7 +67,20 @@
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>tf2_msgs</exec_depend>
+  <!-- the automatic reset (scripts/demo_auto_reset.py): its live parameters, and the CUBE's
+       and the scorer's std_srvs/Trigger ~/reset -->
+  <exec_depend>rcl_interfaces</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
   <exec_depend>rosbag2_transport</exec_depend>
+  <!-- the simulated AIS between the boats (scripts/demo_ais.py) and the costmap layer that
+       reads it (demo_nav.nav2_params) -->
+  <exec_depend>ais_layer</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>marine_ais_msgs</exec_depend>
+  <!-- FollowPath on the survey lines (demo_nav.nav2_params): the avoidance controller and
+       the crabbing follower it wraps -->
+  <exec_depend>marine_nav_avoidance_controller</exec_depend>
+  <exec_depend>marine_nav_crabbing_path_follower</exec_depend>
 
   <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>ament_lint_auto</test_depend>

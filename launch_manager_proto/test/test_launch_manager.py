@@ -56,7 +56,7 @@ PACKAGE_ROOT = os.path.dirname(HERE)
 FIXTURES = os.path.join(HERE, 'fixtures')
 
 
-def config_text(token, closer_seconds=8, scoped_extra=None, once_code=None):
+def config_text(token, closer_seconds=8, scoped_extra=None, once_code=None, stubborn=False):
     groups = {
         'fakes': {
             'launch': {'path': os.path.join(FIXTURES, 'fake_boats_launch.py')},
@@ -72,6 +72,15 @@ def config_text(token, closer_seconds=8, scoped_extra=None, once_code=None):
         },
     }
     profiles = {'all': ['fakes', 'closer'], 'fakes': ['fakes'], 'none': []}
+    if stubborn:
+        # a process that ignores SIGINT and SIGTERM, as nav2's containers do under load:
+        # launch has to escalate to SIGKILL and the manager must still finish
+        groups['stubborn'] = {
+            'launch': {'path': os.path.join(FIXTURES, 'stubborn_launch.py')},
+            'arguments': {'token': {'type': 'string', 'default': token}},
+            'follows': ['closer'],
+        }
+        profiles['all'] = ['fakes', 'closer', 'stubborn']
     if once_code is not None:
         # a run-once step after the closer is up, like the demo's window placement
         groups['once'] = {
@@ -317,6 +326,49 @@ def test_interrupting_the_manager_alone_stops_every_group(tmp_path):
         harness.proc.wait(timeout=60)
         assert harness.leftovers() == [], harness.text()
     finally:
+        watcher.close()
+        harness.cleanup()
+
+
+def _stubborn_pids(token):
+    """Return pids of this test's stubborn process: SIG_IGN and its own token argument."""
+    found = []
+    mark = ('stubborn_%s' % token).encode()
+    for entry in os.listdir('/proc'):
+        if not entry.isdigit():
+            continue
+        try:
+            with open('/proc/%s/cmdline' % entry, 'rb') as f:
+                args = f.read().split(b'\0')
+            if mark in args and any(b'SIG_IGN' in arg for arg in args):
+                found.append(int(entry))
+        except OSError:
+            continue
+    return found
+
+
+def test_a_process_that_ignores_signals_is_killed_and_the_manager_still_exits(tmp_path):
+    """The closer closes; the stubborn group needs SIGKILL; the manager ends, exit 0."""
+    harness = Harness(tmp_path, 'a9', closer_seconds=12, stubborn=True)
+    watcher = Watcher('lmp_a9')
+    try:
+        harness.start()
+        assert watcher.wait(lambda s: watcher.group('stubborn')['state'] == 'READY', 90), \
+            harness.text()
+        started = time.monotonic()
+        assert harness.proc.wait(timeout=90) == 0, harness.text()
+        assert time.monotonic() - started < 60
+        text = harness.text()
+        assert "escalating to 'SIGKILL'" in text
+        assert 'every group is stopped' in text
+        assert 'did not exit' not in text          # the guard never had to fire
+        assert _stubborn_pids('a9') == []
+    finally:
+        for pid in _stubborn_pids('a9'):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
         watcher.close()
         harness.cleanup()
 

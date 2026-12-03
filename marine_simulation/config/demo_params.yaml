@@ -5,16 +5,65 @@
 # platform colour, joystick device) is set per boat by the launch from
 # demo_roster.yaml and demo_joysticks.yaml.
 
-# helm_manager: pass the manual (joystick) helm through to asv_helm, and start in
+# helm_manager: pass the manual (joystick) helm through to asv_helm as a Helm message
+# (throttle and rudder straight to the boat: the arcade feel), and the autonomous
+# cmd_vel of nav2 through as a Twist, which asv_helm closes a speed loop on (its PID
+# against the odometry speed) -- output_type dual publishes each input on its own
+# output. With output_type helm the nav2 velocity would be turned into an open-loop
+# throttle (speed / max_speed), and the demo's prop drive is far from linear in
+# throttle, so a 20 m/s request would run the boat at its 100 m/s top speed. max_speed
+# and max_yaw_speed are the clamps on the autonomous twist: the survey speed (20 m/s,
+# see demo_watchdog below) and the boat model's 30 deg/s turn cap (0.52 rad/s). Start in
 # manual so the first stick movement drives the boat. Nothing changes the mode unless
-# something publishes on <boat>/piloting_mode (the self-test and a hand-sent mission do; the
-# pad's mode buttons go to marine/send_command and there is no command_bridge to receive them).
+# something publishes on <boat>/piloting_mode (the watchdog, the self-test and a
+# hand-sent mission do; the pad's mode buttons go to marine/send_command and there is no
+# command_bridge to receive them).
 /**/helm_manager:
   ros__parameters:
-    output_type: helm
+    output_type: dual
     initial_piloting_mode: manual
-    max_yaw_speed: 0.5
-    max_speed: 2.75
+    max_yaw_speed: 0.52
+    max_speed: 20.0
+
+# asv_helm: the Helm input is passed through (manual); the Twist input (autonomous) is a
+# PID on the odometry speed whose output is the throttle, clamped to [-1, 1]. The gains
+# are for the demo's prop drive at 20 m/s (40 m/s top speed, 800 kW, linear drag, wash 1.5 x
+# the top speed: the steady throttle for 20 m/s is about 0.62, a first-order rise of about
+# 4 s): kp 0.1 per m/s of error is full throttle until within 10 m/s of the target, ki 0.03
+# holds the steady throttle (an integral of about 21 m s, inside the windup limit of 20
+# plus the proportional part). max_dt 1.0 s: pid.h folds the whole gap since the last
+# update into the integral as one step and only resets past max_dt (default 5 s), so a
+# 4 s standby for an aground recovery used to add error x 4 s to the integral in one go,
+# full throttle until it unwound; a gap over 1 s now starts the loop clean. The loop was
+# replayed against the model in test_helm_speed_loop.py: 0 to 20 m/s settles in about 2 s
+# with no overshoot, 20 to 6 m/s never undershoots, and a 4 to 6 s standby does not wind up.
+# The rudder is
+# -yaw_rate / max_yaw_speed, so max_yaw_speed matches helm_manager's (and the model's cap).
+# max_speed only scales the open-loop throttle used while no odometry is fresh (older
+# than 1 s): throttle = speed / max_speed, so it must be the drive's REAL top speed,
+# models.demo.max_speed in asv_sim/config/demo.yaml (40 m/s), not the survey speed. At
+# 20.0 a 20 m/s command was throttle 1.0 the moment odometry dropped a message under
+# load, i.e. 40 m/s: run 6 of 2026-10-21, a boat into the shore at 33 m/s. At 40.0 the
+# fallback is throttle 0.5, the steady throttle for 20 m/s with linear drag. (helm_manager's
+# max_speed stays 20: in dual mode it only clamps nav2's twist.)
+# While the rudder is over, asv_helm floors the throttle at min_throttle_rudder_factor *
+# |rudder| so the boat can steer (a jet turns only with thrust, a prop near a stop only on
+# its wash). steerage_speed 2 m/s fades that floor out with the odometry surge: the demo
+# prop steers on its own speed above it (water over the rudder is max(sqrt(wash), speed),
+# asv_sim dynamics.py), and the unfaded floor forced half throttle at full rudder at any
+# speed, which fed the 22-38 m/s runaway of 2026-10-22. Read at configure (restart).
+/**/asv_helm:
+  ros__parameters:
+    max_speed: 40.0
+    max_yaw_speed: 0.52
+    min_throttle_rudder_factor: 0.5
+    steerage_speed: 2.0
+    pid:
+      kp: 0.1
+      ki: 0.03
+      kd: 0.0
+      windup_limit: 20.0
+      max_dt: 1.0
 
 # joy_to_helm: stated explicitly rather than relying on the node defaults. These are
 # the xpad (Xbox layout, "XInput mode") axes as reported by joy_linux:
@@ -22,18 +71,32 @@
 #            5 right trigger, 6 d-pad X, 7 d-pad Y   (8 axes)
 #   buttons: 0 A, 1 B, 2 X, 3 Y, 4 LB, 5 RB, 6 back, 7 start, 8 guide,
 #            9 left stick click, 10 right stick click   (11 buttons)
-# joy_to_helm reads buttons[9] and buttons[10] on every message and ignores the
-# whole message if the pad reports fewer than 11 buttons.
-# Throttle = left stick up, rudder = right stick; throttle is scaled to 35 % unless
-# the left trigger (axis 2) is pulled below zero, which gives full speed.
+# Either stick drives the boat: throttle is the Y axis of whichever stick is pushed
+# further (1 left, 4 right), rudder the X axis of whichever is pushed further (3 right,
+# 0 left) — largest magnitude wins, so two sticks pushed against each other resolve to
+# the harder push. Full speed always: no slow-mode axis (-1), so no trigger to pull, and
+# full_mode_factor is the one throttle scale (lower it for a slower demo). Every mode
+# and drive button is off (-1): the pads can never change piloting or drive mode, and
+# a pad reporting fewer than 11 buttons still drives. (Before this, the buttons were
+# harmless only because nothing receives marine/send_command; now they are not read.)
+# Every value here can be changed on a running boat for experiments, e.g.
+#   ros2 param set /<boat>/joy_to_helm full_mode_factor 0.6
+#   ros2 param set /<boat>/joy_to_helm throttle_axes "[1]"     # left stick only
+# The single-axis form (throttle_axis: 1, rudder_axis: 3, slow_mode_axis: 2, the
+# node defaults) is what an empty *_axes list falls back to; slow_mode_axes is left
+# at its empty default here (a `[]` in a parameter file loads as "not set", which
+# the node reads as empty, so writing it would add nothing).
 /**/joy_to_helm:
   ros__parameters:
-    throttle_axis: 1
-    slow_mode_axis: 2
-    rudder_axis: 3
-    manual_button: 0
-    standby_button: 1
-    autonomous_button: 2
+    throttle_axes: [1, 4]
+    rudder_axes: [3, 0]
+    slow_mode_axis: -1
+    full_mode_factor: 1.0
+    manual_button: -1
+    standby_button: -1
+    autonomous_button: -1
+    helm_drive_button: -1
+    differential_drive_button: -1
 
 # mru_transform: the single simulated nav source asv_sim publishes under sensors/nav.
 /**/mru_transform:
@@ -64,7 +127,8 @@
             position: "sensors/nav/position"
             velocity: "sensors/nav/velocity"
 
-# cube_bathymetry: no draft_dir and no prior_store_dir, for every boat. The CUBE grid
+# cube_bathymetry: no draft_dir and no prior_store_dir for the demo's one CUBE
+# (/demo/mbes/cube_bathymetry, demo_cube_launch.py; the wildcard still matches). The CUBE grid
 # is persisted to and reloaded from disk only when these are set. The between-rounds
 # reset is a lifecycle cleanup/configure cycle (it empties the grid) and starts from
 # nothing only if nothing is reloaded. Both default to empty; they are stated here so a
@@ -75,29 +139,224 @@
   ros__parameters:
     draft_dir: ""
     prior_store_dir: ""
+    # Soundings are taken best effort (as detections_to_pointcloud publishes them); the
+    # queue was the node's old 5 deep, 0.14 s of the four boats' ~35 clouds/s, and the same
+    # thread serialised the 5 MB grid, so pings were silently lost as the grid grew
+    # (2026-10-22). 200 is ~5 s of all four boats; the grid is now built and sent on a
+    # worker thread (publish_thread), and the ingest report (missing by publisher seq,
+    # queue wait, stalls, per boat) is logged every ingest_report_interval s. All three are
+    # read at configure (a restart).
+    soundings_queue_depth: 200
+    publish_thread: true
+    ingest_report_interval: 10.0
 
 # demo_watchdog: who drives a boat. The pad's while somebody touches it; when nobody has for
 # idle_timeout seconds, or there is no pad (missing_pad_grace seconds after start), the boat
 # surveys its section of the target area by itself, and the first touch of the pad hands it back.
-# Activity is a button or an axis farther than activity_threshold from the pad's rest, or an axis
-# that moved more than that since the last message (joy_linux repeats an untouched pad at
-# 10 Hz, so message times say nothing). The lines are line_spacing metres apart (about the
-# 120 degree sonar's swath at 16 m, less the overlap, would be 90 m), edge_margin shorter at both
-# ends of a line, driven at survey_speed_knots (below the boat's 2.75 m/s top speed);
-# line_heading_deg NaN means along the long side of the area. A finished section repeats after
+# Activity is a button, or a counted axis farther than activity_threshold from the pad's rest or
+# moved more than that since the last message (joy_linux repeats an untouched pad at 10 Hz, so
+# message times say nothing). The counted axes (activity_axes) are the ones joy_to_helm drives
+# with: the launch reads them from the joy_to_helm entry below and passes them ([0, 1, 3, 4],
+# the sticks), so they are not set here and the two cannot disagree. The triggers (2, 5) do not
+# count: under joy_linux an xpad trigger reads 0.0 until it is first pressed and rests at +1.0
+# after, so a rest learned at start-up was 1.0 off for the rest of the day once a visitor had
+# squeezed one, and the boat never left manual (2026-10-22); a trigger press alone now
+# does not take a boat back either (the triggers drive nothing, so taking the boat would only
+# stop it). The rest is the first message after the pad appeared, and is relearned when the
+# counted axes have been still (within activity_threshold) for rest_relearn_s (3 s, well inside
+# idle_timeout): each axis within rest_relearn_bound (0.2) of centre takes its current value,
+# so a worn stick resting at 0.08 heals in seconds, while a stick held still farther out keeps
+# its old rest and stays activity: a held stick keeps the boat the pad's. The lines are line_spacing metres apart (60 m: the
+# 150 degree sonar's swath is about 96 m wide in 13 m of water and 45 m in 6 m, so 60 m
+# overlaps in the channel and leaves gaps on the shallow edges), edge_margin shorter at both
+# ends of a line (0: the lines run from edge to edge of the polygon; it was 40 m, room for
+# the turn-around inside the area, until 2026-10-22, see below), driven at
+# survey_speed_knots (19.4 kn = 9.98 m/s: ten metres a second, chosen on 2026-10-22 after eleven
+# nav-on runs at 20 m/s in which every remaining failure scaled with speed; the follower's hard upper bound is 20.0 m/s on
+# default_speed; the boat model's top speed is 100 m/s); line_heading_deg NaN means along
+# the long side of the area. section_layout grid: the area is a 2 by 2 checkerboard of equal
+# areas instead of four parallel bands, and neighbouring cells run their lines square to each
+# other, so the boats do not all survey the same way. The cuts share out surveyable water
+# (weight_cells_by_water: min_depth_m deep and free on the costmap map, map_clearance_m from
+# its obstacles), not the polygon, which takes in land: an equal share of the polygon left the
+# fourth boat one 105 m line (2026-10-22). grid_cells puts the
+# boats, which start in a row west to east, on the cells NW, SW, NE, SE (cells count along the
+# rows from the south-west), the one order of the 24 in which no two transits from the starts
+# cross (the second and third boats collided at 23 m/s on the way out in the natural order); with
+# another number of boats the natural order is used. grid_extend_east/west/north/south (one
+# value per boat in roster order, like grid_cells; metres) grow a boat's cell past its cuts
+# that way, into its neighbours' cells, so the surveys overlap (asked for on 2026-10-23,
+# Ocean Discovery Day): the cuts do not move, the grown cell stays inside the polygon, and a
+# direction goes to the cell side facing nearest it. The first boat (NW, north-south lines)
+# gets 60 m east, one more line, over the NE boat's west ends, and 200 m south, so its lines
+# run down to the west lobe's southern edge instead of stopping at the row cut (160 m is the
+# least that reaches it; nothing changes from there to about 450 m, and at 500 m the
+# polygon's eastern arm comes into the NW cell's columns as a stray piece of line); the
+# second (SW, east-west lines) gets 60 m east, its lines ending about 30 m past the SE boat's
+# first line. The lines are spaced across the grown cell, so they shift a few metres; the NE
+# and SE cells are as before. Zeros, or a list for another number of boats, extend nothing. idle_timeout 10 s: a pad left alone that long hands its boat to the survey
+# (5 s for the nav rehearsal; 30 s is what a real pad-less boat would want). A finished
+# section repeats after
 # repeat_delay seconds (on_complete: hold stays), or failed_repeat_delay seconds when every
-# line of it failed. section_index/section_count, boat and
-# map_frame come from the launch (the boats that run, in roster order).
+# line of it failed.
+# The lines themselves are NOT clipped (clip_lines_to_water and clip_lines_to_map false,
+# edge_margin 0, since 2026-10-22): they are the polygon's full chords, and keeping the boat
+# off the land and shallows they cross is the navigator's job (the avoidance controller on
+# the line, NavFn on the transits, both on the static map; demo_nav), not the line
+# planner's, except at their ends: trim_line_ends_to_map (since 2026-10-22) cuts a line's leading
+# and trailing stretches on the costmap map's obstacles back to its first and last free cell
+# line_end_clearance_m (10 m) clear of any occupied or caution cell, so about 40 m from the nearest
+# occupied one (the 30 m caution band plus 10: a 35 m hull's turn), and keeps the rest whole, a
+# mid-line obstacle included (the avoider goes around that; its corridor is pinned to the line's
+# ends, so it can do nothing about an end on an obstacle, and NavFn refuses a transit to a start on
+# one). On the shipped target it takes the 43 lines from 29.6 to about 21.0 km at 10 m (19.6 km at
+# the first 40 m; 41 lines; most of it the third boat's 360 to 870 m of flats per end) and leaves
+# no obstacle between any line's ends.
+# The clips are kept for a demo that wants them back. Their history: the polygon's
+# edges lie on the shore, and on 2026-10-21, with no clip and no land in the costmaps, all
+# four boats drove their line ends onto the beach at 13 to 22 m/s and stuck; the water clip
+# (grid_file, from the launch) then cut each line to its longest run of water min_depth_m
+# deep (2 m then: the hull draws 0.4 m, low water is -0.35 m and the soundings carry noise)
+# with shore_margin_m (50 m: half the 35 m hull plus turn room) of it to spare at both
+# ends, and the map clip (below) cut it again to the costmap map's free cells. Both
+# thresholds still decide what the grid's cuts count as surveyable water. min_depth_m is
+# 1.0 m since 2026-10-22, the costmap map's own threshold (demo_costmap: the 0.4 m draft at
+# the lowest tide, 0.35 m below MLLW, with a quarter metre to spare; the boats launch passes
+# its costmap_min_depth, so the two cannot drift apart): 2 m made obstacles of the 0 to 2 m
+# water, navigable at every tide, that the full-chord lines spend 17 % of their length in.
+# A boat that still runs aground (a terrain or charted-
+# object contact from asv_sim, or a line the navigator gives up within contact_window_s
+# of one) is recovered: helm in standby, mission cleared, reverse at recover_throttle until
+# the boat's position is on free water of the costmap map (a cell free_water_clearance_m, 0,
+# from any occupied or caution cell: past the 30 m caution band, which the planner plans from
+# at cost 0), for at least recover_reverse_s and at most recover_max_reverse_s, then
+# recover_hold_s of zero helm, then the remaining lines of the section, less the one it hit
+# something on (until 2026-10-22 the whole section again, from the first line, after every
+# contact). Until 2026-10-22 the reverse was a fixed 6 s of half reverse (about 27 m in open
+# water, asv_sim offline, not the 50 m this file said), and with asv_sim's soft grounding (the keel ploughs 13 to 30 m into a gentle shoal)
+# that often left the boat inside the map's obstacles, where nav2's planner refuses to plan:
+# a boat at 14:40 on 2026-10-22 failed 7 of 9 lead-in transits in a row ('Failed to create
+# plan with tolerance of: 1.5') and was teleported. Full reverse (-1.0): afloat again in 1 to
+# 3 s from a 25 to 30 m plough (half: 2 to 8 s), then 60 m astern (up to 30 m of plough and
+# the 30 m band) in 4.4 s from rest (half: 9.7 s), so a boat is back on free water in about 6
+# to 8 s, well inside the 20 s cap (half reverse would come close to it); the price is speed astern, about 23 m/s when the
+# reverse stops, and some 40 m more astern during the 3 s hold (half: 9 m/s, 17 m), into the
+# water the boat came in through. The 3 s minimum is the old 6 s of half reverse in distance
+# (about 30 m) and covers the refloat; it is also the fixed time without a free-water answer
+# (no map, no recent position). A reverse that reaches the cap off free water spends one more
+# recovery. The same check runs before every send: a boat a visitor drove into the mud
+# (2026-10-22: about 2 minutes on the bottom in manual, then every transit failed at
+# the hand-over) is backed out first, as a recovery, before its lines go out. A line that
+# fails with nothing hit is only logged: the behaviour tree records it failed and goes on to the next line, and the
+# watchdog's old resend of the whole section on every such failure left a boat at 0 of
+# 12 lines after five minutes (2026-10-22) (a blind reverse with nothing hit backed a boat
+# into the piers by the starting line, run 10 of 2026-10-21); at most recover_max (6)
+# times per hand-over; then, with teleport_when_stuck, the boat is sent back to its start
+# (the simulator's per-boat reset, the keeper's topic) and handed over again after the
+# idle time, as it is when a section ends with every line failed (run 6 of 2026-10-21:
+# 'section ... complete (7 lines, 7 failed)' with the boat on the beach for good); the
+# boat keeper (400 m outside the area) is the backstop. costmap_yaml (the launch passes
+# the nav2 map it built, with the origin it was built at) is the map whose free cells
+# map_clearance_m from an obstacle the cuts count as surveyable, and that the map clip
+# (clip_lines_to_map, off) cut the lines back to: the depth clip is one-dimensional along
+# the line, the map's obstacles are grown in two, and on run 5 of 2026-10-21 a line end
+# 27 m from the nearest shallow cell passed the depth clip and sat on an occupied cell,
+# where the planner refused every plan. The clearance went 20 -> 60 -> 120 m as the
+# follower ran line ends into the shore at 20 m/s (the next transit is planned from
+# wherever the boat coasts to: two boat lengths beyond the map's 30 m caution band, then
+# the ~100 m a boat with a current under it coasted, run 7).
+# section_index/section_count, boat, map_frame and grid_file come from the launch (the boats
+# that run, in roster order; the resolved mbes_grid_file).
 /**/demo_watchdog:
   ros__parameters:
-    idle_timeout: 30.0
+    idle_timeout: 10.0
     missing_pad_grace: 10.0
     pad_lost_timeout: 3.0
     activity_threshold: 0.05
-    line_spacing: 80.0
-    edge_margin: 15.0
+    rest_relearn_s: 3.0
+    rest_relearn_bound: 0.2
+    section_layout: grid
+    grid_cells: [2, 0, 3, 1]
+    grid_extend_east: [60.0, 60.0, 0.0, 0.0]
+    grid_extend_south: [200.0, 0.0, 0.0, 0.0]
+    line_spacing: 60.0
+    edge_margin: 0.0
     min_line_length: 30.0
-    survey_speed_knots: 4.0
+    survey_speed_knots: 19.4
+    clip_lines_to_water: false
+    clip_lines_to_map: false
+    weight_cells_by_water: true
+    trim_line_ends_to_map: true
+    min_depth_m: 1.0
+    shore_margin_m: 50.0
+    map_clearance_m: 120.0
+    line_end_clearance_m: 10.0
+    recover_reverse_s: 3.0
+    recover_max_reverse_s: 20.0
+    recover_throttle: -1.0
+    recover_hold_s: 3.0
+    free_water_clearance_m: 0.0
+    recover_max: 6
+    contact_window_s: 10.0
+    teleport_when_stuck: true
     on_complete: repeat
     repeat_delay: 10.0
     failed_repeat_delay: 120.0
+
+# demo_auto_reset (scripts/demo_auto_reset.py, /demo/demo_auto_reset, with --nav and the
+# watchdogs; --no-auto-reset on demo_manager.py / run_demo.sh turns it off): when nobody is
+# playing and the survey is mostly done, it does the tide panel's one-click Reset (every boat
+# back to its start, the CUBE grid and the score cleared) so the next visitors find a fresh
+# map. The rule (marine_simulation.auto_reset_core): the covered fraction of the target area
+# (the coverage panel's covered figure: area_covered / area_total of /coverage_assessment) is
+# at least coverage_threshold, AND every boat's watchdog state has been AUTONOMOUS without a
+# break for all_auto_hold_s (a pad touch makes that boat MANUAL and restarts its clock; a boat
+# with no state, or one older than state_timeout_s, blocks), AND min_interval_s have passed
+# since the last reset (the operator's too). enabled false switches it off. All five are live:
+#   ros2 param set /demo/demo_auto_reset coverage_threshold 0.8
+# The boats come from the launch (the ones that run); the launch arguments
+# auto_reset_coverage_threshold, auto_reset_hold_s and auto_reset_min_interval_s override the
+# values here for one run.
+/**/demo_auto_reset:
+  ros__parameters:
+    enabled: true
+    coverage_threshold: 0.7
+    all_auto_hold_s: 30.0
+    min_interval_s: 120.0
+    state_timeout_s: 5.0
+
+# demo_depth_contour (scripts/demo_depth_contour.py, /demo/demo_depth_contour, started by the
+# boats launch; enable_depth_contour:=false on it, or enabled false here, turns it off): CAMP's
+# /demo/depth_contour layer, the line where the water is contour_depth_m deep NOW over the
+# simulator's truth grid (the launch's resolved mbes_grid_file, MLLW depth, positive down),
+# moved with the tide. asv_sim grounds a boat where grid depth + tide (above MLLW,
+# /asv_sim/environment/tide_level) is less than its draft (collision.py TerrainSource), so the
+# line is the grid depth contour_depth_m - tide (marine_simulation.depth_contour): at the
+# lowest tide (-0.35 m) the 1.35 m grid depth, at high water (+3.2 m) the land 2.2 m above
+# MLLW. It is drawn again when the tide has moved min_tide_change_m, not sooner than
+# min_period_s after the last line (a tide that jumps, a whole-demo reset or a changed tide
+# speed, shows within about a second), and every max_period_s whatever the tide (CAMP
+# subscribes volatile, so a CAMP started late gets the line then). At the demo's tide speed
+# (248) the tide moves up to about 6 cm a second, so about one line a second at mid tide;
+# one costs 12 ms on average, 27 ms at worst, on the 2 m grid (1188 x 1188 cells, read once in
+# 0.1 s; measured 2026-10-23 with the demo running). simplify_m is the Douglas-Peucker
+# tolerance (2 m: 445 to 1552 points over the tide range), min_length_m drops the
+# pieces shorter than that (the specks of single shoal cells); line_width is metres (CAMP
+# also draws a 2 px line under it, so the line shows at every zoom) and color r, g, b, a
+# (floats, 0 to 1; orange-red over the grid's viridis and the chart). crop_margin_m is the
+# grid read around the target area's bounding box, resolution_m its cell (the truth grid's
+# own 2 m); both are read once. Everything but those two is live:
+#   ros2 param set /demo/demo_depth_contour contour_depth_m 2.0
+/**/demo_depth_contour:
+  ros__parameters:
+    enabled: true
+    contour_depth_m: 1.0
+    min_tide_change_m: 0.05
+    min_period_s: 1.0
+    max_period_s: 30.0
+    simplify_m: 2.0
+    min_length_m: 20.0
+    line_width: 3.0
+    color: [1.0, 0.3, 0.0, 1.0]
+    crop_margin_m: 300.0
+    resolution_m: 2.0

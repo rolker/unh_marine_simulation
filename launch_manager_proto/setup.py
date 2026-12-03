@@ -16,7 +16,7 @@ setup(
     maintainer_email='roland@ccom.unh.edu',
     description='Prototype persistent launch and lifecycle manager (no marine dependency)',
     license='BSD-2-Clause',
-    tests_require=['pytest'],
+    extras_require={'test': ['pytest']},
     entry_points={
         'console_scripts': [
             'launch_manager_proto = launch_manager_proto.cli:main',

@@ -30,6 +30,7 @@ setup(
         'console_scripts': [
             'mbes_sim = mbes_sim.mbes_sim:main',
             'build_demo_bathy = mbes_sim.demo_bathy:main',
+            'raise_demo_land = mbes_sim.demo_bathy:raise_main',
         ],
     },
 )

@@ -18,12 +18,14 @@ import math
 import pathlib
 import time
 
+from asv_sim import collision
 from asv_sim.asv_sim_node import AsvSim
 from asv_sim_msgs.msg import Collision
 from asv_sim_msgs.srv import SetPose
 import pytest
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
+from rclpy.parameter import Parameter
 from sensor_msgs.msg import NavSatFix
 from std_msgs.msg import Bool
 from std_msgs.msg import Float32
@@ -50,10 +52,20 @@ def _write_platform_file(path, extra=None):
     # asv_sim defaults to a 1 m/s current; drift would swamp the isolation
     # checks, so switch it off.
     params = {'platforms': list(PLATFORMS), 'environment.current.speed': 0.0}
-    params.update(extra or {})
     demo = yaml.safe_load(DEMO_CONFIG.read_text())['asv_sim']['ros__parameters']
     for key, value in demo.items():
         params[key.replace('models.demo.', 'models.demo_fast.', 1)] = value
+    # The geometry below (boats 14 m apart bow to bow, a shore 50 m off) assumes the
+    # C-Worker 4 hull; the demo's own hull is a 35 m ship for the CAMP display and
+    # is not what these node mechanics are about.
+    for m in ('demo', 'demo_fast'):
+        params['models.%s.length' % m] = 4.0
+        params['models.%s.beam' % m] = 1.7
+    # The demo's tidal current (environment.current.tidal.*) would drift these
+    # boats a metre or two per second; the isolation checks want still water.
+    params['environment.current.tidal.enabled'] = False
+    # ``extra`` overrides everything, the demo file's node-level keys included.
+    params.update(extra or {})
     params['models.demo_fast.max_speed'] = FAST_MAX_SPEED
     for name, (lat, lon, heading) in PLATFORMS.items():
         params['platforms.%s.model' % name] = MODELS[name]
@@ -357,8 +369,26 @@ NO_NOISE = {'models.%s.%s_noise' % (m, k): 0.0
             for k in ('thrust', 'yaw_rate', 'drag')}
 
 
+# The demo's boats bounce (collision.boat_restitution); the blocking tests pin
+# the historical rule, restitution 0, which every other configuration keeps.
+BLOCKING = dict(NO_NOISE, **{'collision.boat_restitution': 0.0})
+
+
 @pytest.fixture
 def quiet_rig(tmp_path):
+    r = None
+    try:
+        r = Rig(tmp_path, BLOCKING)
+        r.wait_for_fixes()
+        yield r
+    finally:
+        if r is not None:
+            r.close()
+
+
+@pytest.fixture
+def bumper_rig(tmp_path):
+    """Run the node with the demo's contact settings as they are (bumpers)."""
     r = None
     try:
         r = Rig(tmp_path, NO_NOISE)
@@ -411,6 +441,106 @@ def test_a_boat_can_back_out_through_the_node(quiet_rig):
     assert after > before + 3.0
 
 
+def test_the_demo_boats_bounce_apart_through_the_node(bumper_rig):
+    rig = bumper_rig
+    assert rig.sim.collisions.boat_restitution == pytest.approx(0.7)
+    lat, lon = 43.0700, -70.7100
+    rig.set_pose('alpha', lat, lon, 90.0)
+    rig.set_pose('bravo', *_east_of(lat, lon, 14.0), 270.0)
+    # A short burst at each other, then both sticks released: they meet at
+    # several m/s and the hit throws them apart.
+    _drive_both(rig, 1.2, 1.0, 1.0)
+    _drive_both(rig, 2.0, 0.0, 0.0)
+    gap = _metres(rig.fresh_fix('alpha'), rig.fresh_fix('bravo'))
+    assert gap > 4.0 + 1.0, gap
+    assert rig.sim.collisions.bounces >= 1
+    events = {(e.platform, e.other) for e in rig.collisions}
+    assert events and events <= {('alpha', 'bravo'), ('bravo', 'alpha')}
+    assert all(e.closing_speed > 1.0 for e in rig.collisions)
+
+
+def _set(rig, name, value):
+    return rig.sim.set_parameters([Parameter(name, value=value)])[0]
+
+
+def test_the_demo_contact_settings_reach_the_resolver(bumper_rig):
+    demo = yaml.safe_load(DEMO_CONFIG.read_text())['asv_sim']['ros__parameters']
+    for key in collision.SETTINGS:
+        assert getattr(bumper_rig.sim.collisions, key) == demo['collision.' + key], key
+
+
+def test_the_bounce_settings_are_declared_live_and_validated(tmp_path):
+    r = Rig(tmp_path, {'collision.boat_restitution': 0.5,
+                       'collision.object_restitution': 0.2})
+    try:
+        collisions = r.sim.collisions
+        for key in ('boat_restitution', 'object_restitution', 'max_spin_rate',
+                    'bounce_min_speed'):
+            assert r.sim.has_parameter('collision.' + key), key
+        assert (collisions.boat_restitution, collisions.object_restitution) == (0.5, 0.2)
+        assert _set(r, 'collision.boat_restitution', 0.25).successful
+        assert collisions.boat_restitution == 0.25
+        assert _set(r, 'collision.max_spin_rate', 30.0).successful
+        assert collisions.max_spin_rate == 30.0
+        for name, value in (('collision.boat_restitution', 1.5),
+                            ('collision.boat_restitution', -0.1),
+                            ('collision.object_restitution', float('nan')),
+                            ('collision.boat_restitution', 'high'),
+                            ('collision.max_spin_rate', -1.0),
+                            ('collision.bounce_min_speed', float('inf'))):
+            assert not _set(r, name, value).successful, (name, value)
+        # a refused value leaves the resolver as it was
+        assert collisions.boat_restitution == 0.25
+        assert collisions.object_restitution == 0.2
+        assert collisions.max_spin_rate == 30.0
+    finally:
+        r.close()
+
+
+def test_the_grounding_settings_are_declared_live_and_validated(tmp_path):
+    r = Rig(tmp_path, {'collision.soft_grounding': True,
+                       'collision.grounding_drag': 4.0})
+    try:
+        collisions = r.sim.collisions
+        for key in ('soft_grounding', 'grounding_drag', 'grounding_backing_factor',
+                    'grounding_stop_depth', 'grounding_crawl_speed'):
+            assert r.sim.has_parameter('collision.' + key), key
+        assert collisions.soft_grounding is True
+        assert collisions.grounding_drag == 4.0
+        assert _set(r, 'collision.soft_grounding', False).successful
+        assert collisions.soft_grounding is False
+        assert _set(r, 'collision.grounding_stop_depth', 0.2).successful
+        assert collisions.grounding_stop_depth == 0.2
+        for name, value in (('collision.grounding_stop_depth', 0.0),
+                            ('collision.grounding_drag', float('inf')),
+                            ('collision.grounding_drag', -1.0),
+                            ('collision.grounding_backing_factor', 1.5),
+                            ('collision.grounding_crawl_speed', -0.5),
+                            ('collision.soft_grounding', 1.0)):
+            assert not _set(r, name, value).successful, (name, value)
+        assert collisions.grounding_stop_depth == 0.2
+        assert collisions.grounding_drag == 4.0
+        assert collisions.soft_grounding is False
+    finally:
+        r.close()
+
+
+def test_the_contact_settings_default_to_the_historical_contact():
+    rclpy.init()
+    try:
+        sim = AsvSim()
+        try:
+            for key in collision.SETTINGS:
+                assert sim.has_parameter('collision.' + key), key
+            assert sim.collisions.boat_restitution == 0.0
+            assert sim.collisions.object_restitution == 0.0
+            assert sim.collisions.soft_grounding is False
+        finally:
+            sim.destroy_node()
+    finally:
+        rclpy.shutdown()
+
+
 def test_collision_boats_false_lets_boats_pass(tmp_path):
     r = Rig(tmp_path, dict(NO_NOISE, **{'collision.boats': False}))
     try:
@@ -424,6 +554,17 @@ def test_collision_boats_false_lets_boats_pass(tmp_path):
         bravo = r.fresh_fix('bravo')
         assert alpha[1] > bravo[1], 'they passed through each other'
         assert r.collisions == []
+    finally:
+        r.close()
+
+
+@pytest.mark.parametrize('value', [False, True])
+def test_collision_stop_on_terrain_is_declared_and_reaches_the_resolver(
+        tmp_path, value):
+    r = Rig(tmp_path, {'collision.stop_on_terrain': value})
+    try:
+        assert r.sim.has_parameter('collision.stop_on_terrain')
+        assert r.sim.collisions.stop_on_terrain is value
     finally:
         r.close()
 

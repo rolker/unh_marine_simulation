@@ -5,8 +5,25 @@
 # platforms.<name>.* block per boat from marine_simulation/config/demo_roster.yaml,
 # all with `model: demo`, so this file only holds the shared dynamics.
 #
-# The values are seeded from cw4.yaml (the C-Worker 4 model). The arcade-style
-# handling values arrive with #87; until then the demo boats handle like Ben.
+# The mass and draft are the C-Worker 4's from cw4.yaml; the footprint is a
+# 35 m by 15 m ship so the boats show at a real size on the CAMP map (the
+# demo launch reads length and beam from here for platform_sender); the drive
+# is arcade (umbrella #87): a prop, no idle and no clutch (a released stick
+# gives no thrust and the stopped prop brakes the boat, so it does not coast for
+# hundreds of metres as the cubic drag alone would let it), a 40 m/s top
+# speed (100 was tried on 2026-10-21: with linear drag the coast time constant
+# is max_speed over the peak acceleration, 10 s, and a released stick felt
+# like no brake; the 10 m/s tuning is kept in the comments), power scaled with
+# the speed (peak acceleration is max_power / max_speed / mass), the full-rpm
+# wash 1.5 times the top speed (max_rpm / prop_pitch) so a stopped prop brakes
+# at about 0.8 of the peak acceleration at top speed (it fades with speed
+# squared, so the stick pulled back is the real brake), a fast rpm slew, a
+# 30 deg/s rudder slew and a short, speed-scaled yaw lag (Nomoto: the turn
+# builds up in about 1 s at 10 m/s once the rudder is over). The boats are
+# bumper boats (they bounce off each other and off piers, and an off-centre
+# hit spins them) and a keel that runs onto a shoal crunches to a stop in the
+# mud (soft grounding); dry land still stops a boat dead
+# (collision.stop_on_terrain) instead of letting it slide along it.
 # Every key here is a declared Model parameter, so it can be changed live with
 #   ros2 param set /asv_sim models.demo.<name> <value>
 # (Dynamics reads the Model attributes on every update). asv_sim/test/
@@ -15,24 +32,221 @@
 
 asv_sim:
   ros__parameters:
+    # Dynamics at 30 Hz and navigation fixes on every 3rd update (10 Hz, against
+    # the node default of every 4th). The simulated multibeam no longer places
+    # pings from the navigation: each platform publishes its true pose on
+    # <boat>/sim/truth_pose on EVERY dynamics update (publish_truth_pose) and
+    # mbes_sim lays the swath from that, at the ping rate. The 10 Hz fixes are
+    # what the rest of the stack sees: TF interpolates between them when the
+    # soundings are projected, so a hard turn at speed costs data quality the
+    # honest way, through navigation error between fixes, and a steady line
+    # costs nothing. (live: ros2 param set /asv_sim update_rate 30.0, and
+    # nav_update_divisor 1 for fixes on every update.)
+    update_rate:                        30.0
+    nav_update_divisor:                 3
+
     models.demo.max_rpm:                3200.0
-    models.demo.max_power:              21300.0
-    models.demo.idle_rpm:               750.0
-    models.demo.clutch_engagement_rpm:  800.0
+    models.demo.max_power:              800000.0  # 20 kN at 40 m/s: 10 m/s2 on 2000 kg (10 m/s: 77000.0; 100 m/s: 2000000.0)
+    models.demo.idle_rpm:               0.0       # stick released = no thrust
+    models.demo.clutch_engagement_rpm:  0.0       # no clutch: thrust from the first rpm
     models.demo.gearbox_ratio:          1.0
-    models.demo.propulsion_type:        jet
-    models.demo.bucket_efficiency:      0.2
+    models.demo.propulsion_type:        prop
+    models.demo.prop_pitch:             53.333    # 3200 rpm / 53.333 = 60 m/s wash, 1.5 x top speed (10 m/s: 213.333; 100 m/s: 21.333)
+    # Reverse thrust as a fraction of forward. In reverse the wash is
+    # wash * sqrt(fraction), so at speed v the reverse thrust is
+    # prop_coefficient * (fraction * wash^2 + v^2): at 100 m/s and 0.2 that
+    # was barely more than the stopped-prop brake alone (56.6 vs 45.9 m/s
+    # left after 5 s), which read as "reverse does nothing". 1.0 makes
+    # reverse as strong as forward.
+    models.demo.bucket_efficiency:      0.6
     models.demo.bucket_change_rate:     0.5
-    models.demo.max_rpm_change_rate:    1000.0
-    models.demo.max_speed:              2.75
+    models.demo.max_rpm_change_rate:    6400.0    # 0.5 s from stop to full rpm
+    models.demo.max_speed:              40.0      # (10 m/s: 10.0; 100 m/s: 100.0)
+    # Linear hull drag instead of the cubic law, so a released stick slows
+    # the boat at every speed, not only near the top: the coast-down and the
+    # launch then share one time constant, max_speed / (max_force / mass) =
+    # max_speed^2 * mass / max_power: 4 s at this file's 40 m/s and 10 m/s^2
+    # (the speed halves every 2.8 s; from 30 m/s to 3 m/s in 9 s). At 100 m/s
+    # it was 10 s, which read as no brake. Shorten or lengthen by moving
+    # max_speed with max_power and prop_pitch together (wash 1.5 x top
+    # speed); all live. The coast-down cannot be shorter than the launch with
+    # linear drag; a separate throttle-off brake would decouple them.
+    models.demo.drag_exponent:          1.0
     models.demo.mass:                   2000.0
     models.demo.max_rudder_angle:       33.0
-    models.demo.max_rudder_change_rate: 30.0
-    models.demo.max_turn_rate:          25.0
+    models.demo.max_rudder_change_rate: 30.0      # 1.1 s to full rudder (the yaw lag is nomoto_* below)
+    # The prop yaw rate is rudder_coefficient * water speed over the rudder
+    # * sin(rudder) / rudder_distance: a fixed radius (15 m with 0.25), so the
+    # rate of the BOW grows with the speed (about 140 deg/s at 35 m/s with full
+    # rudder). It is not capped (max_turn_rate only shapes the jet drive): the
+    # PATH is limited instead, by the sideslip below.
+    models.demo.rudder_coefficient:     0.25
     models.demo.rudder_distance:        2.0
+
+    # Yaw inertia (first-order Nomoto model): the rate above is the STEADY
+    # rate; the boat reaches it with the time constant T = nomoto_length /
+    # max(water speed over the rudder, nomoto_min_speed), capped at
+    # nomoto_max_time_constant. A real hull's T scales with length over speed
+    # (T * U / L is O(1) for ships); 10 m on this 35 m hull (T U / L = 0.29)
+    # keeps the arcade feel. Offline (demo drive, steady straight run at the
+    # throttle that holds it, a small rudder step, no noise, 30 Hz), the time
+    # to 63 % of the new rate: 2.0 s at 3 m/s (2.8 without the cap: the water
+    # over the rudder is the 3.55 m/s of the prop wash there), 1.0 s at
+    # 10 m/s, 0.50 at 20 and 0.30 at 35. The steady turn (radius, rate) is
+    # unchanged. The cap also stops a boat that coasts to rest mid-turn from
+    # spinning on for up to nomoto_length / nomoto_min_speed = 10 s. The
+    # yaw-rate noise is not fed into the lagged state. The lag costs the
+    # open-loop heading control phase margin at high speed (the loop gain grows
+    # with the speed): see the asv_sim README, "Yaw". 0 = no lag. All live.
+    models.demo.nomoto_length:            10.0
+    models.demo.nomoto_min_speed:         1.0
+    models.demo.nomoto_max_time_constant: 2.0
+
+    # Sideslip (skidding to shed g). The hull's side force is at most
+    # max_lateral_acceleration, so the path curves at most that / speed: about
+    # 29 deg/s at 10 m/s, 14 at 20 and 8 at 35 (the bow still turns as the
+    # rudder asks). The difference becomes drift: the boat slides sideways,
+    # sway shows in odom, and the drift costs drift_drag_coefficient * |sway|
+    # of deceleration along the velocity, so a boat yanked into a hard turn
+    # sheds speed until it can make the turn. 5 m/s^2 is about half a g, a
+    # hard turn for a planing hull; 1.0 per second makes sideways motion
+    # four times as draggy as forward (the linear surge drag is max_force /
+    # max_speed / mass = 0.25 per second). Offline, 5 s of full rudder from a
+    # steady straight run at the throttle that held it (no noise, 30 Hz):
+    #   from 10 m/s: 8.1 m/s, drift 0 (7.6 deg briefly), course 32 deg/s,
+    #     radius 15 m: the hull grips once the first second's skid is over;
+    #   from 20 m/s: 9.6 m/s, drift 15 deg (42 at its peak), course 35 deg/s,
+    #     radius 16 m;
+    #   from 35 m/s: 13.5 m/s, drift 34 deg (60 at its peak), course 43 deg/s,
+    #     radius 18 m: 35 -> 21 m/s in the first 1.5 s;
+    #   at full throttle instead, all three end at 15 m/s, drift 38 deg,
+    #     radius 19 m.
+    # A drifting boat's path curves tighter than 5 m/s^2 alone gives (43 deg/s
+    # at 13.5 m/s is 10 m/s^2): the thrust acts along the bow, and part of it
+    # pulls a drifting path round. The hull side force itself, which the heel
+    # follows, never exceeds the limit.
+    # (Without sideslip all three keep their speed and turn on a 15 m radius:
+    # 140 deg/s at 35 m/s.) The steady skid at full rudder is the rudder law's:
+    # the bow rate grows with the surge, the path's with 1 / speed, so the
+    # speed falls until they meet. Both 0 = no sideslip. Both live.
+    models.demo.max_lateral_acceleration: 5.0
+    models.demo.drift_drag_coefficient:   1.0
+
+    # Attitude from the driving. Heel in a turn is heel_factor times the
+    # apparent-gravity angle atan(lateral acceleration / g), lagged by
+    # heel_time_constant and clamped to max_heel; heel_sign +1 leans INTO the
+    # turn. With the sideslip above the lateral acceleration is the hull side
+    # force (at most 5 m/s^2), not speed * yaw_rate: a skidding boat turns
+    # its bow faster than its path, and only the path presses it sideways. So
+    # the heel is at most 0.5 * atan(5 / 9.8) = 13.5 deg, at any speed.
+    # Trim is trim_factor times atan(surge acceleration / g) bow up (bow down
+    # when braking), about 4.6 deg under the 10 m/s2 launch (0.1 x atan(10 / 9.8)), plus running_trim_deg
+    # bow up at top speed (scaled by the speed squared), lagged and clamped
+    # likewise. Smooth driving keeps both small; the sonar lays its swath with
+    # the true attitude and a short latency, so the roll of a hard turn is what
+    # degrades the data. All live.
+    models.demo.heel_factor:            0.5
+    models.demo.heel_sign:              1.0       # +1 into the turn, -1 outward
+    models.demo.heel_time_constant:     0.5
+    models.demo.max_heel:               25.0
+    models.demo.trim_factor:            0.1
+    models.demo.running_trim_deg:       3.0
+    models.demo.trim_time_constant:     0.5
+    models.demo.max_trim:               20.0
 
     # Contact footprint and draft (issue #111): the C-Worker 4 hull, as in
     # cw4.yaml. A boat grounds where grid depth + tide is less than the draft.
-    models.demo.length:                 4.0
-    models.demo.beam:                   1.7
+    # A boat that touches the shore stops dead (any angle) rather than
+    # sliding along it at speed, which at 100 m/s looked like no collision.
+    # With the soft grounding below that is dry ground and a keel deeper in
+    # the mud than grounding_stop_depth; shallower, the keel ploughs.
+    collision.stop_on_terrain:          true
+
+    # Bumper boats (all live: ros2 param set /asv_sim collision.<name> <value>).
+    # A boat-to-boat contact is an impulse along the contact normal with this
+    # coefficient of restitution (0 = the old blocking, 1 = elastic), between
+    # the two hulls' masses, with the yaw kick of an off-centre contact point
+    # (hull-rectangle yaw inertia m (L^2 + B^2) / 12, put into the Nomoto yaw
+    # state, which then decays with its own time constant, at most 2 s). A
+    # charted object (pier, pile) is immovable and less bouncy: piers feel
+    # solid. Under bounce_min_speed a contact is inelastic, so a boat held
+    # against a hull or a pier by its thrust rests there (and pushes a boat
+    # along) instead of bouncing on every step. max_spin_rate bounds the yaw
+    # rate one impact may add. Offline (asv_sim/README.md, "Bumper boats"; real
+    # Dynamics and Collisions with this file, a stopped target, 30 Hz), just
+    # after the hit:
+    #   in line, bow into the stern: 10 m/s -> rammer 1.4, target 8.2 m/s;
+    #     30 m/s -> 4.3 and 24.2 (kinetic energy x 0.67);
+    #   T-bone, centred, 30 m/s: rammer 4.3, target shoved sideways at 22.8
+    #     m/s (its sideslip turns that toward its bow and the drift drag eats
+    #     it: 2 m/s left after 4 s);
+    #   45 deg onto the target's side 5 m aft of its centre, 30 m/s: rammer
+    #     glances off at 20.7 m/s spinning 38 deg/s (46 at the peak), target
+    #     12.5 m/s at 28 deg/s; at 10 m/s 7.0 m/s and 14 deg/s;
+    #   a hull glancing a pier at 15 deg, 10 m/s: leaves at 4.4 m/s turned 14
+    #     deg away; at 45 deg and 30 m/s it runs on along the pier at 23 m/s
+    #     (spun 69 deg/s at the peak).
+    collision.boat_restitution:         0.7
+    collision.object_restitution:       0.4
+    collision.max_spin_rate:            90.0      # deg/s
+    collision.bounce_min_speed:         1.0       # m/s
+
+    # Soft grounding: where grid depth + tide is less than the draft but not
+    # dry, the keel ploughs the bottom instead of stopping the boat: a
+    # deceleration of grounding_drag * penetration * speed against the motion
+    # (penetration = draft - water depth, metres), so the speed falls linearly
+    # with the distance ploughed; a quarter of that (grounding_backing_factor)
+    # backing out down the slope along the furrow. Moving up the slope slower
+    # than grounding_crawl_speed it stops, and a keel deeper than
+    # grounding_stop_depth (or dry ground, or no data) is a wall that stops it
+    # dead as before (stop_on_terrain). The drag vanishes at rest, so reverse
+    # always backs a boat out. The AGROUND event fires once, where the keel
+    # first touches. Offline, from first contact (draft 0.4 m):
+    #   1 % shoal, stick released: 9 m/s -> stopped in 12.9 m (3.6 s), 28.5 m/s
+    #     -> 24.9 m (2.8 s), keel 0.13 and 0.26 m in the mud; stick held
+    #     forward it ploughs on to the wall (30 m in, keel 0.3 m);
+    #   10 % shoal (the mud is 3 m wide): 9 to 28.5 m/s -> 1.8 to 2.8 m, a
+    #     crunch against the wall;
+    #   afloat again after full reverse in 1 to 3 s, after the watchdog's half
+    #     reverse in 2 to 8 s.
+    collision.soft_grounding:           true
+    collision.grounding_drag:           6.0       # 1/(m s): per metre of keel in the mud, per m/s
+    collision.grounding_backing_factor: 0.25      # of the drag, backing out down the slope
+    collision.grounding_stop_depth:     0.3       # m of keel in the mud: a wall again
+    collision.grounding_crawl_speed:    0.5       # m/s
+    # length and beam are also what CAMP draws (demo_boats_launch.py reads them
+    # for platform_sender). Contact is checked every half beam along a step, so
+    # a 15 m beam means 7.5 m hops; the hull capsule is wider than a hop, so a
+    # pier is still not skipped. (C-Worker 4: 4.0 by 1.7.)
+    models.demo.length:                 35.0
+    models.demo.beam:                   15.0
     models.demo.draft:                  0.4
+
+    # Tidal current (git-bug 4f8744a, spatial form): three stations on the
+    # channel axis, traced 2026-10-21 from the demo truth grid
+    # (~/data/sim/mbes_truth/portsmouth_demo_utm19n.tif, the grid as built; the
+    # demo now runs on its copy with the land raised, portsmouth_demo_utm19n_land20.tif,
+    # whose water is the same: cells deeper than 14 m
+    # inside the survey area, depth-weighted centreline, flood direction = the
+    # local channel axis pointing upriver, from the harbour mouth east of
+    # Portsmouth Harbor Light north-west then west). Speed and direction are
+    # blended separately by inverse distance squared, driven by the tide's
+    # rate of change (slack at high and low water, strongest mid-tide, the ebb
+    # reversed), weaker in water shallower than channel_depth. 5 m/s is an
+    # arcade peak (the Piscataqua runs about 2 m/s): an idle boat drifts about
+    # 290 m over one half of a 3-minute tide cycle (5 x 90 x 2 / pi) and back.
+    # The steady current is the launch's current_speed (0 in the demo).
+    # Background sea state: a multiplier on the wave heave/roll/pitch amplitudes
+    # (about 2 deg of roll and 1 deg of pitch at 1.0); 0.5 is calmer, 2 lively,
+    # 0 flat calm. Live.
+    environment.waves.scale:                             1.0
+
+    environment.current.tidal.enabled:                   true
+    environment.current.tidal.stations.latitudes:        [43.071413, 43.075804, 43.077392]
+    environment.current.tidal.stations.longitudes:       [-70.702483, -70.704945, -70.711008]
+    environment.current.tidal.stations.flood_directions: [344.0, 314.0, 303.0]   # mouth, mid-harbour, upriver
+    environment.current.tidal.stations.peak_speeds:      [5.0, 5.0, 5.0]
+    environment.current.tidal.ebb_factor:                1.0
+    environment.current.tidal.influence_m:               1500.0
+    environment.current.tidal.channel_depth:             15.0    # full speed at 15 m and deeper
+    environment.current.tidal.shallow_floor:             0.2     # never below a fifth
