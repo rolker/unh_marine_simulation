@@ -640,7 +640,10 @@ after the last command):
 
 1. **standby**, 5 s, throttle 0.5, rudder 0. The check first sets `standby`
    on `/ben/piloting_mode` until `/ben/piloting_mode/standby/active` reads
-   true, and waits for its helm publisher to match `helm_manager`.
+   true, waits for its helm publisher to match `helm_manager`, and confirms
+   the path downstream (`helm_manager` to `asv_helm` on
+   `marine/control/helm`, `asv_helm` to `asv_sim` on `control/throttle` and
+   `control/rudder`), so no motion means gating, not a broken pipe.
    `helm_manager` must drop the helm: the boat, at rest with no current, must
    not move, and `/asv_sim/ben/have_commands` must stay false.
 2. **straight**, 20 s, throttle 0.5, rudder 0, after `manual` is confirmed
@@ -658,8 +661,8 @@ successive positions, never the twist, whose body-frame speed is out of
 scope):
 
 - standby: displacement under 0.5 m, `have_commands` never true, standby
-  confirmed active, and the check's helm publisher matched with
-  `helm_manager` (reported on its own);
+  confirmed active, the check's helm publisher matched with `helm_manager`
+  (reported on its own), and the downstream control links present;
 - manual confirmed active before the straight and turn legs;
 - straight: distance over 15 m, heading change under 3 degrees;
 - turn: yaw decreases by more than 10 degrees (positive rudder is a starboard
