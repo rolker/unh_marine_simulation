@@ -58,11 +58,14 @@ def _good_record():
         'odom': {'rate_hz': 5.0},
         'legs': {
             'standby': {'samples': 25, 'displacement_m': 0.0,
-                        'mode_active': True, 'have_commands_samples': 100,
+                        'mode_active': True, 'helm_matched': True,
+                        'have_commands_samples': 100,
                         'have_commands_true': 0},
             'straight': {'samples': 100, 'distance_m': 44.0,
+                         'mode_active': True,
                          'yaw_change_deg': 0.02, 'steady_speed_mps': 2.29},
             'turn': {'samples': 100, 'yaw_change_deg': -156.5,
+                     'mode_active': True,
                      'yaw_rate_dps': -7.9},
         },
         'final': {'x_m': 61.0, 'y_m': -1.2, 'yaw_deg': -126.5},
@@ -117,6 +120,19 @@ def test_standby_mode_not_confirmed_fails():
     record = _good_record()
     record['legs']['standby']['mode_active'] = False
     assert _failed(record) == ['standby_mode_active']
+
+
+def test_helm_not_matched_fails():
+    record = _good_record()
+    record['legs']['standby']['helm_matched'] = False
+    assert _failed(record) == ['standby_helm_matched']
+
+
+@pytest.mark.parametrize('leg', ['straight', 'turn'])
+def test_manual_mode_not_confirmed_fails(leg):
+    record = _good_record()
+    record['legs'][leg]['mode_active'] = False
+    assert _failed(record) == ['manual_mode_active']
 
 
 def test_two_tf_publishers_fail():
