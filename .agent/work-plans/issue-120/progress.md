@@ -197,3 +197,13 @@ The revision answers every must-fix and suggestion correctly. It introduces one 
 ### Recommended Actions
 
 - [ ] In the check, confirm `piloting_mode/standby/active` and the subscription match before the standby leg; record `have_commands` during it.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-03 15:36 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (orchestrator: plan re-review has no must-fix; its one suggestion becomes an implement direction)
+**After**: plan
+**Decision**: proceed
+
+Direction for implement: before the standby leg, the check waits for piloting_mode/standby/active and a matched publisher, and records have_commands during the leg, so a lost mode message cannot wrongly fail the gating test.
