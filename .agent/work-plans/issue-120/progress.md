@@ -330,7 +330,7 @@ Tolerance rule: mostly honest. The yaw floor (0.40 deg) and the turn-rate floor 
 
 ### Findings
 - [x] (suggestion) Two tolerance floors do not follow from the step mechanism. Final position: an offset δ in the turn start moves the pose 19 s in by v·δ·2·sin(θ/2), about 1.9·v·δ at θ ≈ 147 deg, and a straight-start offset adds v·δ. The worst case is about 0.34 m, against 0.24, and a uniform-phase model puts about 1.2 % of pairs above 0.24 m. Use a floor of v·0.05·(1 + 2·sin(θ/2)) ≈ 0.34 m, or state the residual chance in the README. Steady speed: step phase does not change a steady speed (the seven-run spread is 4e-7 m/s), so the 0.012 m/s "one step" floor is a chosen margin, not a derived one. Say so — `asv_sim/asv_sim/reduced_loop.py:118-138`, `asv_sim/README.md` tolerance table
-- [ ] (suggestion) A signal that arrives in the `finally` before the SIG_IGN loop raises _Stop inside the finally and skips the whole teardown. The window is small. Ignore the signals as the first statement of the finally, and consider deriving _Stop from BaseException, so that no `except Exception` on the path can swallow it — `asv_sim/asv_sim/loop_check.py:370-393`
+- [x] (suggestion) A signal that arrives in the `finally` before the SIG_IGN loop raises _Stop inside the finally and skips the whole teardown. The window is small. Ignore the signals as the first statement of the finally, and consider deriving _Stop from BaseException, so that no `except Exception` on the path can swallow it — `asv_sim/asv_sim/loop_check.py:370-393`
 
 ## Checkpoint
 **Status**: complete
