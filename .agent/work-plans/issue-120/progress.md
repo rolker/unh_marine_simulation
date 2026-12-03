@@ -68,3 +68,66 @@ issue: 120
 **Plan**: `.agent/work-plans/issue-120/plan.md` at `f179428`
 
 Host in asv_sim: a five-node launch (ben values, noise zeroed from one shared module) plus a console-script check that records JSON for a Jazzy comparison. Verified by a real launch on this machine, seven runs, tolerances set from two. helm_manager is not installed in the hosted core, so verification builds it into a scratch overlay (open question).
+
+## Plan Review
+**Status**: complete
+**When**: 2026-12-03 15:30 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Verdict**: needs-work
+
+**Issue**: #120 — Add a reduced simulator launch and a control-loop check
+**Plan**: `.agent/work-plans/issue-120/plan.md` at `f179428`
+**Branch**: `feature/issue-120`
+**Serves**: root goal: a first real run of the ported control and transform code (rolker/unh_marine_autonomy#415); the project keeps no goals or design document (not flagged)
+
+### Evaluation
+
+| Dimension | Verdict | Notes |
+|---|---|---|
+| Scope | Good | One PR: a launch file, two modules, one test, README. |
+| Issue alignment | Needs work | The five Issue Review Actions are all answered (host package named, copied values listed, ben not demo, no jazzy work, one shared module). Several assertions as written cannot pass against the code: findings 1–3, 5. Serves line present and acceptable. |
+| File targeting | Needs work | `.github/workflows/ci.yml` is missing (finding 4). |
+| Consequences | Needs work | The new `exec_depend`s break the CI's rosdep step; not in the table (finding 4). |
+| Principle alignment | Good | Only what's needed (no description, grids, MBES); test-what-breaks served by a real run plus negative checks; prior art named. One unneeded `exec_depend` (marine_autonomy). |
+| ADR compliance | Good | ADR-0013 only. |
+| ROS conventions | Needs work | Lifecycle assumptions and the transform tree named in the plan do not match the nodes (findings 1, 2). REP-105 frames otherwise follow `ben_core_launch.py`. |
+
+### Findings
+
+Must-fix:
+
+1. **[ROS conventions]** `asv_sim` (`rclpy.node.Node`, `asv_sim_node.py`) and `mru_transform_node` (`rclcpp::Node`, `nodes/mru_transform_node.cpp`) are not lifecycle nodes. Only `asv_helm` and `helm_manager` can "report active". The check cannot wait for `asv_sim` to be active; readiness for the two plain nodes has to be "in the graph and first odometry/`/tf` received". The "lifecycle states" in the record are those two nodes only.
+2. **[Issue alignment]** There is no `ben/odom` → `ben/base_link` transform. `mru_transform` publishes (code, `src/mru_transform.cpp` and `src/map_frame.cpp`): `earth` → `ben/map`, `ben/map` → `ben/odom` (identity), `ben/map` → `ben/base_link_north_up` on each position, and `ben/base_link_north_up` → `ben/base_link` and → `ben/base_link_level` on each orientation. Its README ("odom to base_link is published") is stale. The rate assertion and the "transform set" must name these edges; `earth` is unprefixed. Odometry is `/ben/odom` (default `odom_topic`, namespace `ben`), `header.frame_id` `ben/odom`, `child_frame_id` `ben/base_link`, published once per velocity sample.
+3. **[Issue alignment]** The standby leg cannot pass as planned. (a) `environment.current.speed` defaults to 1.0 m/s, direction 90 (`environment.py`), and neither `cw4.yaml` nor `ben.yaml` sets it, so the boat drifts about 5 m in a 5 s standby. That value is not noise, so it is not in the noise list; `noise:=zero` must also set the steady current to 0, listed in `reduced_loop.py`. If it stays at 1.0, the distance and heading thresholds must allow for it. (b) Step 4 sets `initial_piloting_mode: manual` but step 5 opens with "5 s standby (no mode change)". With that setting, the node starts in manual. Choose one. A standby check that proves something publishes helm on `piloting_mode/manual/helm` while in standby and sees no motion, which tests helm_manager's gating. (c) The final standby leg follows a 20 s turn at speed, and the boat coasts, so a 0.5 m displacement bound applies only to a standby leg that starts at rest.
+4. **[Consequences]** `ci.yml` runs `rosdep install --from-paths` over the `--packages-up-to asv_sim` closure with no `-r`, so a key that does not resolve fails the job (its header comment says so). `helm_manager` and `mru_transform` are not rosdep keys and are not in the CI workspace, so both CI jobs (jazzy and rolling) fail. Choose one: (i) add `helm_manager` to the sparse checkout and clone `mru_transform`; (ii) skip those keys in rosdep; (iii) do not declare them, and say why in package.xml. Add `ci.yml` to the plan's files and its consequences table. Also drop the `marine_autonomy` exec_depend. `helm_manager` hard-codes its modes (`addPilotingMode` in `on_configure`) and never declares `piloting_modes`, so `robot.yaml`'s block is unused.
+5. **[Issue alignment]** The check's own recorder subscribes to `/tf`, so "the `/tf` subscriptions belong to `mru_transform` only" would fail on the check itself. Either exclude the check's node by name or take the graph snapshot before it subscribes. The exact node-list comparison also has to normalize the check's node and `launch_ros_<pid>`, the node launch_ros creates for `LifecycleTransition`, whose name carries a PID.
+
+Suggestions:
+
+6. **[Verification]** Scratch build of `helm_manager` (host decision): it is sound. It needs `geometry_msgs`, `rclcpp` and `rclcpp_lifecycle` from `/opt/ros/rolling` and `marine_interfaces` from `rolling/core/install`, which carries Helm and Heartbeat, so source `env.sh` first. Add `--cmake-args -DBUILD_TESTING=OFF`, which skips the gtest and lint deps. Also add `colcon --log-base $SCRATCH/log`; without it, colcon writes `log/` into the cwd, which is the package worktree.
+7. **[Issue alignment]** joy_to_helm: dropping it is fine, since the issue calls it optional and the check publishes helm itself. Step 3 still waffles ("off-by-default argument only if it costs nothing") and says "Five nodes". Settle on leaving it out, call the graph four nodes, and say so in the README against the issue's "starts the five nodes".
+8. **[Approach]** `asv_sim` zeroes throttle and rudder 0.5 s after the last command (`sim_platform.py` `update`). State the check's helm publish rate (10 Hz, say), through `helm_manager`'s depth-1 output.
+9. **[Approach]** State how heading is derived: odometry orientation is ENU yaw, so starboard means yaw decreasing. Derive "steady speed" from successive positions, not the twist, in keeping with the issue's exclusion.
+10. **[Approach]** The `asv_helm` PID values are used only on the `cmd_vel` path (`twistCallback`); the helm sequence never runs them. Either leave them out or list them as inert in this check.
+11. **[Context]** `ben_description` IS installed in `rolling/platforms/install`; only `ben_project11` is source-only. The decision to copy values still stands, but correct the sentence.
+12. **[Jazzy procedure]** The README's Jazzy steps need the launch file and the check on `jazzy` first, through deadpool's backport of this PR, and `helm_manager` on the path there. Say so.
+13. **[Tests]** Keep the assertion and compare logic free of ROS imports (in `reduced_loop.py` or a pure module), so `test_loop_check_logic.py` needs no new test_depends under CI's declared-deps-only test environment.
+
+### Open questions, answered from the code
+
+- **marine_autonomy_integration_tests**: no overlap. Its five tests launch only `mission_manager`, `command_bridge`, a static transform publisher and a mock navigator. None of them starts `helm_manager`, `asv_helm`, `mru_transform` or `asv_sim`.
+- **Odometry and frame names**: see finding 2. `/ben/odom`; frames `ben/map`, `ben/odom`, `ben/base_link`, `ben/base_link_north_up`, `ben/base_link_level`, `earth`. With `mru_frame: ben/base_link`, every `asv_sim` message is stamped `ben/base_link`, so `mru_transform` needs no extra transform (same-frame path). The velocity it passes through is ENU, unrotated, which is why the issue excludes body-frame speed.
+- **helm_manager hosting**: the scratch overlay is sound (finding 6); the owner's call stands.
+
+### Summary
+
+The plan is well-scoped and answers every Issue Review action. As written, though, five assertions or consequences fail against the code: non-lifecycle nodes, a transform edge that does not exist, the 1 m/s default current with a contradictory initial mode, CI rosdep, and the check's own `/tf` subscriber. Fix those in the plan before implementation.
+
+### Recommended Actions
+
+- [ ] Readiness: lifecycle `active` for asv_helm and helm_manager only; graph presence plus first data for asv_sim and mru_transform.
+- [ ] Rewrite the transform assertions with mru_transform's actual edges.
+- [ ] Zero `environment.current.speed` in zero mode (listed in `reduced_loop.py`), make the initial mode and sequence agree, test standby gating with helm published, and bound displacement only from rest.
+- [ ] Add `ci.yml` to the plan: resolve helm_manager and mru_transform for rosdep or do not declare them; drop marine_autonomy.
+- [ ] Exclude the check's own node and `launch_ros_*` from the `/tf`-subscriber and node-list assertions.
+- [ ] Apply suggestions 6–13 as fits.
