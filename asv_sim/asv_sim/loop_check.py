@@ -172,12 +172,17 @@ class LoopCheck(Node):
     def _send_helm(self):
         command = self.command
         if command is None:
-            return
+            return None
         msg = Helm()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.throttle = float(command[0])
         msg.rudder = float(command[1])
-        self.helm_pub.publish(msg)
+        with self.lock:
+            self.helm_pub.publish(msg)
+        return _stamp(msg.header)
+
+    def send_helm_now(self):
+        return self._send_helm()
 
     # --- graph -------------------------------------------------------------
 
@@ -237,6 +242,10 @@ class LoopCheck(Node):
                     return True
         return False
 
+    def odom_all(self):
+        with self.lock:
+            return sorted((s[1], s[2], s[3], s[4]) for s in self.odom)
+
     def odom_between(self, start, end):
         with self.lock:
             return [(s[1], s[2], s[3], s[4]) for s in self.odom
@@ -285,10 +294,13 @@ def _wait_ready(node, launch, timeout):
 
 
 def _leg(node, throttle, rudder, seconds):
+    """Run one leg; return its wall window and the stamp of its first helm."""
     node.command = (throttle, rudder)
     start = time.monotonic()
+    # The leg starts with a helm sent now, not at the timer's next tick.
+    start_stamp = node.send_helm_now()
     time.sleep(seconds)
-    return start, time.monotonic()
+    return start, time.monotonic(), start_stamp
 
 
 def run(args):
@@ -335,10 +347,12 @@ def run(args):
                 if not mode_ok:
                     print('piloting mode {} not confirmed active'.format(mode),
                           file=sys.stderr)
-            windows[leg] = _leg(node, throttle, rudder, seconds)
+            start, end, start_stamp = _leg(node, throttle, rudder, seconds)
+            windows[leg] = (start, end)
             metrics = rl.leg_metrics(node.odom_between(*windows[leg]))
             metrics.update({'mode': mode, 'mode_active': mode_ok,
-                            'throttle': throttle, 'rudder': rudder})
+                            'throttle': throttle, 'rudder': rudder,
+                            'start_stamp': start_stamp})
             if leg == 'standby':
                 hc = node.have_commands_between(*windows[leg])
                 metrics['have_commands_samples'] = len(hc)
@@ -350,7 +364,10 @@ def run(args):
         tf_stamps = node.tf_stamps_between(*straight)
         rates = {k: rl.stamp_rate(sorted(v)) for k, v in tf_stamps.items()}
         odom_straight = node.odom_between(*straight)
-        last = node.odom_between(*windows['turn'])[-1]
+        final_time = legs['turn']['start_stamp'] + rl.FINAL_POSE_ELAPSED_S
+        final = rl.interpolate_pose(node.odom_all(), final_time)
+        if final is None:
+            final = (math.nan, math.nan, math.nan)
         record = {
             'ros_distro': os.environ.get('ROS_DISTRO', ''),
             'noise': args.noise,
@@ -368,8 +385,9 @@ def run(args):
             },
             'odom': {'rate_hz': rl.stamp_rate([s[0] for s in odom_straight])},
             'legs': legs,
-            'final': {'x_m': last[1], 'y_m': last[2],
-                      'yaw_deg': math.degrees(last[3])},
+            'final': {'x_m': final[0], 'y_m': final[1],
+                      'yaw_deg': math.degrees(final[2]),
+                      'elapsed_s': rl.FINAL_POSE_ELAPSED_S},
         }
     finally:
         node.command = None

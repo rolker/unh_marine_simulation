@@ -661,7 +661,7 @@ scope):
   confirmed active;
 - straight: distance over 15 m, heading change under 3 degrees;
 - turn: yaw decreases by more than 10 degrees (positive rudder is a starboard
-  turn);
+  turn), and odometry brackets the final pose 19 s into the leg;
 
 and from the graph:
 
@@ -679,35 +679,38 @@ and from the graph:
 
 ### The record and its tolerances
 
-`--out` writes a JSON record: the final position and yaw, the straight leg's
-steady speed (second half of the leg) and the turn rate, compared within
+`--out` writes a JSON record: the final position and yaw (see below), the
+straight leg's steady speed (second half of the leg) and the turn rate, compared within
 `TOLERANCES`; the node list, transform edges, publisher counts and the two
 lifecycle states, compared exactly; the measured rates, compared against
 5 Hz within 10 %; and the noise set and `ROS_DISTRO`.
 
-Tolerances (`TOLERANCES`), set on Rolling on 2026-12-03 from noise-zero runs:
+Tolerances (`TOLERANCES`), set on Rolling on 2026-12-03 from noise-zero runs,
+twice the difference between two back-to-back runs, rounded up:
 
 | Item | Run 1 | Run 2 | Difference | Tolerance |
 |---|---|---|---|---|
-| Final position (x, y), m | 61.027, -1.196 | 61.080, -1.164 | 0.062 | 0.93 |
-| Final yaw, deg | -126.47 | -124.85 | 1.62 | 3.3 |
+| Final position (x, y), m | 62.355, 0.845 | 62.148, 0.527 | 0.379 | 0.76 |
+| Final yaw, deg | -118.16 | -119.30 | 1.14 | 2.3 |
 | Steady speed, m/s | 2.2936 | 2.3414 | 0.048 | 0.096 |
 | Turn rate, deg/s | -7.899 | -7.822 | 0.078 | 0.16 |
 
-Yaw, speed and turn rate are twice the two-run difference, rounded up. The
-final position is not: five more runs spread up to 0.46 m from each other,
-because the last 5 Hz odometry sample of a wall-clock-timed leg can fall one
-navigation period (0.2 s, about 0.47 m at 2.3 m/s) earlier or later. Its
-tolerance is twice that seven-run spread. With no noise the runs differ by
-timing only: the records fall into a few repeated sets of values.
+The final pose is the odometry pose 19 s after the turn leg starts (the stamp
+of its first helm, sent the moment the leg begins), interpolated between the
+two samples that bracket that time by their message stamps
+(`FINAL_POSE_ELAPSED_S`, `interpolate_pose`). It is not the leg's last 5 Hz
+sample, whose time moves by up to one navigation period (0.2 s, about 0.47 m
+at 2.3 m/s) with the wall-clock timing. Steady speed and turn rate come from
+the first pair of runs, before that change. With no noise the runs differ by
+timing only: each command reaches the dynamics on asv_sim's next 20 Hz step.
 
-Over seven runs every assertion held, the exact items were identical and all
-other numeric items stayed within tolerance. With `noise:=ben` the standby
-leg drifted 4.8 m on the 1.0 m/s current and the straight leg's heading
-changed 4.15 degrees, both failing as expected, while gating
-(`have_commands` never true), the graph, the edges, the rates and the turn
-sign held. With `--turn-rudder -0.5` only the starboard assertion failed
-(yaw +154.8 degrees).
+Over seven runs every assertion held, the exact items were identical, and
+every pair stayed within tolerance (largest spread: 0.49 m, 1.76 degrees).
+With `noise:=ben` the standby leg drifted 4.6 m on the 1.0 m/s current and
+the straight leg's heading changed 18.5 degrees, both failing as expected,
+while gating (`have_commands` never true), the graph, the edges, the rates
+and the turn sign held. With `--turn-rudder -0.5` only the starboard
+assertion failed (yaw +155.7 degrees).
 
 Not compared: the odometry twist (body-frame speed), the roll, pitch and
 heave from waves, the tide, and anything on the `cmd_vel` path.
