@@ -231,6 +231,29 @@ def test_yaw_from_quaternion():
         0.0, 0.0, math.sin(half), math.cos(half))) == pytest.approx(30.0)
 
 
+def test_interpolate_pose_between_bracketing_samples():
+    samples = [(10.0, 0.0, 0.0, math.radians(10.0)),
+               (10.2, 1.0, 2.0, math.radians(20.0))]
+    x, y, yaw = rl.interpolate_pose(samples, 10.05)
+    assert (x, y) == pytest.approx((0.25, 0.5))
+    assert math.degrees(yaw) == pytest.approx(12.5)
+    assert rl.interpolate_pose(samples, 9.9) is None
+    assert rl.interpolate_pose(samples, 10.3) is None
+
+
+def test_interpolate_pose_yaw_across_wrap():
+    samples = [(0.0, 0.0, 0.0, math.radians(175.0)),
+               (1.0, 0.0, 0.0, math.radians(-175.0))]
+    _, _, yaw = rl.interpolate_pose(samples, 0.75)
+    assert math.degrees(yaw) == pytest.approx(-177.5)
+
+
+def test_missing_final_pose_fails():
+    record = _good_record()
+    record['final']['x_m'] = float('nan')
+    assert _failed(record) == ['final_pose']
+
+
 def test_stamp_rate():
     assert rl.stamp_rate([i * 0.2 for i in range(26)]) == pytest.approx(5.0)
     assert rl.stamp_rate([1.0]) == 0.0

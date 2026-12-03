@@ -98,17 +98,22 @@ THRESHOLDS = {
     'rate_tolerance': 0.10,
 }
 
-# Run-to-run tolerances for --compare and for repeat runs. Yaw, speed and
-# turn rate: twice the difference between two back-to-back noise-zero
-# Rolling runs (2026-12-03: 1.62 deg, 0.048 m/s, 0.078 deg/s), rounded up.
-# Final position: those two runs differed by 0.062 m, but seven runs spread
-# up to 0.46 m. The final position is the last 5 Hz odometry sample of a leg
-# timed on the wall clock, so it can fall one navigation period (0.2 s, about
-# 0.47 m at the turn's 2.3 m/s) earlier or later; the tolerance is twice the
-# seven-run spread, rounded up. With no noise the runs differ by timing only.
+# The final pose is the odometry pose this long after the turn leg's start
+# (the stamp of its first helm), interpolated between the two samples that
+# bracket it: a fixed elapsed time, not the leg's last 5 Hz sample, whose
+# time moves by up to one navigation period with the wall-clock timing.
+FINAL_POSE_ELAPSED_S = 19.0
+
+# Run-to-run tolerances for --compare and for repeat runs: twice the
+# difference between two back-to-back noise-zero Rolling runs, rounded up.
+# Final position and yaw (2026-12-03, the pose FINAL_POSE_ELAPSED_S into the
+# turn leg): 0.379 m and 1.14 deg. Steady speed and turn rate (2026-12-03,
+# first pair of runs): 0.048 m/s and 0.078 deg/s. With no noise the runs
+# differ by timing only: each command reaches the dynamics on asv_sim's next
+# 20 Hz step, so a leg starts up to 0.05 s later in one run than another.
 TOLERANCES = {
-    'final_position_m': 0.93,
-    'final_yaw_deg': 3.3,
+    'final_position_m': 0.76,
+    'final_yaw_deg': 2.3,
     'steady_speed_mps': 0.096,
     'turn_rate_dps': 0.16,
 }
@@ -243,6 +248,23 @@ def leg_metrics(samples):
     }
 
 
+def interpolate_pose(samples, t):
+    """Return (x, y, yaw) at time t, interpolated between bracketing samples.
+
+    samples: (t, x, y, yaw) sorted by t, t the message stamps in seconds.
+    Yaw is interpolated along the shorter arc. None when t is outside the
+    samples.
+    """
+    for a, b in zip(samples, samples[1:]):
+        if a[0] <= t <= b[0]:
+            span = b[0] - a[0]
+            f = (t - a[0]) / span if span > 0 else 0.0
+            dyaw = math.remainder(b[3] - a[3], 2.0 * math.pi)
+            yaw = math.remainder(a[3] + f * dyaw, 2.0 * math.pi)
+            return (a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2]), yaw)
+    return None
+
+
 def stamp_rate(stamps):
     """Return the mean rate (Hz) of a list of message stamps (seconds)."""
     if len(stamps) < 2:
@@ -344,6 +366,11 @@ def check_record(record, thresholds=None):
         'yaw change {:.2f} deg (decrease > {} deg expected)'.format(
             turn.get('yaw_change_deg', math.nan),
             th['turn_min_yaw_decrease_deg']))
+    final = record.get('final', {})
+    add('final_pose',
+        all(isinstance(final.get(k), (int, float)) and math.isfinite(final[k])
+            for k in ('x_m', 'y_m', 'yaw_deg')),
+        'pose {} s into the turn leg: {}'.format(FINAL_POSE_ELAPSED_S, final))
     return results
 
 
