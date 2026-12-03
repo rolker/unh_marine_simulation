@@ -60,3 +60,11 @@ issue: 120
 **Decided-by**: host (orchestrator: the five Actions are plan directions within the issue's scope)
 **After**: issue-actions
 **Decision**: proceed
+
+## Plan Authored
+**Status**: complete
+**When**: 2026-12-03 15:27 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Plan**: `.agent/work-plans/issue-120/plan.md` at `f179428`
+
+Host in asv_sim: a five-node launch (ben values, noise zeroed from one shared module) plus a console-script check that records JSON for a Jazzy comparison. Verified by a real launch on this machine, seven runs, tolerances set from two. helm_manager is not installed in the hosted core, so verification builds it into a scratch overlay (open question).
