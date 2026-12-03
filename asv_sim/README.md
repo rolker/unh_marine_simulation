@@ -612,22 +612,28 @@ expected graph and transform edges.
 ### Running it
 
 `helm_manager` and `mru_transform` must be on the path (`exec_depend`s of this
-package, not built by this repository's CI). On the Rolling machine,
-`helm_manager` is not installed in the hosted core layer; build it into an
-overlay first, for example:
+package, not built by this repository's CI). If `ros2 pkg prefix helm_manager`
+fails, build it into an overlay first. `CORE_SRC` is the `src` folder of the
+layer that holds `unh_marine_autonomy` (the value below is the Rolling
+machine's):
 
 ```bash
+CORE_SRC="$HOME/project11/rolling/core/src"
+SCRATCH="$(mktemp -d)"
 colcon --log-base "$SCRATCH/log" build \
-  --base-paths <core>/src/unh_marine_autonomy/helm_manager \
+  --base-paths "$CORE_SRC/unh_marine_autonomy/helm_manager" \
   --build-base "$SCRATCH/build" --install-base "$SCRATCH/install" \
   --parallel-workers 4 --cmake-args -DBUILD_TESTING=OFF
 source "$SCRATCH/install/local_setup.bash"
 ```
 
-Then, with a `ROS_DOMAIN_ID` no other graph uses:
+Then, with a `ROS_DOMAIN_ID` no other graph uses, two runs and their
+comparison:
 
 ```bash
+export ROS_DOMAIN_ID=78
 ros2 run asv_sim asv_sim_loop_check --out run1.json
+ros2 run asv_sim asv_sim_loop_check --out run2.json
 ros2 run asv_sim asv_sim_loop_check --compare run1.json run2.json
 ```
 
