@@ -201,6 +201,16 @@ def test_compare_outside_tolerance_fails(key, path, delta):
     assert failed == [key]
 
 
+@pytest.mark.parametrize('which', ['a', 'b'])
+def test_compare_fails_when_a_record_fails_its_checks(which):
+    a = _good_record()
+    b = copy.deepcopy(a)
+    bad = a if which == 'a' else b
+    bad['legs']['turn']['yaw_change_deg'] = 150.0
+    failed = [n for n, p, _ in rl.compare_records(a, b) if not p]
+    assert 'record {} holds'.format(which) in failed
+
+
 def test_compare_exact_items_differ():
     a = _good_record()
     b = copy.deepcopy(a)
