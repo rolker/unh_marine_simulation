@@ -579,3 +579,192 @@ degree limit); the per-class counts are logged at start.
 `enc/` holds the two harbour-scale NOAA cells that cover the demo area, installed
 with the package (about 2.3 MB), so a machine needs nothing under `ENC_ROOT`; see
 `enc/README.md` for editions and source.
+
+## Reduced simulator and control-loop check
+
+`launch/reduced_sim_launch.py` starts only the control and transform path for
+ben, so the code ported to Rolling (`helm_manager`, `mru_transform`,
+`asv_helm`) can run for real without the robot description, bathymetry, datum
+grids or MBES that `demo_boats_launch.py` needs. Four nodes, not the five the
+issue (#120) names: `joy_to_helm` is left out, since the check publishes the
+helm itself.
+
+| Node | Name | Source of its settings |
+|---|---|---|
+| `asv_sim` | `/asv_sim` | `cw4.yaml`, `ben.yaml`, `mru_frame` set to `ben/base_link` |
+| `mru_transform_node` | `/ben/mru_transform` | ben's `nav` sensor topics and frames |
+| `asv_helm` | `/ben/asv_helm` | its defaults (cw4/ben limits) |
+| `helm_manager` | `/ben/helm_manager` | ben's `output_type`, `max_speed`, `max_yaw_speed`; starts in `manual` |
+
+The launch file lists every value it copies from repositories this one does
+not depend on (`ben_project11`, `unh_marine_autonomy`'s
+`robot_core_launch.py`, `marine_simulation`'s `sim_robot_launch.py`) and its
+source. ben's `asv_helm` PID block is not copied: it runs only on the
+`cmd_vel` path, which the check's helm sequence never uses.
+
+`noise:=zero` (the default) sets every sensor, model and current-jitter noise
+parameter to 0 and the steady current (1.0 m/s by default) to 0;
+`noise:=ben` keeps asv_sim's defaults. The parameter names are in
+`asv_sim/reduced_loop.py` (`ZERO_NOISE_PARAMS`), with everything else the
+check uses: the helm sequence, the thresholds, the tolerances and the
+expected graph and transform edges.
+
+### Running it
+
+`helm_manager` and `mru_transform` must be on the path (`exec_depend`s of this
+package, not built by this repository's CI). If `ros2 pkg prefix helm_manager`
+fails, build it into an overlay first. `CORE_SRC` is the `src` folder of the
+layer that holds `unh_marine_autonomy` (the value below is the Rolling
+machine's):
+
+```bash
+CORE_SRC="$HOME/project11/rolling/core/src"
+SCRATCH="$(mktemp -d)"
+colcon --log-base "$SCRATCH/log" build \
+  --base-paths "$CORE_SRC/unh_marine_autonomy/helm_manager" \
+  --build-base "$SCRATCH/build" --install-base "$SCRATCH/install" \
+  --parallel-workers 4 --cmake-args -DBUILD_TESTING=OFF
+source "$SCRATCH/install/local_setup.bash"
+```
+
+Then, with a `ROS_DOMAIN_ID` no other graph uses, two runs and their
+comparison:
+
+```bash
+export ROS_DOMAIN_ID=78
+ros2 run asv_sim asv_sim_loop_check --out run1.json
+ros2 run asv_sim asv_sim_loop_check --out run2.json
+ros2 run asv_sim asv_sim_loop_check --compare run1.json run2.json
+```
+
+The check starts `ros2 launch asv_sim reduced_sim_launch.py` in its own
+process group and stops it at the end. It waits until `asv_helm` and
+`helm_manager` report `active`, all four nodes are in the graph and the first
+`/ben/odom` and `/tf` have arrived, then publishes a helm at 10 Hz on
+`/ben/piloting_mode/manual/helm` (asv_sim zeroes throttle and rudder 0.5 s
+after the last command):
+
+1. **standby**, 5 s, throttle 0.5, rudder 0. The check first sets `standby`
+   on `/ben/piloting_mode` until `/ben/piloting_mode/standby/active` reads
+   true, waits for its helm publisher to match `helm_manager`, and confirms
+   the path downstream (`helm_manager` to `asv_helm` on
+   `marine/control/helm`, `asv_helm` to `asv_sim` on `control/throttle` and
+   `control/rudder`), so no motion means gating, not a broken pipe.
+   `helm_manager` must drop the helm: the boat, at rest with no current, must
+   not move, and `/asv_sim/ben/have_commands` must stay false.
+2. **straight**, 20 s, throttle 0.5, rudder 0, after `manual` is confirmed
+   active.
+3. **turn**, 20 s, throttle 0.5, rudder +0.5.
+
+Exit status 0 means every assertion held; each is printed. `--noise ben`
+runs with the default noise and current; `--turn-rudder -0.5` turns to port
+(both are negative checks: they must fail).
+
+### What it asserts
+
+From the stamped `/tf` pose (`ben/map` to `ben/base_link_north_up` for the
+position, `ben/base_link_north_up` to `ben/base_link` for the ENU yaw, each
+at its own message stamp; speed and distance come from successive positions,
+never a twist):
+
+- standby: displacement under 0.5 m, `have_commands` never true, standby
+  confirmed active, the check's helm publisher matched with `helm_manager`
+  (reported on its own), and the downstream control links present;
+- manual confirmed active before the straight and turn legs;
+- straight: distance over 15 m, heading change under 3 degrees;
+- turn: yaw decreases by more than 10 degrees (positive rudder is a starboard
+  turn), and `/tf` brackets the final pose 19 s into the leg;
+
+and from the graph:
+
+- the four nodes, each once (a second copy on the domain fails), ignoring
+  the check's own node, `launch_ros_<pid>` and hidden nodes; `asv_helm` and
+  `helm_manager` `active`;
+- `/tf` has one publisher, `mru_transform`, and no subscriber but
+  `mru_transform` (and the check): no `transform_listener_impl_*` node. Only
+  the check's own endpoint is set aside here; a hidden node on `/tf` counts;
+- the five edges `mru_transform` publishes: `earth` to `ben/map`, `ben/map`
+  to `ben/odom`, `ben/map` to `ben/base_link_north_up` (on each position),
+  `ben/base_link_north_up` to `ben/base_link` and to `ben/base_link_level`
+  (on each orientation); there is no `ben/odom` to `ben/base_link` edge;
+- `ben/map` to `ben/base_link_north_up`, the two orientation edges and
+  `/ben/odom` at 5 Hz within 10 % over the straight leg (ben's 20 Hz
+  dynamics, navigation every 4th step). The messages stamped inside the leg
+  are counted over its whole length, so a stall reads as a low rate.
+
+Reported, not asserted: `/ben/odom`'s pose against the `/tf` pose at the same
+stamp while the boat moves (`odom_skew` in the record, an `INFO` line in the
+output). `mru_transform` builds each odometry message in its velocity
+callback, under the velocity's stamp, from the latest position and
+orientation it has processed. The three arrive on separate subscriptions, so
+when the velocity is processed first the pose is one navigation step (0.2 s,
+about 0.46 m at 2.3 m/s) older than its stamp. Over seven noise-zero runs on
+2026-12-03, 720 of 1400 odometry samples (0 to 91 % per run) carried the
+previous step's pose, the rest the right one, none other. That is a defect
+in `mru_transform`, for its own issue; the check measures motion from `/tf`
+so that it does not depend on it.
+
+### The record and its tolerances
+
+`--out` writes a JSON record: the final position and yaw (see below), the
+straight leg's steady speed (second half of the leg) and the turn rate, compared within
+`TOLERANCES`; the node list, transform edges, publisher counts and the two
+lifecycle states, compared exactly; the measured rates, compared against
+5 Hz within 10 %; and the noise set and `ROS_DISTRO`.
+
+Tolerances (`TOLERANCES`), set on Rolling on 2026-12-03 from noise-zero runs.
+With no noise the runs differ only in where each command lands against
+asv_sim's 20 Hz dynamics steps: a leg starts up to one step (d = 0.05 s)
+later in one run than in another.
+
+| Item | Run 1 | Run 2 | Difference | Step bound | Tolerance |
+|---|---|---|---|---|---|
+| Final position (x, y), m | 62.196, 0.550 | 62.140, 0.516 | 0.065 | 0.343 | 0.35 |
+| Final yaw, deg | -119.340 | -119.340 | 0.000 | 0.40 | 0.8 |
+| Steady speed, m/s | 2.3414 | 2.3414 | 0.000 | none | 0.024 (chosen) |
+| Turn rate, deg/s | -7.918 | -7.914 | 0.0045 | 0.020 | 0.04 |
+
+- Final position: the worst case of the step mechanism. A straight-leg start
+  offset moves the final pose by v·d; a turn-leg start offset moves the pose
+  19 s into the turn along the arc by v·d·2·sin(θ/2), θ the yaw turned
+  (about 150 degrees). At v = 2.34 m/s that is 0.117 × (1 + 1.93) = 0.343 m;
+  the tolerance is that bound, rounded up.
+- Final yaw and turn rate: twice one step's worth (0.40 degrees at
+  7.9 deg/s; 0.020 deg/s, one step's yaw over the 20 s leg).
+- Steady speed: step phase does not change a steady speed (seven runs spread
+  0.0000004 m/s), so no mechanism sets this one. 0.024 m/s is a chosen
+  margin, about 1 % of the speed.
+
+Twice the two-run difference alone was too tight: runs 1 and 2 fell on the
+same step phase, and seven runs spread 0.092 m, 0.22 degrees, 0.0000004 m/s
+and 0.019 deg/s. The final pose is the `/tf` pose 19 s after the turn leg
+starts (the stamp of its first helm, sent the moment the leg begins),
+interpolated between the samples that bracket that time by their message
+stamps (`FINAL_POSE_ELAPSED_S`, `interpolate_pose`).
+
+Over seven runs every assertion held, the exact items were identical, and
+every pair stayed within tolerance. With `noise:=ben` the standby leg
+drifted 4.8 m on the 1.0 m/s current and the straight leg's heading changed
+5.0 degrees, both failing as expected, while gating (`have_commands` never
+true), the control links, the graph, the edges, the rates and the turn sign
+held. With `--turn-rudder -0.5` only the starboard assertion failed (yaw
++157.1 degrees).
+
+Not compared: the odometry pose and twist (body-frame speed), the roll, pitch and
+heave from waves, the tide, and anything on the `cmd_vel` path.
+
+### Comparing with Jazzy
+
+Nothing here runs on Jazzy yet. The launch file and the check must first
+reach the `jazzy` branch through deadpool's backport of this change, and
+`helm_manager` and `mru_transform` must be on the path there. Then, on the
+Jazzy machine:
+
+```bash
+ros2 run asv_sim asv_sim_loop_check --out jazzy.json
+ros2 run asv_sim asv_sim_loop_check --compare rolling.json jazzy.json
+```
+
+with a Rolling record from this machine. `--compare` first judges each record
+by its own assertions (two failed runs that agree prove nothing), then applies
+the same tolerances; the distro is recorded but not compared.
