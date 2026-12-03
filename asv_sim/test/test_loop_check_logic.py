@@ -178,6 +178,12 @@ def test_missing_node_fails():
     assert _failed(record) == ['nodes']
 
 
+def test_duplicate_node_fails():
+    record = _good_record()
+    record['nodes'].append('/ben/helm_manager')
+    assert _failed(record) == ['nodes']
+
+
 def test_inactive_lifecycle_fails():
     record = _good_record()
     record['lifecycle']['/ben/asv_helm'] = 'inactive'

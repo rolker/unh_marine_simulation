@@ -199,8 +199,12 @@ def without_check_node(full_names):
 
 
 def normalize_nodes(full_names):
-    """Return the sorted node names without the check's own nodes."""
-    return sorted({n for n in full_names if not is_ignored_node(n)})
+    """Return the sorted node names without the check's own nodes.
+
+    Duplicates are kept: a second asv_sim or helm_manager on the domain must
+    fail the node-list assertion, not merge into the first.
+    """
+    return sorted(n for n in full_names if not is_ignored_node(n))
 
 
 def yaw_from_quaternion(x, y, z, w):
