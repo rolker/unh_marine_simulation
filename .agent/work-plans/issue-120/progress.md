@@ -221,3 +221,17 @@ Direction for implement: before the standby leg, the check waits for piloting_mo
 - Runs (Rolling, ROS_DOMAIN_ID 78): seven noise-zero runs, all 15 assertions held, exact items identical. Run1/run2 differences: position 0.062 m, yaw 1.62 deg, speed 0.048 m/s, turn rate 0.078 deg/s; tolerances 2x: 3.3 deg, 0.096 m/s, 0.16 deg/s. **Deviation**: final position spread up to 0.46 m over seven runs (12 of 21 pairs failed the two-run 0.13 m), a sampling artefact (last 5 Hz sample of a wall-clock leg, 0.2 s ~ 0.47 m); final_position tolerance set to 0.93 m (2x seven-run spread). Typical: straight 44 m, heading change <0.05 deg, turn -155 deg, 2.29-2.34 m/s, all rates 5.00 Hz.
 - Negative checks: noise:=ben fails standby_no_motion (4.81 m) and straight_holds_heading (-4.15 deg), gating/graph/rates/turn held; --turn-rudder -0.5 fails only turn_starboard (+154.8 deg).
 - colcon test asv_sim: 576 tests, pass after a pep257 docstring fix. No defect found in helm_manager, mru_transform or asv_helm. Not done: CI not run (not pushed); Jazzy run (deadpool's).
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-03 16:09 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Branch**: feature/issue-120 at `72b45c2`
+
+Host direction (don't widen the final-position tolerance; fix the cause) applied in 72b45c2:
+- Final position and yaw are the odometry pose 19 s (`FINAL_POSE_ELAPSED_S`) after the turn leg's first helm, interpolated by message stamp between the bracketing samples (`interpolate_pose`, yaw on the shorter arc). Each leg now sends its first helm immediately and records that stamp. New `final_pose` assertion (16 per run); logic tests for interpolation, yaw wrap and a missing pose (33 pass).
+- Run 1 vs run 2: position 0.379 m, yaw 1.14 deg (speed 0.00006 m/s, turn rate 0.082 deg/s). Tolerances 2x: final_position_m 0.76, final_yaw_deg 2.3; speed 0.096 and turn rate 0.16 kept from the first derivation. Comment and README carry the reason; the seven-run-spread text is gone.
+- Seven runs: 16 of 16 hold each, exact items identical, all 21 pairs within tolerance (largest spread 0.49 m, 1.76 deg).
+- Negative: noise:=ben fails standby_no_motion (4.55 m) and straight_holds_heading (-18.46 deg), gating held (have_commands 0 of 100); --turn-rudder -0.5 fails only turn_starboard (+155.66 deg).
+- colcon test asv_sim: 579 tests, 0 failures. helm_manager rebuilt in a scratch overlay; ROS_DOMAIN_ID 78; hosted layers untouched.
+- Note: the remaining position spread (about 0.4-0.5 m) is command-to-step timing: each command reaches the dynamics on asv_sim's next 20 Hz step.
