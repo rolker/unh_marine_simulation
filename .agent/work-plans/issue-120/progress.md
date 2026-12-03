@@ -207,3 +207,17 @@ The revision answers every must-fix and suggestion correctly. It introduces one 
 **Decision**: proceed
 
 Direction for implement: before the standby leg, the check waits for piloting_mode/standby/active and a matched publisher, and records have_commands during the leg, so a lost mode message cannot wrongly fail the gating test.
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-03 15:57 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Branch**: feature/issue-120 at `60f4a12`
+
+- Commits: 37c38f5 ci.yml `--skip-keys "helm_manager mru_transform"` on both rosdep lines (own commit); 2e03030 `reduced_loop.py` + ROS-free logic tests (28); 1da4c41 `reduced_sim_launch.py` (four nodes, copied values with sources) + exec_depends; 5ecc1a9 `asv_sim_loop_check` + console script; 60f4a12 README.
+- Checkpoint direction applied: before the standby leg the check confirms `piloting_mode/standby/active` true and a matched helm publisher; `have_commands` recorded (0 of 100 true in every run).
+- Found on the live graph: ben.yaml's node-named `mru_frame` beat a launch params dict and plain `-p`; the launch passes both params files and node-scoped `-p asv_sim:...` overrides in order. Hidden nodes (ros2cli daemon) are ignored like `launch_ros_<pid>`.
+- helm_manager built in a scratch overlay (-DBUILD_TESTING=OFF, colcon --log-base in scratch); hosted layers untouched. Console scripts install to lib/, so the command is `ros2 run asv_sim asv_sim_loop_check`.
+- Runs (Rolling, ROS_DOMAIN_ID 78): seven noise-zero runs, all 15 assertions held, exact items identical. Run1/run2 differences: position 0.062 m, yaw 1.62 deg, speed 0.048 m/s, turn rate 0.078 deg/s; tolerances 2x: 3.3 deg, 0.096 m/s, 0.16 deg/s. **Deviation**: final position spread up to 0.46 m over seven runs (12 of 21 pairs failed the two-run 0.13 m), a sampling artefact (last 5 Hz sample of a wall-clock leg, 0.2 s ~ 0.47 m); final_position tolerance set to 0.93 m (2x seven-run spread). Typical: straight 44 m, heading change <0.05 deg, turn -155 deg, 2.29-2.34 m/s, all rates 5.00 Hz.
+- Negative checks: noise:=ben fails standby_no_motion (4.81 m) and straight_holds_heading (-4.15 deg), gating/graph/rates/turn held; --turn-rudder -0.5 fails only turn_starboard (+154.8 deg).
+- colcon test asv_sim: 576 tests, pass after a pep257 docstring fix. No defect found in helm_manager, mru_transform or asv_helm. Not done: CI not run (not pushed); Jazzy run (deadpool's).
