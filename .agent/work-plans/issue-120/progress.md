@@ -52,3 +52,11 @@ issue: 120
 - [ ] Do not keep the outreach demo working. The ben simulator is the reference, so the reduced launch follows ben's values.
 - [ ] Plan no jazzy-side branch work. The Jazzy run is a documented procedure for deadpool's machine, not a change here.
 - [ ] Let the check state its tolerance and the noise-zero parameter names in one place, so a Jazzy run can reuse them.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-03 15:25 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (orchestrator: the five Actions are plan directions within the issue's scope)
+**After**: issue-actions
+**Decision**: proceed
