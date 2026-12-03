@@ -729,5 +729,6 @@ ros2 run asv_sim asv_sim_loop_check --out jazzy.json
 ros2 run asv_sim asv_sim_loop_check --compare rolling.json jazzy.json
 ```
 
-with a Rolling record from this machine. `--compare` applies the same
-tolerances; the distro is recorded but not compared.
+with a Rolling record from this machine. `--compare` first judges each record
+by its own assertions (two failed runs that agree prove nothing), then applies
+the same tolerances; the distro is recorded but not compared.

@@ -411,13 +411,20 @@ def exact_values(record):
 def compare_records(a, b, tolerances=None):
     """Compare two records.
 
-    Returns a list of (name, passed, detail): the exact items, the numeric
-    items within tolerance, and the asserted rates within the rate tolerance.
+    Returns a list of (name, passed, detail): whether each record passes its
+    own assertions, the exact items, the numeric items within tolerance, and
+    the asserted rates within the rate tolerance.
     """
     tol = dict(TOLERANCES)
     if tolerances:
         tol.update(tolerances)
     results = []
+    # Parity between two failed runs proves nothing: each record must pass
+    # its own assertions, judged again here by this module's thresholds.
+    for label, record in (('a', a), ('b', b)):
+        failed = [n for n, passed, _ in check_record(record) if not passed]
+        results.append(('record {} holds'.format(label), not failed,
+                        'failed: {}'.format(failed) if failed else 'all hold'))
     ea, eb = exact_values(a), exact_values(b)
     for key in ea:
         results.append((key, ea[key] == eb[key],
