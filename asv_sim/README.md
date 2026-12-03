@@ -714,16 +714,26 @@ lifecycle states, compared exactly; the measured rates, compared against
 
 Tolerances (`TOLERANCES`), set on Rolling on 2026-12-03 from noise-zero runs.
 With no noise the runs differ only in where each command lands against
-asv_sim's 20 Hz dynamics steps: a leg starts up to one step (0.05 s) later
-in one run than in another. Each tolerance is twice the larger of the run 1
-/ run 2 difference and one step's worth of motion:
+asv_sim's 20 Hz dynamics steps: a leg starts up to one step (d = 0.05 s)
+later in one run than in another.
 
-| Item | Run 1 | Run 2 | Difference | One step | Tolerance |
+| Item | Run 1 | Run 2 | Difference | Step bound | Tolerance |
 |---|---|---|---|---|---|
-| Final position (x, y), m | 62.196, 0.550 | 62.140, 0.516 | 0.065 | 0.117 | 0.24 |
+| Final position (x, y), m | 62.196, 0.550 | 62.140, 0.516 | 0.065 | 0.343 | 0.35 |
 | Final yaw, deg | -119.340 | -119.340 | 0.000 | 0.40 | 0.8 |
-| Steady speed, m/s | 2.3414 | 2.3414 | 0.000 | 0.012 | 0.024 |
+| Steady speed, m/s | 2.3414 | 2.3414 | 0.000 | none | 0.024 (chosen) |
 | Turn rate, deg/s | -7.918 | -7.914 | 0.0045 | 0.020 | 0.04 |
+
+- Final position: the worst case of the step mechanism. A straight-leg start
+  offset moves the final pose by v·d; a turn-leg start offset moves the pose
+  19 s into the turn along the arc by v·d·2·sin(θ/2), θ the yaw turned
+  (about 150 degrees). At v = 2.34 m/s that is 0.117 × (1 + 1.93) = 0.343 m;
+  the tolerance is that bound, rounded up.
+- Final yaw and turn rate: twice one step's worth (0.40 degrees at
+  7.9 deg/s; 0.020 deg/s, one step's yaw over the 20 s leg).
+- Steady speed: step phase does not change a steady speed (seven runs spread
+  0.0000004 m/s), so no mechanism sets this one. 0.024 m/s is a chosen
+  margin, about 1 % of the speed.
 
 Twice the two-run difference alone was too tight: runs 1 and 2 fell on the
 same step phase, and seven runs spread 0.092 m, 0.22 degrees, 0.0000004 m/s
