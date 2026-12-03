@@ -293,3 +293,41 @@ On the open point (position spread ~0.4-0.5 m): the 20 Hz step cannot explain it
 - Odom-vs-/tf skew (reported, not asserted): 720 of 1400 moving-leg odom samples one nav period late (per run 182, 158, 0, 88, 0, 162, 130 of 200), 0 early, 0 other; late samples off by 0.46 m median. A defect in mru_transform for its own issue (host drafts it).
 - Negative: noise:=ben fails standby_no_motion (4.79 m) and straight_holds_heading (-5.04 deg), gating/links/graph/rates/turn held; --turn-rudder -0.5 fails only turn_starboard (+157.09 deg).
 - colcon test asv_sim: 593 tests, 0 failures. No processes left; scratch removed.
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-03 16:44 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Dispatch**: resumed (agent a45be777484156280, resume 1 of 3)
+**Verdict**: approved
+
+**Branch**: feature/issue-120 at `2f6ba2c`
+**Base**: origin/rolling
+**Depth**: Deep (reason: round 2 fix review, scoped by the host to f5b8805..7dedaec and the Implementation entry 2f6ba2c, against round 1's 10 findings; no cross-model reviewers this round, per the handoff)
+**Must-fix**: 0 | **Suggestions**: 2
+**Round**: 2 | **Ship**: recommended — no must-fix findings; remaining suggestions can be applied or tracked
+
+Verified:
+- Plain pytest of test_loop_check_logic.py, with no ROS sourced: 45 passed. flake8 (99) is clean on the changed Python files.
+- One graph run (ROS_DOMAIN_ID 79, hosted rolling layers plus the worktree install): 19 of 19 assertions held, exit 0. Final pose (62.133, 0.502) at -119.42 deg is 0.079 m and 0.08 deg from the README's run 1. odom_skew counted 40 of 200 samples one period late; the late samples are off by up to 0.469 m in position and 0.00 deg in yaw.
+- One run sent SIGTERM 25 s in: it exited 3 with "stopped by SIGTERM". No asv_sim, mru_transform, asv_helm, helm_manager or ros2 launch process was left, and no temporary directory remained.
+
+Round 1's findings are all resolved:
+- Motion and the final pose come from the stamped /tf edges. Position and orientation share one asv_sim stamp per nav cycle, so join_pose matches them exactly.
+- The odom skew is measured and reported, not asserted.
+- Setup is inside the try. The signals raise in the main thread, the spinner is joined, every teardown step runs, and teardown ignores signals.
+- manual_mode_active and standby_helm_matched are asserted separately.
+- --compare re-judges both records.
+- Only the check's own /tf endpoint is set aside.
+- Duplicate nodes are kept, so a second copy fails the node list.
+- window_rate counts the stamps over the whole window.
+- The control links are confirmed before standby and asserted.
+- The README run block runs as written.
+- ros2launch is an exec_depend.
+- The conftest imports moved into the fixtures.
+
+Tolerance rule: mostly honest. The yaw floor (0.40 deg) and the turn-rate floor (0.020 deg/s) follow from a 0.05 s turn-start offset. Two of the floors do not follow from the stated mechanism (first finding below).
+
+### Findings
+- [ ] (suggestion) Two tolerance floors do not follow from the step mechanism. Final position: an offset δ in the turn start moves the pose 19 s in by v·δ·2·sin(θ/2), about 1.9·v·δ at θ ≈ 147 deg, and a straight-start offset adds v·δ. The worst case is about 0.34 m, against 0.24, and a uniform-phase model puts about 1.2 % of pairs above 0.24 m. Use a floor of v·0.05·(1 + 2·sin(θ/2)) ≈ 0.34 m, or state the residual chance in the README. Steady speed: step phase does not change a steady speed (the seven-run spread is 4e-7 m/s), so the 0.012 m/s "one step" floor is a chosen margin, not a derived one. Say so — `asv_sim/asv_sim/reduced_loop.py:118-138`, `asv_sim/README.md` tolerance table
+- [ ] (suggestion) A signal that arrives in the `finally` before the SIG_IGN loop raises _Stop inside the finally and skips the whole teardown. The window is small. Ignore the signals as the first statement of the finally, and consider deriving _Stop from BaseException, so that no `except Exception` on the path can swallow it — `asv_sim/asv_sim/loop_check.py:370-393`
