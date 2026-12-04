@@ -228,3 +228,23 @@ Rewrap the prose line at asv_sim/README.md:768. S1 (turn-rate item) stays with t
 
 ### Findings
 - none
+
+## Integrated Review
+**Status**: complete
+**When**: 2026-12-04 10:25 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Reviews-read**: none
+
+**PR**: #130 at `14ea013`
+**Sources**: 3 (previous Integrated Review @ `d191d75`, fix `1be8a7a`, Review (PR mode) @ `14ea013`; PR has no GitHub reviews or comments)
+**Cross-source confirmations**: 0
+**CI**: all-pass (build-and-test (jazzy) passed in 7m57s; build-and-test (rolling) skipped by design)
+
+### Findings
+- none open. The one suggestion from d191d75 (rewrap the long prose line at `asv_sim/README.md:768`) is resolved by `1be8a7a`; the PR-mode review confirms the word diff is empty.
+
+### Deferred to owner (not a fix item)
+- S1: the turn-rate measurement window in `leg_metrics` (`reduced_loop.py`) varies over one 0.2 s navigation period, against a 0.04 deg/s compare tolerance sized for one 0.05 s step. Two Jazzy runs of one build differ by 0.0524 deg/s. This is the owner's open question on the rolling design, and is not changed here.
+
+### False positives
+- none
