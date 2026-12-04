@@ -302,3 +302,16 @@ Tolerance changes, new runs, pushing (host owns).
 **Decided-by**: host (plan review: approve, no changes)
 **After**: plan
 **Decision**: proceed
+
+## Implementation
+
+**Status**: complete (turn-rate backport)
+**When**: 2026-12-04 10:40 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Branch**: feature/issue-120
+
+- Cherry-picked with -x: 2a6ae0c, a30e455, 7aee17e, 84236c2 (now 1304657, 9541fa8, 9e4930a, 3529952).
+- asv_sim build: OK. Tests: 593 total, 593-2-0 = 591 pass, 0 fail, 2 skipped.
+- --compare run3 vs run5: 14 of 14 hold; turn_rate_dps: 0.0524 deg/s apart (information only, not compared).
+- --compare jazzy_post55 vs rolling_a4e7766_d5a4eb4: 14 of 14 hold; turn_rate_dps: 0.0385 deg/s apart (information only, not compared).
+- No simulator runs.
