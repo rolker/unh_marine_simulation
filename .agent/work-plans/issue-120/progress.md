@@ -248,3 +248,13 @@ Rewrap the prose line at asv_sim/README.md:768. S1 (turn-rate item) stays with t
 
 ### False positives
 - none
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:25 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner
+**After**: merge
+**Decision**: merge
+
+Owner chose "Merge" for PR 130. Jazzy CI passed at 14ea013; later heads are records only. Turn-rate comparison item: removal handed to the pickerel session on rolling (host decision, owner may veto), to come back by backport.
