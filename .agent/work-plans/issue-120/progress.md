@@ -423,3 +423,14 @@ None.
 **Decided-by**: host (orchestrator: a follow-up part, no new plan: the Jazzy machine found --compare's turn_rate_dps flaky between runs of one build (five Jazzy runs, 0.052 deg/s apart, tolerance 0.04; sample phase varies over a 0.2 s period) and decided, under the owner's "do what's practical" direction, to make it information only; final_yaw already guards the turn. Owner may veto)
 **After**: plan
 **Decision**: proceed
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-04 10:20 -05:00
+**By**: Claude Code Agent (claude-opus-5-5), the host itself (a small follow-up; not dispatched, stated here)
+**Branch**: feature/issue-120-compare-turn-rate (from origin/rolling a4e7766)
+
+- 2a6ae0c reduced_loop: turn_rate_dps out of TOLERANCES; compare_records reports it as passed with "information only, not compared"; the tolerance note explains why.
+- a30e455 test: test_compare_turn_rate_is_information_only (a 0.06 deg/s difference passes, the detail says information only, the key is not in TOLERANCES; it fails on the old code, which had 0.04); the turn-rate case removed from test_compare_outside_tolerance_fails.
+- 7aee17e README: the tolerance table and the reasons.
+- Checks: plain pytest test_loop_check_logic.py 45 passed; ament flake8 and pep257 tests pass. No graph run (compare logic only).
