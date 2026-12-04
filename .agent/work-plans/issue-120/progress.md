@@ -142,3 +142,20 @@ Addressed review findings S2, S3, S4 in `asv_sim/README.md` (one commit, to be f
 - [x] S3: odom_skew difference no longer attributed to the two mru_transforms; before #55 it varied per run on one build
 - [x] S4: "the code ported to Rolling" now "the control and transform code" (true on both branches)
 - [ ] S1 (turn-rate measurement window): deferred, owner open question for the rolling design; host gathering more Jazzy runs
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-04 10:07 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Verdict**: approved
+
+**Branch**: feature/issue-120 at `6543096`
+**Base**: origin/jazzy
+**Depth**: Light (reason: narrow check of README commit 5cfd38b only; round 1 approved the rest)
+**Must-fix**: 0 | **Suggestions**: 1
+**Round**: 2 | **Ship**: recommended
+
+Checked S2, S3, S4 against `loop_check.py`, `reduced_loop.py` and the README's own figure. `odom_skew` is computed in `reduced_loop.py` and recorded and printed by `loop_check.py` only; the compare path does not touch it, and `ros_distro` is only recorded and printed, so the README statements hold. "0 to 91 %, see above" matches README:703. "control and transform code" is accurate on both branches.
+
+### Findings
+- [ ] (suggestion) The S2 sentence at `asv_sim/README.md:768` is one ~150-character line, where the surrounding prose wraps at about 78; rewrap it (the parenthesis can move to the next line).
