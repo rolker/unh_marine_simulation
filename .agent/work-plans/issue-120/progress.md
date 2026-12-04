@@ -434,3 +434,20 @@ None.
 - a30e455 test: test_compare_turn_rate_is_information_only (a 0.06 deg/s difference passes, the detail says information only, the key is not in TOLERANCES; it fails on the old code, which had 0.04); the turn-rate case removed from test_compare_outside_tolerance_fails.
 - 7aee17e README: the tolerance table and the reasons.
 - Checks: plain pytest test_loop_check_logic.py 45 passed; ament flake8 and pep257 tests pass. No graph run (compare logic only).
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-04 10:20 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Verdict**: approved
+
+**Branch**: feature/issue-120-compare-turn-rate at `0da9baf`
+**Base**: origin/rolling
+**Depth**: Light (reason: small compare-logic change, 3 code commits; no cross-model per handoff)
+**Must-fix**: 0 | **Suggestions**: 1
+**Round**: 1 | **Ship**: recommended — no must-fix
+
+### Findings
+- [ ] (suggestion) README paragraph in "The record and its tolerances" is one long line (over 80 cols) — `asv_sim/README.md:711`
+
+Checked: yaw_rate_dps = yaw change / duration between first and last in-leg samples, so sample phase moves it; final_yaw is interpolate_pose at fixed FINAL_POSE_ELAPSED_S 19.0, phase-free. turn_rate_dps is read only in compare_records (no loop_check.py or README run-block use). steady_speed_mps uses the second-half sample distance over its own duration, a speed not a difference of endpoints over a phase-dependent span, so little phase sensitivity (observed 4e-7 m/s spread); not changed. New test fails on origin/rolling reduced_loop.py (1 failed, 44 passed), passes on the branch (45 passed).
