@@ -415,3 +415,71 @@ None.
 **Decided-by**: owner ("Merge now (Recommended)"; Codex cold read hit its usage limit, not re-run)
 **After**: merge
 **Decision**: merge
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:20 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (orchestrator: a follow-up part, no new plan: the Jazzy machine found --compare's turn_rate_dps flaky between runs of one build (five Jazzy runs, 0.052 deg/s apart, tolerance 0.04; sample phase varies over a 0.2 s period) and decided, under the owner's "do what's practical" direction, to make it information only; final_yaw already guards the turn. Owner may veto)
+**After**: plan
+**Decision**: proceed
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-04 10:20 -05:00
+**By**: Claude Code Agent (claude-opus-5-5), the host itself (a small follow-up; not dispatched, stated here)
+**Branch**: feature/issue-120-compare-turn-rate (from origin/rolling a4e7766)
+
+- 2a6ae0c reduced_loop: turn_rate_dps out of TOLERANCES; compare_records reports it as passed with "information only, not compared"; the tolerance note explains why.
+- a30e455 test: test_compare_turn_rate_is_information_only (a 0.06 deg/s difference passes, the detail says information only, the key is not in TOLERANCES; it fails on the old code, which had 0.04); the turn-rate case removed from test_compare_outside_tolerance_fails.
+- 7aee17e README: the tolerance table and the reasons.
+- Checks: plain pytest test_loop_check_logic.py 45 passed; ament flake8 and pep257 tests pass. No graph run (compare logic only).
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-04 10:20 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Verdict**: approved
+
+**Branch**: feature/issue-120-compare-turn-rate at `0da9baf`
+**Base**: origin/rolling
+**Depth**: Light (reason: small compare-logic change, 3 code commits; no cross-model per handoff)
+**Must-fix**: 0 | **Suggestions**: 1
+**Round**: 1 | **Ship**: recommended — no must-fix
+
+### Findings
+- [ ] (suggestion) README paragraph in "The record and its tolerances" is one long line (over 80 cols) — `asv_sim/README.md:711`
+
+Checked: yaw_rate_dps = yaw change / duration between first and last in-leg samples, so sample phase moves it; final_yaw is interpolate_pose at fixed FINAL_POSE_ELAPSED_S 19.0, phase-free. turn_rate_dps is read only in compare_records (no loop_check.py or README run-block use). steady_speed_mps uses the second-half sample distance over its own duration, a speed not a difference of endpoints over a phase-dependent span, so little phase sensitivity (observed 4e-7 m/s spread); not changed. New test fails on origin/rolling reduced_loop.py (1 failed, 44 passed), passes on the branch (45 passed).
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:21 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (orchestrator: approved 0/1; the one suggestion, a README line wrap, is done in its own commit; publish)
+**After**: publish
+**Decision**: publish
+
+## Integrated Review
+**Status**: complete
+**When**: 2026-12-04 12:00 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Reviews-read**: none
+
+**PR**: #131 at `dbe0cea`
+**Sources**: 2 (Local Review (Pre-Push) @ `671bd31`, CI rollup)
+**Cross-source confirmations**: 0
+**CI**: all-pass
+
+### Findings
+
+### False positives
+- (README consistency) a line still calling turn rate compared within a tolerance — none found: `asv_sim/README.md` says the turn rate is "information only", "not compared (changed 2026-12-04)", and `--compare` prints it as information.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:35 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner ("Merge now (Recommended)")
+**After**: merge
+**Decision**: merge

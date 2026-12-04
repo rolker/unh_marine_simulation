@@ -216,7 +216,6 @@ def test_compare_ignores_check_nodes():
     ('final_position', ('final', 'x_m'), 10.0),
     ('final_yaw', ('final', 'yaw_deg'), 10.0),
     ('steady_speed_mps', ('legs', 'straight', 'steady_speed_mps'), 1.0),
-    ('turn_rate_dps', ('legs', 'turn', 'yaw_rate_dps'), 1.0),
 ])
 def test_compare_outside_tolerance_fails(key, path, delta):
     a = _good_record()
@@ -227,6 +226,20 @@ def test_compare_outside_tolerance_fails(key, path, delta):
     target[path[-1]] += delta
     failed = [n for n, p, _ in rl.compare_records(a, b) if not p]
     assert failed == [key]
+
+
+def test_compare_turn_rate_is_information_only():
+    # The leg's turn rate depends on /tf sample phase (a whole 0.2 s period),
+    # so --compare reports it but never fails on it; final_yaw guards the turn.
+    a = _good_record()
+    b = copy.deepcopy(a)
+    b['legs']['turn']['yaw_rate_dps'] += 0.06
+    results = {n: (p, d) for n, p, d in rl.compare_records(a, b)}
+    assert all(p for p, _ in results.values())
+    passed, detail = results['turn_rate_dps']
+    assert passed and '0.0600 deg/s apart' in detail
+    assert 'information only' in detail
+    assert 'turn_rate_dps' not in rl.TOLERANCES
 
 
 @pytest.mark.parametrize('which', ['a', 'b'])
