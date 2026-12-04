@@ -119,3 +119,13 @@ Turn-rate margin, symptom and evidence only (no tolerance change, no fix prescri
 - [ ] (suggestion) "Both records should come from the same asv_sim commit" cannot hold across branches (backport picks have new SHAs); say the same asv_sim code — `asv_sim/README.md:768`
 - [ ] (suggestion) "read a difference in it as a difference between the two mru_transforms" overreaches: pre-#55 skew varied 0-91 % per run on one build (the README's own figure) — `asv_sim/README.md:771`
 - [ ] (suggestion) "the code ported to Rolling" is now true of Jazzy too (pre-existing line, fits the README commit's both-distros aim) — `asv_sim/README.md:586`
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:07 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (round 1 approved; three README wording suggestions are cheap and belong in the same README commit that gets forward-ported)
+**After**: publish
+**Decision**: address
+
+Fix S2 (same asv_sim code, not commit), S3 (odom_skew difference not only the mru_transform build: skew varied per run before the fix), S4 (README:586 "ported to Rolling" now true of Jazzy too) in the README. S1 (turn-rate measurement window vs tolerance) goes to the owner as an open question for the rolling design; the host adds more Jazzy runs as evidence.
