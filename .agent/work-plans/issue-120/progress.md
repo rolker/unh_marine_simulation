@@ -459,3 +459,19 @@ Checked: yaw_rate_dps = yaw change / duration between first and last in-leg samp
 **Decided-by**: host (orchestrator: approved 0/1; the one suggestion, a README line wrap, is done in its own commit; publish)
 **After**: publish
 **Decision**: publish
+
+## Integrated Review
+**Status**: complete
+**When**: 2026-12-04 12:00 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Reviews-read**: none
+
+**PR**: #131 at `dbe0cea`
+**Sources**: 2 (Local Review (Pre-Push) @ `671bd31`, CI rollup)
+**Cross-source confirmations**: 0
+**CI**: all-pass
+
+### Findings
+
+### False positives
+- (README consistency) a line still calling turn rate compared within a tolerance — none found: `asv_sim/README.md` says the turn rate is "information only", "not compared (changed 2026-12-04)", and `--compare` prints it as information.
