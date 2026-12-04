@@ -203,3 +203,12 @@ Round 2's suggestion (rewrap README:768 prose line) goes to triage. Host loop-ch
 **Decision**: address
 
 Rewrap the prose line at asv_sim/README.md:768. S1 (turn-rate item) stays with the owner, who is discussing whether the comparison needs it at all; nothing in this PR depends on the answer.
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-04 10:16 -05:00
+**By**: Claude Code Agent (claude-haiku-5-5)
+**Branch**: feature/issue-120
+**PR**: 130
+
+- [x] Rewrapped the compare paragraph at asv_sim/README.md:768 (1be8a7a); word diff empty.
