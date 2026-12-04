@@ -315,3 +315,16 @@ Tolerance changes, new runs, pushing (host owns).
 - --compare run3 vs run5: 14 of 14 hold; turn_rate_dps: 0.0524 deg/s apart (information only, not compared).
 - --compare jazzy_post55 vs rolling_a4e7766_d5a4eb4: 14 of 14 hold; turn_rate_dps: 0.0385 deg/s apart (information only, not compared).
 - No simulator runs.
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-04 10:40 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Issue**: #120 (part: turn-rate backport; commits 1304657, 9541fa8, 9e4930a, 3529952 since ec280fb)
+
+**Verdict**: approve, ready to push. No findings.
+
+- Scope: the four verbatim cherry-picks of rolling PR 131 (reviewed on rolling); diff vs ec280fb touches only asv_sim/README.md, reduced_loop.py, test_loop_check_logic.py (+44/-16, as planned). Host confirmed the two code files byte-identical to origin/rolling.
+- README on jazzy reads right: the record paragraph, tolerance table row (not compared, information only) and the turn-rate bullet are consistent; the bullet cites the five Jazzy runs (-7.880 to -7.933 deg/s, 0.052 apart) that motivated it.
+- Implementation results taken as recorded (not re-run): asv_sim 593 tests, 0 fail, 2 skipped; run3 vs run5 --compare 14/14 with turn rate information only.
+- Light review only; no cross-model reviewers, no build or launch.
