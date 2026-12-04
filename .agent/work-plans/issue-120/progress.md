@@ -328,3 +328,11 @@ Tolerance changes, new runs, pushing (host owns).
 - README on jazzy reads right: the record paragraph, tolerance table row (not compared, information only) and the turn-rate bullet are consistent; the bullet cites the five Jazzy runs (-7.880 to -7.933 deg/s, 0.052 apart) that motivated it.
 - Implementation results taken as recorded (not re-run): asv_sim 593 tests, 0 fail, 2 skipped; run3 vs run5 --compare 14/14 with turn rate information only.
 - Light review only; no cross-model reviewers, no build or launch.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:41 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (pre-push review approved, no findings)
+**After**: publish
+**Decision**: publish
