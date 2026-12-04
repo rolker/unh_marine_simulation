@@ -258,3 +258,112 @@ Rewrap the prose line at asv_sim/README.md:768. S1 (turn-rate item) stays with t
 **Decision**: merge
 
 Owner chose "Merge" for PR 130. Jazzy CI passed at 14ea013; later heads are records only. Turn-rate comparison item: removal handed to the pickerel session on rolling (host decision, owner may veto), to come back by backport.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:36 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (a new part after PR 130's merge; the owner's standing go-ahead for Rolling-port backports, 2026-12-04)
+**After**: plan
+**Decision**: revise
+
+Next part: backport rolling PR 131's turn-rate change (merged as 7fb6c00c): cherry-pick -x 2a6ae0c (code), a30e455 (test), 7aee17e (README), 84236c2 (README wrap); skip 7af530e, 1017bf6, dbe0cea (forward-ports of jazzy's own README commits). Host decision behind it (owner may veto): turn_rate_dps out of --compare, kept in the record.
+
+## Plan Authored
+**Status**: complete
+**When**: 2026-12-04 10:37 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Issue**: #120 (part: backport of rolling PR 131's turn-rate change; plan only, nothing picked, built or run)
+
+### Steps
+1. **Cherry-picks** onto this branch (base origin/jazzy ec280fb): `git cherry-pick -x 2a6ae0c a30e455 7aee17e 84236c2`. A scratch `git cherry-pick --no-commit` of all four applied cleanly (README auto-merged, no conflicts); touches `asv_sim/README.md`, `asv_sim/asv_sim/reduced_loop.py`, `asv_sim/test/test_loop_check_logic.py` (+44/-16). Tree reset clean afterwards. Skip 7af530e, 1017bf6, dbe0cea.
+2. **Build and test**: `MAKEFLAGS=-j4 ./build.sh --parallel-workers 2 --packages-select asv_sim`, then `./test.sh --parallel-workers 2 --packages-select asv_sim`; report packages built and tests passed/failed/skipped.
+3. **Show it holds**: `ros2 run asv_sim asv_sim_loop_check --compare` on /home/roland/agent_workspace/.agent/scratchpad/sim120_jazzy/jazzy_post55_run3.json vs jazzy_post55_run5.json (failed on turn rate before); expect pass, with turn rate reported as information only. No new simulator runs.
+
+### Out of scope
+Tolerance changes, new runs, pushing (host owns).
+
+## Plan Review
+**Status**: complete
+**When**: 2026-12-04 10:37 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Issue**: #120 (part: turn-rate backport; reviewed Plan Authored 628afd6)
+
+**Verdict**: approve, no changes needed.
+
+- The four commits (2a6ae0c code, a30e455 test, 7aee17e + 84236c2 README) are exactly the turn-rate change: reduced_loop.py, test_loop_check_logic.py, asv_sim/README.md only (+44/-16, matches the plan).
+- The three skipped commits (7af530e, 1017bf6, dbe0cea) are forward-ports of jazzy's own README commits (jazzy hashes bdb1ba9, 5cfd38b, 1be8a7a), so they are on jazzy already. The residual README difference is the turn-rate edit the plan picks.
+- Nothing else needed; build/test and the --compare of the two existing records cover the change. Out-of-scope list is right.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:37 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (plan review: approve, no changes)
+**After**: plan
+**Decision**: proceed
+
+## Implementation
+
+**Status**: complete (turn-rate backport)
+**When**: 2026-12-04 10:40 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Branch**: feature/issue-120
+
+- Cherry-picked with -x: 2a6ae0c, a30e455, 7aee17e, 84236c2 (now 1304657, 9541fa8, 9e4930a, 3529952).
+- asv_sim build: OK. Tests: 593 total, 593-2-0 = 591 pass, 0 fail, 2 skipped.
+- --compare run3 vs run5: 14 of 14 hold; turn_rate_dps: 0.0524 deg/s apart (information only, not compared).
+- --compare jazzy_post55 vs rolling_a4e7766_d5a4eb4: 14 of 14 hold; turn_rate_dps: 0.0385 deg/s apart (information only, not compared).
+- No simulator runs.
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-04 10:40 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Issue**: #120 (part: turn-rate backport; commits 1304657, 9541fa8, 9e4930a, 3529952 since ec280fb)
+
+**Verdict**: approve, ready to push. No findings.
+
+- Scope: the four verbatim cherry-picks of rolling PR 131 (reviewed on rolling); diff vs ec280fb touches only asv_sim/README.md, reduced_loop.py, test_loop_check_logic.py (+44/-16, as planned). Host confirmed the two code files byte-identical to origin/rolling.
+- README on jazzy reads right: the record paragraph, tolerance table row (not compared, information only) and the turn-rate bullet are consistent; the bullet cites the five Jazzy runs (-7.880 to -7.933 deg/s, 0.052 apart) that motivated it.
+- Implementation results taken as recorded (not re-run): asv_sim 593 tests, 0 fail, 2 skipped; run3 vs run5 --compare 14/14 with turn rate information only.
+- Light review only; no cross-model reviewers, no build or launch.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:41 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (pre-push review approved, no findings)
+**After**: publish
+**Decision**: publish
+
+## Integrated Review
+**Status**: complete
+**When**: 2026-12-04 10:46 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Issue**: #120 (part: turn-rate backport)
+**Reviews-read**: none
+
+**PR**: #132 at `8647bc5` (code head 3529952)
+**Sources**: 3 (pre-push review 5a4a674: approved, no findings; publish checkpoint 8647bc5; implementation 860c77e; PR has no GitHub reviews or comments)
+**Cross-source confirmations**: 0
+**CI**: all-pass (build-and-test (jazzy) passed in 5m19s; build-and-test (rolling) skipped by design)
+
+### PR body vs implementation
+Claims match 860c77e: four cherry-picks (2a6ae0c, a30e455, 7aee17e, 84236c2), three skipped; 593 tests, 591 pass, 0 fail, 2 skipped; run3 vs run5 14/14 with turn rate 0.0524 deg/s information only; post-fix Jazzy vs Rolling record 14/14.
+
+### Findings
+- none open.
+
+### False positives
+- none
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 11:05 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner
+**After**: merge
+**Decision**: merge
+
+Owner chose "Merge" for PR 132.

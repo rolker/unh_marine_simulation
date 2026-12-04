@@ -128,8 +128,13 @@ NAV_PERIOD_S = 0.2
 #     that bound, rounded up.
 #   final yaw: difference 0.000 deg; one step at 7.9 deg/s is 0.40 deg;
 #     twice that.
-#   turn rate: difference 0.0045 deg/s; one step's yaw over the 20 s leg is
-#     0.020 deg/s; twice that.
+#   turn rate: not compared (2026-12-04). The leg's rate comes from the
+#     first and last 5 Hz /tf samples inside the leg, whose phase after the
+#     helm command varies over a whole 0.2 s navigation period, not one
+#     0.05 s step: five Jazzy runs of one build spread 0.053 deg/s. The final
+#     yaw, interpolated at a fixed 19 s, already catches a real change in
+#     turn rate (0.8 deg over 19 s is about 0.04 deg/s), so the rate is kept
+#     in the record and printed as information only.
 #   steady speed: difference 0.000 m/s. Step phase does not change a steady
 #     speed (seven runs spread 0.0000004 m/s), so nothing derives this one:
 #     0.024 m/s is a chosen margin, about 1 % of the speed.
@@ -140,7 +145,6 @@ TOLERANCES = {
     'final_position_m': 0.35,
     'final_yaw_deg': 0.8,
     'steady_speed_mps': 0.024,
-    'turn_rate_dps': 0.04,
 }
 
 # --- What the graph must hold -----------------------------------------------
@@ -586,12 +590,15 @@ def compare_records(a, b, tolerances=None):
     results.append(('final_yaw', dyaw <= tol['final_yaw_deg'],
                     '{:.3f} deg apart (<= {} deg)'.format(
                         dyaw, tol['final_yaw_deg'])))
-    for key, tkey, unit in (('steady_speed_mps', 'steady_speed_mps', 'm/s'),
-                            ('turn_rate_dps', 'turn_rate_dps', 'deg/s')):
-        d = abs(va[key] - vb[key])
-        results.append((key, d <= tol[tkey],
-                        '{:.4f} {} apart (<= {} {})'.format(
-                            d, unit, tol[tkey], unit)))
+    d = abs(va['steady_speed_mps'] - vb['steady_speed_mps'])
+    results.append(('steady_speed_mps', d <= tol['steady_speed_mps'],
+                    '{:.4f} m/s apart (<= {} m/s)'.format(
+                        d, tol['steady_speed_mps'])))
+    # Information only: see the turn-rate note above TOLERANCES.
+    d = abs(va['turn_rate_dps'] - vb['turn_rate_dps'])
+    results.append(('turn_rate_dps', True,
+                    '{:.4f} deg/s apart (information only, not compared)'
+                    .format(d)))
 
     th = THRESHOLDS
     ra = dict(a.get('tf', {}).get('rates_hz', {}))
