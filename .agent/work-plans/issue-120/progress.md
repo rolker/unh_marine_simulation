@@ -415,3 +415,11 @@ None.
 **Decided-by**: owner ("Merge now (Recommended)"; Codex cold read hit its usage limit, not re-run)
 **After**: merge
 **Decision**: merge
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:20 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (orchestrator: a follow-up part, no new plan: the Jazzy machine found --compare's turn_rate_dps flaky between runs of one build (five Jazzy runs, 0.052 deg/s apart, tolerance 0.04; sample phase varies over a 0.2 s period) and decided, under the owner's "do what's practical" direction, to make it information only; final_yaw already guards the turn. Owner may veto)
+**After**: plan
+**Decision**: proceed
