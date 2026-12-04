@@ -46,3 +46,27 @@ Host decision (owner may veto): the first Jazzy loop-check run uses jazzy's mru_
 
 ### Out of scope
 New design, tolerance changes, mru_transform changes, pushing (host owns).
+
+## Plan Review
+**Status**: complete
+**When**: 2026-12-04 09:53 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Plan**: Plan Authored (b7a8e4b)
+**Verdict**: approve with changes (one step 4 correction, three small additions)
+
+### Findings
+- **Step 4 launches the sim twice (change).** The check starts `ros2 launch asv_sim reduced_sim_launch.py` itself, in its own process group, and stops it at the end (README "Running it"). Do not start a separate background launch: run only `ROS_DOMAIN_ID=<n> timeout 300 ros2 run asv_sim asv_sim_loop_check --out ...` (README example uses 78; pick one unused by `ros2 node list` under that id first). A second launch would put duplicate nodes on the graph and fail the "all four nodes" gate.
+- **Cleanup (change).** The check's own teardown is the cleanup. After it exits, confirm by PID not by `pgrep -f`: record the check's PID, `wait` on it, then verify with `ps -o pid= --ppid`/the process-group id, or `ros2 node list` under the domain being empty. If `timeout` fires, SIGTERM goes to the check only, so kill the launch's process group explicitly (`kill -- -<pgid>`) and use a bracketed pattern (`pgrep -f '[a]sv_sim_loop_check'`) only as a final sanity check, not as a wait loop. Also `ros2 daemon stop` is not needed; the domain id isolates the daemon.
+- **Bounded and headless: ok.** `timeout 300` plus the check's own `--ready-timeout` (default 60 s) bound it; the reduced launch has no GUI, rviz or MBES. Say in the entry that the run is headless by construction.
+- **Environment (ok, one addition).** The worktree's `env.sh` sources /opt/ros/jazzy, the main-tree layers (underlay, core, platforms, site, sensors, simulation) and then the worktree's `simulation_ws/install` last, so the worktree's asv_sim wins once built. The dependencies resolve today: helm_manager in core/install, mru_transform in platforms/install, asv_helm in simulation/install, marine_interfaces in core, ros2launch in jazzy. Addition: after the build, assert `ros2 pkg prefix asv_sim` is under the worktree's `simulation_ws/install` (and asv_helm too, since step 3 rebuilds it) before running; the main tree's simulation/install also has asv_sim and would silently be used if the worktree overlay were missing. No helm_manager overlay build appears needed. Also record `git -C` tip of the mru_transform actually installed (plan assumes 2923782).
+- **mru_transform#55 (resolved).** It is an issue: `gh issue view 55 -R rolker/mru_transform` returns "/odom pose can lag its stamp by one navigation period", OPEN. Reword step 5(a) from "after the #55 backport merges" with that number verified; no PR yet. Step 5 "verify the number" is closed.
+- **Cherry-picks (ok).** All 19 commits exist locally and the order matches the issue review. The `checkout HEAD --` handling of the `.agent/` progress.md conflict is right. Keep `-x`; if a later pick touches only `.agent/`, abort that pick rather than empty-commit.
+- **README commit (ok).** Rewording instead of adding a Jazzy note is right; the forward-port flag is needed. The rolling README also says "two runs and their comparison" with 78; keep.
+- **Build/test (ok).** Job counts are named (`-j4`, `--parallel-workers 2`). Rebuilding asv_helm and mbes_sim in the overlay is fine. Report actual totals.
+- **Failure policy (ok).** Stop and report on a failed assertion; no tolerance tuning.
+
+### Actions
+- [ ] Step 4: drop the separate background `ros2 launch`; run the check alone under `timeout` and a private ROS_DOMAIN_ID.
+- [ ] Step 4: wait on the check by PID; on timeout kill the launch's process group; no `pgrep -f` wait loops.
+- [ ] Step 4: before running, verify `ros2 pkg prefix asv_sim asv_helm` resolve into the worktree overlay, and note the installed mru_transform commit.
+- [ ] Step 5(a): cite mru_transform#55 as an open issue with its backport on feature/issue-55.
