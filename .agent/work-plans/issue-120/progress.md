@@ -159,3 +159,13 @@ Checked S2, S3, S4 against `loop_check.py`, `reduced_loop.py` and the README's o
 
 ### Findings
 - [ ] (suggestion) The S2 sentence at `asv_sim/README.md:768` is one ~150-character line, where the surrounding prose wraps at about 78; rewrap it (the parenthesis can move to the next line).
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:09 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (round 2 approved, 0 must-fix; branch up to date with origin/jazzy)
+**After**: publish
+**Decision**: publish
+
+Round 2's suggestion (rewrap README:768 prose line) goes to triage. Host loop-check evidence (noise zero, this branch's asv_sim): five post-fix Jazzy runs, all 19/19; turn rate -7.880 to -7.933 deg/s; Rolling record -7.921 sits inside that spread; two Jazzy runs of one build (run3 vs run5) fail --compare on turn_rate_dps at 0.0524 > 0.04. S1 stays the owner's open question (rolling design, both branches).
