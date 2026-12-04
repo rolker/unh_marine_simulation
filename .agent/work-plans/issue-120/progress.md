@@ -193,3 +193,13 @@ Round 2's suggestion (rewrap README:768 prose line) goes to triage. Host loop-ch
 
 ### False positives
 - none
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:16 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (one cosmetic docs item)
+**After**: findings
+**Decision**: address
+
+Rewrap the prose line at asv_sim/README.md:768. S1 (turn-rate item) stays with the owner, who is discussing whether the comparison needs it at all; nothing in this PR depends on the answer.
