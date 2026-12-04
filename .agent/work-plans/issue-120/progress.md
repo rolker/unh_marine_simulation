@@ -169,3 +169,27 @@ Checked S2, S3, S4 against `loop_check.py`, `reduced_loop.py` and the README's o
 **Decision**: publish
 
 Round 2's suggestion (rewrap README:768 prose line) goes to triage. Host loop-check evidence (noise zero, this branch's asv_sim): five post-fix Jazzy runs, all 19/19; turn rate -7.880 to -7.933 deg/s; Rolling record -7.921 sits inside that spread; two Jazzy runs of one build (run3 vs run5) fail --compare on turn_rate_dps at 0.0524 > 0.04. S1 stays the owner's open question (rolling design, both branches).
+
+## Integrated Review
+**Status**: complete
+**When**: 2026-12-04 10:16 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Reviews-read**: none
+
+**PR**: #130 at `6f5420d`
+**Sources**: 2 (Local Review (Pre-Push) @ `6543096` covering head via bookkeeping, round 1 @ `dcb2da2` superseded by round 2; CI rollup)
+**Cross-source confirmations**: 0
+**CI**: all-pass
+
+### Findings
+- [ ] (suggestion, Local Review (Pre-Push) @ `6543096`) Rewrap the ~150-character prose line at `asv_sim/README.md:768` to about 78 columns, moving the parenthesis to the next line — `asv_sim/README.md`
+
+### Deferred to owner (not a fix item)
+- S1: the turn-rate measurement window in `leg_metrics` (`reduced_loop.py`) varies over one 0.2 s navigation period, against a 0.04 deg/s compare tolerance sized for one 0.05 s step. Two Jazzy runs of one build differ by 0.0524 deg/s. This is the owner's open question on the rolling design, and is not changed here.
+
+### Notes
+- No GitHub reviews or comments exist on the PR; CI: build-and-test (jazzy) passed, build-and-test (rolling) skipped by design.
+- PR body numbers checked against the `sim120_jazzy` records: turn-rate and straight-leg values match all six records (-7.880/-7.882/-7.880/-7.903/-7.933/-7.921 deg/s; 44.374/44.374/44.374/44.488/44.786/44.600 m), run 3 vs run 5 differ by 0.0524 deg/s, and the post-fix compare against Rolling reports 14 of 14 hold.
+
+### False positives
+- none
