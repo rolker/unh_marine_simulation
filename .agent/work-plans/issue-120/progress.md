@@ -129,3 +129,16 @@ Turn-rate margin, symptom and evidence only (no tolerance change, no fix prescri
 **Decision**: address
 
 Fix S2 (same asv_sim code, not commit), S3 (odom_skew difference not only the mru_transform build: skew varied per run before the fix), S4 (README:586 "ported to Rolling" now true of Jazzy too) in the README. S1 (turn-rate measurement window vs tolerance) goes to the owner as an open question for the rolling design; the host adds more Jazzy runs as evidence.
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-04 10:09 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+
+**Branch**: feature/issue-120 at `5cfd38b`
+
+Addressed review findings S2, S3, S4 in `asv_sim/README.md` (one commit, to be forward-ported to rolling); checked against `loop_check.py` (skew is only printed, not asserted or compared; `ros_distro` only recorded) and the README's own skew figure (0 to 91 % per run).
+- [x] S2: "same `asv_sim` code" (backport commits have new ids)
+- [x] S3: odom_skew difference no longer attributed to the two mru_transforms; before #55 it varied per run on one build
+- [x] S4: "the code ported to Rolling" now "the control and transform code" (true on both branches)
+- [ ] S1 (turn-rate measurement window): deferred, owner open question for the rolling design; host gathering more Jazzy runs
