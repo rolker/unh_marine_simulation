@@ -614,11 +614,12 @@ expected graph and transform edges.
 `helm_manager` and `mru_transform` must be on the path (`exec_depend`s of this
 package, not built by this repository's CI). If `ros2 pkg prefix helm_manager`
 fails, build it into an overlay first. `CORE_SRC` is the `src` folder of the
-layer that holds `unh_marine_autonomy` (the value below is the Rolling
-machine's):
+layer that holds `unh_marine_autonomy`: set it to your layer's `src`, for
+example `$HOME/project11/core/src` on a Jazzy machine and
+`$HOME/project11/rolling/core/src` on the Rolling one:
 
 ```bash
-CORE_SRC="$HOME/project11/rolling/core/src"
+CORE_SRC="$HOME/project11/core/src"
 SCRATCH="$(mktemp -d)"
 colcon --log-base "$SCRATCH/log" build \
   --base-paths "$CORE_SRC/unh_marine_autonomy/helm_manager" \
@@ -755,16 +756,19 @@ heave from waves, the tide, and anything on the `cmd_vel` path.
 
 ### Comparing with Jazzy
 
-Nothing here runs on Jazzy yet. The launch file and the check must first
-reach the `jazzy` branch through deadpool's backport of this change, and
-`helm_manager` and `mru_transform` must be on the path there. Then, on the
-Jazzy machine:
+The launch file and the check run on both Rolling and Jazzy, with
+`helm_manager` and `mru_transform` on the path. Record a run on the Jazzy
+machine and compare it with a Rolling record:
 
 ```bash
 ros2 run asv_sim asv_sim_loop_check --out jazzy.json
 ros2 run asv_sim asv_sim_loop_check --compare rolling.json jazzy.json
 ```
 
-with a Rolling record from this machine. `--compare` first judges each record
-by its own assertions (two failed runs that agree prove nothing), then applies
-the same tolerances; the distro is recorded but not compared.
+Both records should come from the same `asv_sim` commit. `--compare` first
+judges each record by its own assertions (two failed runs that agree prove
+nothing), then applies the same tolerances; the distro is recorded but not
+compared. `odom_skew` is not compared either: it depends on whether the
+`mru_transform` on each layer matches the odometry pose to its stamp
+(mru_transform#55), so read a difference in it as a difference between the
+two `mru_transform`s, not between the distros.
