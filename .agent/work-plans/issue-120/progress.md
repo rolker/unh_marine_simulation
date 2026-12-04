@@ -336,3 +336,24 @@ Tolerance changes, new runs, pushing (host owns).
 **Decided-by**: host (pre-push review approved, no findings)
 **After**: publish
 **Decision**: publish
+
+## Integrated Review
+**Status**: complete
+**When**: 2026-12-04 10:46 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Issue**: #120 (part: turn-rate backport)
+**Reviews-read**: none
+
+**PR**: #132 at `8647bc5` (code head 3529952)
+**Sources**: 3 (pre-push review 5a4a674: approved, no findings; publish checkpoint 8647bc5; implementation 860c77e; PR has no GitHub reviews or comments)
+**Cross-source confirmations**: 0
+**CI**: all-pass (build-and-test (jazzy) passed in 5m19s; build-and-test (rolling) skipped by design)
+
+### PR body vs implementation
+Claims match 860c77e: four cherry-picks (2a6ae0c, a30e455, 7aee17e, 84236c2), three skipped; 593 tests, 591 pass, 0 fail, 2 skipped; run3 vs run5 14/14 with turn rate 0.0524 deg/s information only; post-fix Jazzy vs Rolling record 14/14.
+
+### Findings
+- none open.
+
+### False positives
+- none
