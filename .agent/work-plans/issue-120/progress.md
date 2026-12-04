@@ -20,3 +20,13 @@ issue: 120
 - [ ] mru_transform#55 (odom stamp matching): not a dependency. The check measures motion from stamped `/tf` and only reports `/odom` pose skew (`odom_skew`, INFO line, not asserted); `/odom` is only asserted for rate. Expect a different `odom_skew` on jazzy until #55 lands, which is itself the comparison result worth keeping. Tolerances were set on Rolling with the stamp-matching present, so a Jazzy-vs-Rolling `--compare` should be read with that in mind. mru_transform#55 could not be resolved by `gh pr view 55` on rolker/mru_transform from here (verify the number); jazzy lacks odom_matching.hpp and its tests, rolling has them.
 - [ ] Run on Jazzy needs these packages on deadpool's jazzy layers: asv_sim, asv_helm, mbes_sim, marine_interfaces (all this repo's / unh_marine_autonomy jazzy), helm_manager (unh_marine_autonomy, origin/jazzy has it), mru_transform (origin/jazzy, current tip 2923782), plus ros2launch. The five nodes are asv_sim, mru_transform, asv_helm, helm_manager and the check. README's Rolling CORE_SRC path (`$HOME/project11/rolling/core/src`) must be pointed at the jazzy layer; its "Comparing with Jazzy" section is the procedure (`ros2 run asv_sim asv_sim_loop_check --out jazzy.json`, then `--compare`).
 - [ ] Rolling branch is 78 commits ahead and jazzy 8 ahead of the merge base; apart from the paths above, only mbes_sim/package.xml (+4) differs, so no hidden rolling-only dependency in asv_sim.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 09:51 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (the actions are the backport's own steps and checks; none changes scope)
+**After**: issue-actions
+**Decision**: proceed
+
+Host decision (owner may veto): the first Jazzy loop-check run uses jazzy's mru_transform as it is now (without the #55 stamp matching, an issue whose backport is in review, not a PR); its odom_skew is recorded as the pre-#55 baseline, and the run is repeated once #55's backport merges. The Rolling result for --compare is requested from the pickerel session, which owns the rolling run.
