@@ -22,6 +22,19 @@
   <!-- The launch/*_launch.xml files. -->
   <exec_depend>launch_xml</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <!-- The reduced simulator launch (launch/reduced_sim_launch.py) and its
+       check (asv_sim_loop_check). helm_manager and mru_transform are not
+       rosdep keys; CI skips them (.github/workflows/ci.yml). -->
+  <exec_depend>ament_index_python</exec_depend>
+  <!-- asv_sim_loop_check runs `ros2 launch`. -->
+  <exec_depend>ros2launch</exec_depend>
+  <exec_depend>asv_helm</exec_depend>
+  <exec_depend>helm_manager</exec_depend>
+  <exec_depend>mru_transform</exec_depend>
+  <exec_depend>marine_interfaces</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>tf2_msgs</exec_depend>
+  <exec_depend>lifecycle_msgs</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
