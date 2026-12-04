@@ -709,8 +709,9 @@ so that it does not depend on it.
 
 `--out` writes a JSON record: the final position and yaw (see below), the
 straight leg's steady speed (second half of the leg), compared within
-`TOLERANCES`; the turn rate, recorded and printed by `--compare` as information only (below); the node list, transform edges, publisher counts and the two
-lifecycle states, compared exactly; the measured rates, compared against
+`TOLERANCES`; the turn rate, recorded and printed by `--compare` as
+information only (below); the node list, transform edges, publisher counts
+and the two lifecycle states, compared exactly; the measured rates, compared against
 5 Hz within 10 %; and the noise set and `ROS_DISTRO`.
 
 Tolerances (`TOLERANCES`), set on Rolling on 2026-12-03 from noise-zero runs.
