@@ -268,3 +268,17 @@ Owner chose "Merge" for PR 130. Jazzy CI passed at 14ea013; later heads are reco
 **Decision**: revise
 
 Next part: backport rolling PR 131's turn-rate change (merged as 7fb6c00c): cherry-pick -x 2a6ae0c (code), a30e455 (test), 7aee17e (README), 84236c2 (README wrap); skip 7af530e, 1017bf6, dbe0cea (forward-ports of jazzy's own README commits). Host decision behind it (owner may veto): turn_rate_dps out of --compare, kept in the record.
+
+## Plan Authored
+**Status**: complete
+**When**: 2026-12-04 10:37 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Issue**: #120 (part: backport of rolling PR 131's turn-rate change; plan only, nothing picked, built or run)
+
+### Steps
+1. **Cherry-picks** onto this branch (base origin/jazzy ec280fb): `git cherry-pick -x 2a6ae0c a30e455 7aee17e 84236c2`. A scratch `git cherry-pick --no-commit` of all four applied cleanly (README auto-merged, no conflicts); touches `asv_sim/README.md`, `asv_sim/asv_sim/reduced_loop.py`, `asv_sim/test/test_loop_check_logic.py` (+44/-16). Tree reset clean afterwards. Skip 7af530e, 1017bf6, dbe0cea.
+2. **Build and test**: `MAKEFLAGS=-j4 ./build.sh --parallel-workers 2 --packages-select asv_sim`, then `./test.sh --parallel-workers 2 --packages-select asv_sim`; report packages built and tests passed/failed/skipped.
+3. **Show it holds**: `ros2 run asv_sim asv_sim_loop_check --compare` on /home/roland/agent_workspace/.agent/scratchpad/sim120_jazzy/jazzy_post55_run3.json vs jazzy_post55_run5.json (failed on turn rate before); expect pass, with turn rate reported as information only. No new simulator runs.
+
+### Out of scope
+Tolerance changes, new runs, pushing (host owns).
