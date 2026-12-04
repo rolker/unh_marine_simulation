@@ -97,3 +97,25 @@ Implement with the Plan Review's corrections: the loop check alone (it starts an
 ### Later (unchanged from the plan)
 - Rerun as `jazzy_post55.json` after mru_transform PR 58 (the jazzy backport of open issue #55) merges and the platforms layer is rebuilt.
 - `--compare` against the pickerel Rolling record from the same asv_sim commit, once it is copied to the same scratchpad dir.
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-04 10:06 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Verdict**: approved
+
+**Branch**: feature/issue-120 at `862050c`
+**Base**: origin/jazzy
+**Depth**: Deep (reason: +2061/-7 over 10 files incl. .github/workflows/ci.yml; review weighted per handoff on the README commit, the jazzy CI change and jazzy effects; cross-model narrowed per handoff to Codex once on the README + CI diff, Gemini skipped)
+**Must-fix**: 0 | **Suggestions**: 4
+**Round**: 1 | **Ship**: recommended — no must-fix findings; remaining suggestions can be applied or tracked
+
+Verified: asv_sim/ and .github/ byte-identical to rolling a4e7766 apart from asv_sim/README.md (`git diff --stat a4e7766 HEAD -- asv_sim .github`); python3 -m flake8 (.flake8) clean on the 6 changed Python files; xmllint clean; yamllint only flags two pre-existing long lines (c454918). rosdep on jazzy: helm_manager, mru_transform, marine_interfaces have no rule; ros2launch, ament_index_python, nav_msgs, tf2_msgs, lifecycle_msgs resolve. PR 129's CI already ran the jazzy job (ros:jazzy-ros-core, jazzy sparse clone) on these exact asv_sim/.github bytes with the skip-keys: pass. CI change is right for jazzy; no further key to skip (Codex agrees). Claude adversarial (jazzy APIs, jazzy helm_manager/mru_transform params and topics): nothing jazzy-specific; its claim that odom_skew is asserted per record is a false positive (check_record never reads it; only loop_check.py:405-411 prints it).
+
+Turn-rate margin, symptom and evidence only (no tolerance change, no fix prescribed): Jazzy vs Rolling turn_rate_dps 0.0385 (post55) / 0.0409 (pre55) against 0.04. Both Jazzy records show the same ~0.1 s shift against the Rolling record in two legs: straight distance 0.227 m shorter (= 0.097 s at 2.341 m/s) and turn yaw change 0.76-0.81 deg smaller (~0.1 s at 7.9 deg/s). The pose interpolated at the fixed 19 s elapsed agrees (0.049 m, 0.17 deg) and steady speed agrees to 1e-7 m/s, so the dynamics relative to each leg's helm stamp match. leg_metrics takes yaw_rate as (last - first sample yaw) / span over the 5 Hz /tf samples inside [start_stamp, end_stamp]; the first sample's offset from the helm stamp ranges over one nav period (0.2 s), worth up to ~0.08 deg/s of turn rate, while the 0.04 tolerance was derived from one 20 Hz step (0.05 s). Points to the measurement window's nav phase, not to the backported code or the distro. Open question for Roland; applies to rolling equally. Records hold no raw samples, so the phase cannot be read back directly.
+
+### Findings
+- [ ] (suggestion) turn_rate_dps depends on the 5 Hz sample phase within the leg window (up to ~0.08 deg/s vs tolerance 0.04); Jazzy/Rolling margin explained by a ~0.1 s phase shift seen in both legs; open question, rolling design — `asv_sim/asv_sim/reduced_loop.py:266`
+- [ ] (suggestion) "Both records should come from the same asv_sim commit" cannot hold across branches (backport picks have new SHAs); say the same asv_sim code — `asv_sim/README.md:768`
+- [ ] (suggestion) "read a difference in it as a difference between the two mru_transforms" overreaches: pre-#55 skew varied 0-91 % per run on one build (the README's own figure) — `asv_sim/README.md:771`
+- [ ] (suggestion) "the code ported to Rolling" is now true of Jazzy too (pre-existing line, fits the README commit's both-distros aim) — `asv_sim/README.md:586`
