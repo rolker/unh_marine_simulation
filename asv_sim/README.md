@@ -583,7 +583,7 @@ with the package (about 2.3 MB), so a machine needs nothing under `ENC_ROOT`; se
 ## Reduced simulator and control-loop check
 
 `launch/reduced_sim_launch.py` starts only the control and transform path for
-ben, so the code ported to Rolling (`helm_manager`, `mru_transform`,
+ben, so the control and transform code (`helm_manager`, `mru_transform`,
 `asv_helm`) can run for real without the robot description, bathymetry, datum
 grids or MBES that `demo_boats_launch.py` needs. Four nodes, not the five the
 issue (#120) names: `joy_to_helm` is left out, since the check publishes the
@@ -773,10 +773,11 @@ ros2 run asv_sim asv_sim_loop_check --out jazzy.json
 ros2 run asv_sim asv_sim_loop_check --compare rolling.json jazzy.json
 ```
 
-Both records should come from the same `asv_sim` commit. `--compare` first
+Both records should come from the same `asv_sim` code (a backport's commits have new ids, so compare the code, not the sha). `--compare` first
 judges each record by its own assertions (two failed runs that agree prove
 nothing), then applies the same tolerances; the distro is recorded but not
 compared. `odom_skew` is not compared either: it depends on whether the
 `mru_transform` on each layer matches the odometry pose to its stamp
-(mru_transform#55), so read a difference in it as a difference between the
-two `mru_transform`s, not between the distros.
+(mru_transform#55). Before that fix it varied from run to run on one build
+(0 to 91 %, see above), so a difference in it between two records says
+nothing about the distros.
