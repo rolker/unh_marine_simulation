@@ -708,8 +708,8 @@ so that it does not depend on it.
 ### The record and its tolerances
 
 `--out` writes a JSON record: the final position and yaw (see below), the
-straight leg's steady speed (second half of the leg) and the turn rate, compared within
-`TOLERANCES`; the node list, transform edges, publisher counts and the two
+straight leg's steady speed (second half of the leg), compared within
+`TOLERANCES`; the turn rate, recorded and printed by `--compare` as information only (below); the node list, transform edges, publisher counts and the two
 lifecycle states, compared exactly; the measured rates, compared against
 5 Hz within 10 %; and the noise set and `ROS_DISTRO`.
 
@@ -723,15 +723,22 @@ later in one run than in another.
 | Final position (x, y), m | 62.196, 0.550 | 62.140, 0.516 | 0.065 | 0.343 | 0.35 |
 | Final yaw, deg | -119.340 | -119.340 | 0.000 | 0.40 | 0.8 |
 | Steady speed, m/s | 2.3414 | 2.3414 | 0.000 | none | 0.024 (chosen) |
-| Turn rate, deg/s | -7.918 | -7.914 | 0.0045 | 0.020 | 0.04 |
+| Turn rate, deg/s | -7.918 | -7.914 | 0.0045 | not compared | information only |
 
 - Final position: the worst case of the step mechanism. A straight-leg start
   offset moves the final pose by v·d; a turn-leg start offset moves the pose
   19 s into the turn along the arc by v·d·2·sin(θ/2), θ the yaw turned
   (about 150 degrees). At v = 2.34 m/s that is 0.117 × (1 + 1.93) = 0.343 m;
   the tolerance is that bound, rounded up.
-- Final yaw and turn rate: twice one step's worth (0.40 degrees at
-  7.9 deg/s; 0.020 deg/s, one step's yaw over the 20 s leg).
+- Final yaw: twice one step's worth (0.40 degrees at 7.9 deg/s).
+- Turn rate: not compared (changed 2026-12-04). It comes from the first and
+  last 5 Hz `/tf` samples inside the turn leg, and their phase after the helm
+  command varies over a whole 0.2 s navigation period, not one 0.05 s step.
+  Five noise-zero Jazzy runs of one build gave -7.880 to -7.933 deg/s, and two
+  of them were 0.052 deg/s apart, past the 0.04 tolerance this item had.
+  The final yaw, interpolated at a fixed 19 s, already catches a real change
+  in turn rate (0.8 degrees over 19 s is about 0.04 deg/s), so the rate stays
+  in the record and `--compare` prints it as information.
 - Steady speed: step phase does not change a steady speed (seven runs spread
   0.0000004 m/s), so no mechanism sets this one. 0.024 m/s is a chosen
   margin, about 1 % of the speed.
