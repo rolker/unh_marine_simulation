@@ -294,3 +294,11 @@ Tolerance changes, new runs, pushing (host owns).
 - The four commits (2a6ae0c code, a30e455 test, 7aee17e + 84236c2 README) are exactly the turn-rate change: reduced_loop.py, test_loop_check_logic.py, asv_sim/README.md only (+44/-16, matches the plan).
 - The three skipped commits (7af530e, 1017bf6, dbe0cea) are forward-ports of jazzy's own README commits (jazzy hashes bdb1ba9, 5cfd38b, 1be8a7a), so they are on jazzy already. The residual README difference is the turn-rate edit the plan picks.
 - Nothing else needed; build/test and the --compare of the two existing records cover the change. Out-of-scope list is right.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:37 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (plan review: approve, no changes)
+**After**: plan
+**Decision**: proceed
