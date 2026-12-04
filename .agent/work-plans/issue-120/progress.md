@@ -451,3 +451,11 @@ None.
 - [ ] (suggestion) README paragraph in "The record and its tolerances" is one long line (over 80 cols) — `asv_sim/README.md:711`
 
 Checked: yaw_rate_dps = yaw change / duration between first and last in-leg samples, so sample phase moves it; final_yaw is interpolate_pose at fixed FINAL_POSE_ELAPSED_S 19.0, phase-free. turn_rate_dps is read only in compare_records (no loop_check.py or README run-block use). steady_speed_mps uses the second-half sample distance over its own duration, a speed not a difference of endpoints over a phase-dependent span, so little phase sensitivity (observed 4e-7 m/s spread); not changed. New test fails on origin/rolling reduced_loop.py (1 failed, 44 passed), passes on the branch (45 passed).
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:21 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (orchestrator: approved 0/1; the one suggestion, a README line wrap, is done in its own commit; publish)
+**After**: publish
+**Decision**: publish
