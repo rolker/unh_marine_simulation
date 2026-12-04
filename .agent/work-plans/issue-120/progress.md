@@ -70,3 +70,13 @@ New design, tolerance changes, mru_transform changes, pushing (host owns).
 - [ ] Step 4: wait on the check by PID; on timeout kill the launch's process group; no `pgrep -f` wait loops.
 - [ ] Step 4: before running, verify `ros2 pkg prefix asv_sim asv_helm` resolve into the worktree overlay, and note the installed mru_transform commit.
 - [ ] Step 5(a): cite mru_transform#55 as an open issue with its backport on feature/issue-55.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 09:54 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (plan review: approve with changes; the changes are corrections to the run step, not scope)
+**After**: plan
+**Decision**: proceed
+
+Implement with the Plan Review's corrections: the loop check alone (it starts and stops the reduced launch itself), under an unused ROS_DOMAIN_ID and timeout 300; PID wait, explicit process-group kill on timeout, bracketed pgrep only as a last check; pre-run check that asv_sim/asv_helm resolve into the worktree overlay, and record the installed mru_transform commit. The mru_transform#55 backport is now rolker/mru_transform PR 58 (open, not merged), so this run is the pre-#55 baseline.
