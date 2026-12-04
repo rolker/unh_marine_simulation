@@ -357,3 +357,13 @@ Claims match 860c77e: four cherry-picks (2a6ae0c, a30e455, 7aee17e, 84236c2), th
 
 ### False positives
 - none
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 11:05 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner
+**After**: merge
+**Decision**: merge
+
+Owner chose "Merge" for PR 132.
