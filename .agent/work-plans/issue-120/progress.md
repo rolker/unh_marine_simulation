@@ -258,3 +258,13 @@ Rewrap the prose line at asv_sim/README.md:768. S1 (turn-rate item) stays with t
 **Decision**: merge
 
 Owner chose "Merge" for PR 130. Jazzy CI passed at 14ea013; later heads are records only. Turn-rate comparison item: removal handed to the pickerel session on rolling (host decision, owner may veto), to come back by backport.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-04 10:36 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: host (a new part after PR 130's merge; the owner's standing go-ahead for Rolling-port backports, 2026-12-04)
+**After**: plan
+**Decision**: revise
+
+Next part: backport rolling PR 131's turn-rate change (merged as 7fb6c00c): cherry-pick -x 2a6ae0c (code), a30e455 (test), 7aee17e (README), 84236c2 (README wrap); skip 7af530e, 1017bf6, dbe0cea (forward-ports of jazzy's own README commits). Host decision behind it (owner may veto): turn_rate_dps out of --compare, kept in the record.
