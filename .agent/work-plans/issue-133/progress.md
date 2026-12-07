@@ -282,3 +282,13 @@ Round 2. Builds on the Integrated Review at `fa52b00` (round 1 closed, nothing o
 
 ### False positives
 None.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-07 12:40 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner
+**After**: findings
+**Decision**: address
+
+Owner chose "Drop the reference" for the open finding: marine_simulation/scripts/simulator.bash line 34 cites rolker/unh_marine_simulation#133 as the separate work that will make the script unnecessary, but #133 is this move. Fix: keep the sentence, drop the issue number (comment-only). The cold read's three codex points stay deferred to #135. CI at the time: both jobs in progress (run 47871737199).
