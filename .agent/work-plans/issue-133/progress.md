@@ -127,3 +127,21 @@ A sound, minimal move plan whose order (unchanged tests first, then rename) prot
 **Decision**: proceed
 
 Owner chose "Approve, implement": the plan at 8419f4c with the Plan Review's F1-F7 folded in during implementation (lint on new/changed files only, a join-line test, ben_project11#35/#36 references, ben_core_launch.py lines 69/73/166 to ben_project11#39, a script diff in the PR, the SIM_CYCLONEDDS_URI rename, build before test with counted jobs).
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-07 11:34 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Branch**: feature/issue-133 at `b935546`
+
+- `4a6513f` move unchanged: `scripts/start_ben_sim.bash` and `scripts/ben_sim_env.bash` (ben_project11 origin/rolling) copied byte for byte as `marine_simulation/scripts/simulator.bash` and `simulator_env.bash`; test lines 450-819 moved to `test/test_simulator_scripts.py` (BSD header, D213 module docstring, scripts read from the source tree, no PREFIX/fixture); CMakeLists installs both and adds the pytest entry (TIMEOUT 120); package.xml exec_depend `rmw_cyclonedds_cpp`. New tests: CMakeLists installs both names; the printed join line (F2). The unchanged tests passed against the unchanged scripts.
+- `8cc28aa` renames: `ME=simulator`, temp dir `simulator.XXXXXX`, `simulator_env:` messages, `BEN_SIM_CYCLONEDDS_URI` -> `SIM_CYCLONEDDS_URI` (F6), `__ben_sim_uri` -> `__simulator_uri`, join line `$(ros2 pkg prefix marine_simulation)/lib/marine_simulation/simulator_env.bash`, "Keep in step with" and usage comments; tests follow, join-line test now checks `lib/marine_simulation/simulator_env.bash`.
+- `b935546` header "Stopgap" paragraph (three reasons with ben_project11#35, ben_project11#36, rolker/unh_marine_navigation#131, rolker/s57_tools#70; exit condition), ben_core_launch.py warning sentence dropped; README section "Starting the ben sim (stopgap)".
+- F5: diff of each script against its origin/rolling source is only the renames above and the header (46 changed lines in simulator.bash, all renames or header).
+
+Tests (2 workers; nothing built or run under ~/project11/rolling, no simulator launched):
+- `./build.sh --packages-select marine_simulation --parallel-workers 2`: `Summary: 1 package finished`
+- `./test.sh --packages-select marine_simulation --parallel-workers 2` (after the move and again at b935546): `Summary: 1894 tests, 0 errors, 0 failures, 17 skipped`; copyright, flake8, pep257 and the other linters pass.
+- `./test.sh --packages-select marine_simulation --parallel-workers 2 --ctest-args -R test_simulator_scripts`, three runs: Passed in 1.84 s, 1.78 s, 1.81 s.
+
+Left for ben_project11#39 (F4): delete the two scripts, their install line, package.xml comment, README sections and test lines 450-819; change ben_core_launch.py lines 69, 73, 79, 88 and 166 and the `'start_ben_sim.bash' in message` test assertions to `ros2 run marine_simulation simulator.bash`. Merge this PR first.
