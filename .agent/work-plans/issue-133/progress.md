@@ -329,3 +329,23 @@ Since the round-2 pre-push approval the only code change is fc9a66b: the header 
 
 ### Findings
 - [ ] (suggestion) README's join instructions ("same ROS_DOMAIN_ID") do not cover `enable_bridge:=true`, where simulator_launch.py sets ROS_DOMAIN_ID for the bridged side; the same wording is in the carried header, so a note or #135 — `marine_simulation/README.md:27`
+
+## Integrated Review
+**Status**: complete
+**When**: 2026-12-07 12:47 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Dispatch**: resumed (agent ae39e6089b312e75e, resume 2 of 3)
+**Reviews-read**: none
+
+**PR**: #134 at `ac992ed` (GitHub head `707512d`; the local commit after it is progress.md only, not pushed)
+**Sources**: 2 (Local Review @ `707512d` PR-mode, gemini and codex cross-model (covers `ac992ed` via bookkeeping); CI rollup); no human or Copilot review on the PR, no conversation comments
+**Cross-source confirmations**: 0
+**CI**: pending
+
+Round 3. The round-2 open finding is fixed: fc9a66b changes only the header comment at `marine_simulation/scripts/simulator.bash:34`, which now reads "Making it unnecessary is separate work." with no issue number, as the owner chose. The `sources` helper lists the cold read at `fa52b00` (3 findings) as stale, because fc9a66b touched simulator.bash. The Integrated Review at `efeea95` already deferred those 3 findings to rolker/unh_marine_simulation#135, so they are not listed again. The PR-mode review's one suggestion, and the 3 cross-model points it left uncounted, all concern text or code carried over from start_ben_sim.bash. They are tracked on #135 in issuecomment-7490903094. CI on `707512d` (run 47881957614): build-and-test (jazzy) and build-and-test (rolling) are both pending. ci_wait is `never`, so CI is recorded as it stands, not as a pass.
+
+### Findings
+- [x] (suggestion, Local Review @ `707512d`) README's join instructions ("same ROS_DOMAIN_ID") do not cover `enable_bridge:=true`, where simulator_launch.py sets ROS_DOMAIN_ID for the bridged side — `marine_simulation/README.md:27` (deferred: the wording comes from the carried-over script header; tracked on rolker/unh_marine_simulation#135 comment 7490903094)
+
+### False positives
+None.
