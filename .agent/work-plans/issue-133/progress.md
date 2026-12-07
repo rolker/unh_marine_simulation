@@ -313,3 +313,19 @@ Owner chose "Drop the reference" for the open finding: marine_simulation/scripts
 - `./build.sh --packages-select marine_simulation --parallel-workers 2`: 1 package finished
 - `./test.sh --packages-select marine_simulation --parallel-workers 2`: Summary: 1896 tests, 0 errors, 0 failures, 17 skipped
 - Not pushed.
+
+## Local Review
+**Status**: complete
+**When**: 2026-12-07 12:46 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Dispatch**: resumed (agent a5bb5af490cd97046, resume 2 of 3)
+**Verdict**: approved
+
+**PR**: #134 at `707512d`
+**Depth**: Standard (reason: whole-PR classification kept per the fix-round rule, though the change since the last review is one comment line)
+**Must-fix**: 0 | **Suggestions**: 1
+
+Since the round-2 pre-push approval the only code change is fc9a66b: the header of `simulator.bash` line 34 drops the self-reference to #133 ("Making it unnecessary is separate work."), as the owner chose. Comment-only; no executable line changed. The other remaining "133" mentions (test docstring, package.xml comment, README) correctly name this move. No reviews or conversation comments on the PR; CI on 707512d pending (build-and-test jazzy and rolling). Cross-model on the PR: gemini and codex complete. Their must-fix claims (no `#!` in simulator_env.bash; SIGINT ignored on entry) and most suggestions (atomic marker, 127 status, join-line quoting) are carried-over code already tracked in rolker/unh_marine_simulation#135. Three carried-over points not yet in #135, for its owner to add if wanted: signals arriving during `end()` re-enter `on_signal`; a signal during `mktemp -d` can leak the directory; `ros2 pkg prefix marine_simulation` runs twice. Not counted here (owner deferred all carried-over weaknesses).
+
+### Findings
+- [ ] (suggestion) README's join instructions ("same ROS_DOMAIN_ID") do not cover `enable_bridge:=true`, where simulator_launch.py sets ROS_DOMAIN_ID for the bridged side; the same wording is in the carried header, so a note or #135 — `marine_simulation/README.md:27`
