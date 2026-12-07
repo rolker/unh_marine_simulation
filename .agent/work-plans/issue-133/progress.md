@@ -145,3 +145,23 @@ Tests (2 workers; nothing built or run under ~/project11/rolling, no simulator l
 - `./test.sh --packages-select marine_simulation --parallel-workers 2 --ctest-args -R test_simulator_scripts`, three runs: Passed in 1.84 s, 1.78 s, 1.81 s.
 
 Left for ben_project11#39 (F4): delete the two scripts, their install line, package.xml comment, README sections and test lines 450-819; change ben_core_launch.py lines 69, 73, 79, 88 and 166 and the `'start_ben_sim.bash' in message` test assertions to `ros2 run marine_simulation simulator.bash`. Merge this PR first.
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-07 11:40 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Verdict**: approved
+
+**Branch**: feature/issue-133 at `fe8eaaa`
+**Base**: origin/rolling
+**Depth**: Standard (reason: 6 package files, ~790 lines, new executable scripts and tests)
+**Must-fix**: 0 | **Suggestions**: 4
+**Round**: 1 | **Ship**: recommended — no must-fix findings; remaining suggestions can be applied or tracked
+
+Equivalence check (the owner's key question): `diff` of `simulator.bash` against ben_project11 origin/rolling (`028da44`) `scripts/start_ben_sim.bash`, and of `simulator_env.bash` against `scripts/ben_sim_env.bash`, shows only names (`ME`, message prefixes, `SIM_CYCLONEDDS_URI`/`__simulator_uri`, mktemp template, join-line package and path) and header comments. The CycloneDDS URI, package checks, RMW/discovery settings, traps, marker, wait loop, exit codes and `exec ros2 launch marine_simulation simulator_launch.py "$@"` are byte-identical. Both 100755, installed by `install(PROGRAMS ... lib/${PROJECT_NAME})` as in ben_project11; no name clash. Adversarial pass: every original test assertion kept, 36 tests pass. Cross-model: gemini and codex complete; their two must-fix claims each (no shebang in simulator_env.bash, non-atomic marker write, `ros2 run` not forwarding a PID-targeted HUP) describe the original scripts' behaviour carried unchanged, so they are out of scope for a move and listed below as a follow-up suggestion.
+
+### Findings
+- [ ] (suggestion) No test checks the launch command line or `"$@"` forwarding (stub's `launch)` branch ignores its arguments); "same arguments" rests on the diff only — `marine_simulation/test/test_simulator_scripts.py:225`
+- [ ] (suggestion) README's HUP-forwarding and exit-2 claims hold for the script, not the `ros2 run` entry (ros2 run forwards only INT/TERM and resolves the package first); scope the wording — `marine_simulation/README.md:19`
+- [ ] (suggestion) `.agents/README.md` scripts/test listing does not name simulator.bash, simulator_env.bash or test_simulator_scripts.py — `.agents/README.md:58`
+- [ ] (suggestion) Follow-up only, not this move (pre-existing in the originals, cross-model): simulator_env.bash has no shebang though installed executable; marker write is not atomic; a pending TERM can be downgraded by a later INT; join line interpolates the prefix unquoted-safe; signal tests lack process cleanup on failure — `marine_simulation/scripts/simulator.bash:141`
