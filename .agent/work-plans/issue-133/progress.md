@@ -242,3 +242,20 @@ None open.
 
 ### False positives
 - (Local Review cross-model, round 2) Gemini's CMake-regex point — moot: CMakeLists.txt has a single `install(PROGRAMS` block.
+
+## Local Review
+**Status**: complete
+**When**: 2026-12-07 11:54 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Verdict**: approved
+
+**PR**: #134 at `fa52b00`
+**Depth**: Deep (reason: cold read, cross-model only: codex, per handoff)
+**Must-fix**: 0 | **Suggestions**: 3
+
+Codex raised 3 findings (2 as must-fix). All three are in executable lines carried over unchanged from ben_project11's start_ben_sim.bash (checked against origin/rolling), so per the move's scope they are downgraded to suggestions for rolker/unh_marine_simulation#135, not blockers.
+
+### Findings
+- [ ] (suggestion) Inherited: a caller that starts `ros2 run` in the background from a non-interactive shell leaves SIGINT ignored on entry, so bash cannot trap INT and an INT to `ros2 run` leaves the sim running; tests reset SIGINT first. Not yet listed in #135 — `marine_simulation/scripts/simulator.bash:148`
+- [ ] (suggestion) Inherited, already in #135: printed join line puts the resolved prefix unescaped inside double quotes (use printf %q) — `marine_simulation/scripts/simulator.bash:189`
+- [ ] (suggestion) Inherited: recovery wait treats any 127 as "status unavailable", so a launch that really exits 127 during a signal is reported with the signal status. Not yet listed in #135 — `marine_simulation/scripts/simulator.bash:225`
