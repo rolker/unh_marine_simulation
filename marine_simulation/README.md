@@ -16,13 +16,15 @@ From a shell with the Rolling chain sourced:
 ros2 run marine_simulation simulator.bash [launch arguments]
 ```
 
-It checks that `rmw_cyclonedds_cpp` and `marine_simulation` are installed (exit 2
+The script checks that `rmw_cyclonedds_cpp` and `marine_simulation` are installed (exit 2
 otherwise), puts the sim on `rmw_cyclonedds_cpp` on this machine's loopback interface only
 (`CYCLONEDDS_URI` with `lo` and `ParticipantIndex none`, discovery range `SUBNET`, no static
 peers, naming each inherited value it replaces), prints the domain and the join line, and runs
 `ros2 launch marine_simulation simulator_launch.py "$@"`, forwarding INT, TERM and HUP (as
-TERM) and exiting with the launch's status. Other shells on this machine (a separately
-started CAMP, the ros2 CLI, rviz) join with the same `ROS_DOMAIN_ID` and
+TERM) and exiting with the launch's status. Started through `ros2 run`, only INT and TERM
+reach it (`ros2 run` forwards no HUP), and a missing `marine_simulation` fails in `ros2 run`
+itself before the script starts. Other shells on this machine (a separately started CAMP,
+the ros2 CLI, rviz) join with the same `ROS_DOMAIN_ID` and
 
 ```bash
 source "$(ros2 pkg prefix marine_simulation)/lib/marine_simulation/simulator_env.bash"
