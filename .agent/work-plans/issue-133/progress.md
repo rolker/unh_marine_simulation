@@ -292,3 +292,24 @@ None.
 **Decision**: address
 
 Owner chose "Drop the reference" for the open finding: marine_simulation/scripts/simulator.bash line 34 cites rolker/unh_marine_simulation#133 as the separate work that will make the script unnecessary, but #133 is this move. Fix: keep the sentence, drop the issue number (comment-only). The cold read's three codex points stay deferred to #135. CI at the time: both jobs in progress (run 47871737199).
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-07 12:42 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Dispatch**: resumed (agent abaed8924534c24d1, resume 1 of 3)
+
+**PR**: #134 at `fc9a66b`
+**Addressed**: Integrated Review at `efeea95` (2026-12-07 11:55 -05:00)
+**Commits**: fc9a66b
+
+### Actions
+- [x] Dropped the self-reference: the header now reads "# Making it unnecessary is separate work." (owner: drop the reference; comment-only, no executable line touched) — `marine_simulation/scripts/simulator.bash:34` (fc9a66b). README.md and simulator_env.bash checked: no such reference.
+- [x] SIGINT ignored on entry — `marine_simulation/scripts/simulator.bash:148` (deferred: carried over unchanged; owner keeps it for rolker/unh_marine_simulation#135)
+- [x] Join line prefix unescaped — `marine_simulation/scripts/simulator.bash:189` (deferred: carried over unchanged; owner keeps it for rolker/unh_marine_simulation#135)
+- [x] Any 127 treated as status unavailable — `marine_simulation/scripts/simulator.bash:225` (deferred: carried over unchanged; owner keeps it for rolker/unh_marine_simulation#135)
+
+### Checks
+- `./build.sh --packages-select marine_simulation --parallel-workers 2`: 1 package finished
+- `./test.sh --packages-select marine_simulation --parallel-workers 2`: Summary: 1896 tests, 0 errors, 0 failures, 17 skipped
+- Not pushed.
