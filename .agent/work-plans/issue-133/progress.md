@@ -213,3 +213,13 @@ Round-1 suggestions 1-3 are addressed. dbd0eec: the stub records the launch argu
 
 ### Findings
 - [ ] No issues found. LGTM.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-07 11:51 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner
+**After**: publish
+**Decision**: publish
+
+The owner's answer at the round-1 publish checkpoint was "Fix F1-F3, publish". F1-F3 are fixed (060b71d) and the round-2 pre-push review (1e7f29a) approved with no findings, so this records that answer's publish half.
