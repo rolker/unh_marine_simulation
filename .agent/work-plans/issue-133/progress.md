@@ -165,3 +165,13 @@ Equivalence check (the owner's key question): `diff` of `simulator.bash` against
 - [ ] (suggestion) README's HUP-forwarding and exit-2 claims hold for the script, not the `ros2 run` entry (ros2 run forwards only INT/TERM and resolves the package first); scope the wording — `marine_simulation/README.md:19`
 - [ ] (suggestion) `.agents/README.md` scripts/test listing does not name simulator.bash, simulator_env.bash or test_simulator_scripts.py — `.agents/README.md:58`
 - [ ] (suggestion) Follow-up only, not this move (pre-existing in the originals, cross-model): simulator_env.bash has no shebang though installed executable; marker write is not atomic; a pending TERM can be downgraded by a later INT; join line interpolates the prefix unquoted-safe; signal tests lack process cleanup on failure — `marine_simulation/scripts/simulator.bash:141`
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-07 11:42 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner
+**After**: publish
+**Decision**: address
+
+Owner chose "Fix F1-F3, publish": address suggestions 1-3 of the round-1 Local Review (Pre-Push) (a test of the launched command and argument pass-through; README wording that ros2 run forwards only INT/TERM and fails itself when marine_simulation is missing; list the new scripts and test in .agents/README.md). Suggestion 4 (carried-over weaknesses of the originals) is deferred to one follow-up issue, not fixed here, to keep the move unchanged.
