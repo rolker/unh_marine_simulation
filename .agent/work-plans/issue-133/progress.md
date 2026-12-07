@@ -64,3 +64,11 @@ issue: 133
 **Decision**: proceed
 
 Owner chose "Accept, plan next" for the four Actions (F1 unchanged move then rename, F2 stopgap header and README, F3 separate ben_project11 issue and PR merged after this one, F4 nothing built or run under ~/project11/rolling). He also chose to open the ben_project11 companion issue now.
+
+## Plan Authored
+**Status**: complete
+**When**: 2026-12-07 11:45 -05:00
+**By**: Claude Code Agent (claude-sonnet-5-5)
+**Plan**: `.agent/work-plans/issue-133/plan.md` at `8419f4c`
+
+Seven steps: byte-for-byte copy of the scripts and their tests, wire CMake/package.xml and run the unchanged tests, then rename inside, write the stopgap header and README, verify with build.sh/test.sh at explicit job counts, and hand off the ben_project11#39 removal list. Nothing under ~/project11/rolling is touched. Open: renaming BEN_SIM_CYCLONEDDS_URI; test path convention (source tree).
