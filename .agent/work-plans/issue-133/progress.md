@@ -54,3 +54,13 @@ issue: 133
 - [ ] Write the header's stopgap paragraph with the three reasons from the issue (Fast DDS Nav2 stall, ben_project11#35 and unh_marine_navigation#131; rmw_zenoh 0.14.2 chart grids, s57_tools#70; Cyclone loopback results) and the exit condition (remove when the sim runs reliably on every middleware), and add the same note to the package README.
 - [ ] Hand off a note for the owner to open the ben_project11 issue and PR (script and test removal, README, CMake, package.xml, and the ben_core_launch.py warning text), to merge after this PR.
 - [ ] Do not build or run anything under ~/project11/rolling during this work; test with the worktree's test.sh and a stub ros2 only.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-07 11:23 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner
+**After**: issue-actions
+**Decision**: proceed
+
+Owner chose "Accept, plan next" for the four Actions (F1 unchanged move then rename, F2 stopgap header and README, F3 separate ben_project11 issue and PR merged after this one, F4 nothing built or run under ~/project11/rolling). He also chose to open the ben_project11 companion issue now.
