@@ -5,7 +5,46 @@ covers the **demo boats** (Ocean Discovery Day, issues #87 and #88): several
 simulated boats at once, each driven by its own gamepad; with `--nav` (`enable_nav`) each also
 runs the navigation stack, off unless asked for.
 The older launch files (`sim_robot_launch.py`, `simulator_launch.py`, ...) are
-described in the repository's `.agents/README.md`.
+described in the repository's `.agents/README.md`; the script that starts
+`simulator_launch.py` is the next section.
+
+## Starting the ben sim (stopgap)
+
+From a shell with the Rolling chain sourced:
+
+```bash
+ros2 run marine_simulation simulator.bash [launch arguments]
+```
+
+It checks that `rmw_cyclonedds_cpp` and `marine_simulation` are installed (exit 2
+otherwise), puts the sim on `rmw_cyclonedds_cpp` on this machine's loopback interface only
+(`CYCLONEDDS_URI` with `lo` and `ParticipantIndex none`, discovery range `SUBNET`, no static
+peers, naming each inherited value it replaces), prints the domain and the join line, and runs
+`ros2 launch marine_simulation simulator_launch.py "$@"`, forwarding INT, TERM and HUP (as
+TERM) and exiting with the launch's status. Other shells on this machine (a separately
+started CAMP, the ros2 CLI, rviz) join with the same `ROS_DOMAIN_ID` and
+
+```bash
+source "$(ros2 pkg prefix marine_simulation)/lib/marine_simulation/simulator_env.bash"
+```
+
+A shell left on Fast DDS sees nothing. The header of `scripts/simulator.bash` has the
+details and its known limits.
+
+**A crutch, not the design.** The script stays only until the sim runs reliably on every
+middleware, if that is practical; then it and `simulator_env.bash` are removed. It works
+around:
+
+- Fast DDS (the default): Nav2 bringup stalls with separate processes, 0 of 10 bringups
+  (ben_project11#35); a plain `ros2 launch` on 2026-12-07 hit it, the BT navigator aborting
+  on activation (rolker/unh_marine_navigation#131) and leaving the boat uncommandable.
+- rmw_zenoh 0.14.2 defaults: large chart grids are lost under load (rolker/s57_tools#70).
+- Cyclone, loopback only, works: 30 of 30 bringups (ben_project11#35), 10 of 10 line runs
+  (ben_project11#36).
+
+Running `ros2 launch marine_simulation simulator_launch.py` directly is the opt-out: it uses
+whatever RMW the shell has. The script moved here from ben_project11 (`start_ben_sim.bash`,
+`ben_sim_env.bash`) in issue 133.
 
 ## Whole demo display
 

@@ -21,6 +21,7 @@
 #   - stops the ros2 daemon, so a daemon started under another RMW does not
 #     answer `ros2 node list` and friends.
 # Nothing is added to ~/.bashrc: each shell opts in.
+# A stopgap, as simulator.bash is: its header says why and when it goes.
 
 if ! (return 0 2>/dev/null); then
   echo "simulator_env.bash: source this file, do not run it:" >&2

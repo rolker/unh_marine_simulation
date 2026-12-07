@@ -19,11 +19,19 @@
 #      launch, through a marker file: 130 for INT, or 143 when the TERM
 #      it is forwarded as ends the job first; 143 for TERM and HUP.
 #
-# Why Cyclone: on Fast DDS Nav2 bringup stalls (ben_project11#35); on
-# rmw_zenoh 0.14.2's default config the chart grids (87 to 251 MB) are lost
-# when the machine is loaded, and the costmaps never become current
-# (ben_project11#36, rolker/s57_tools#70). On Cyclone every grid arrived in
-# every run of #36.
+# Stopgap: this script is a crutch until the sim runs reliably on every
+# middleware, if that is practical; remove it then (and simulator_env.bash
+# with it). It works around:
+# - Fast DDS (the default): Nav2 bringup stalls with separate processes,
+#   0 of 10 bringups (ben_project11#35); a plain `ros2 launch` on 2026-12-07
+#   hit it, the BT navigator aborting on activation
+#   (rolker/unh_marine_navigation#131), leaving the boat uncommandable.
+# - rmw_zenoh 0.14.2 defaults: the chart grids (87 to 251 MB) are lost when
+#   the machine is loaded, and the costmaps never become current
+#   (ben_project11#36, rolker/s57_tools#70).
+# - Cyclone, loopback only, works: 30 of 30 bringups (ben_project11#35),
+#   10 of 10 line runs, every grid arriving (ben_project11#36).
+# Making it unnecessary is separate work (rolker/unh_marine_simulation#133).
 #
 # The configuration (SIM_CYCLONEDDS_URI):
 # - <NetworkInterface name="lo" multicast="true"/>: the sim is local to
@@ -52,9 +60,7 @@
 #
 # Running `ros2 launch marine_simulation simulator_launch.py` directly is the
 # opt-out: whatever RMW the shell has (Fast DDS by default, where Nav2
-# bringup stalls). ben_core_launch.py warns when the sim is not on Cyclone,
-# or is on Cyclone without a CYCLONEDDS_URI naming lo (it then goes out on
-# the LAN).
+# bringup stalls).
 #
 # Other shells (a separately started CAMP, ros2 CLI, rviz) join the sim with
 #   source "$(ros2 pkg prefix marine_simulation)/lib/marine_simulation/simulator_env.bash"
