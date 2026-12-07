@@ -223,3 +223,22 @@ Round-1 suggestions 1-3 are addressed. dbd0eec: the stub records the launch argu
 **Decision**: publish
 
 The owner's answer at the round-1 publish checkpoint was "Fix F1-F3, publish". F1-F3 are fixed (060b71d) and the round-2 pre-push review (1e7f29a) approved with no findings, so this records that answer's publish half.
+
+## Integrated Review
+**Status**: complete
+**When**: 2026-12-07 11:52 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Reviews-read**: none
+
+**PR**: #134 at `fa52b00`
+**Sources**: 3 (Local Review (Pre-Push) @ `fe8eaaa` round 1, Local Review (Pre-Push) @ `060b71d` round 2 (covers `fa52b00` via bookkeeping), CI rollup); no human or Copilot review on the PR, no conversation comments
+**Cross-source confirmations**: 0
+**CI**: pending
+
+Round 1's suggestions 1-3 were fixed (dbd0eec, 0ca7e7a, 8cd13b8, 36b0187) and round 2 approved them with no findings; round 1's suggestion 4 (carried-over weaknesses of the original scripts) was deferred by the owner and is tracked as rolker/unh_marine_simulation#135, not open work here. The `sources` helper returns no open local findings at this head and no GitHub comments. CI at `fa52b00`: build-and-test (jazzy) and build-and-test (rolling) both pending (run 47871737199); ci_wait is `never`, so this is recorded as read, not as a pass.
+
+### Findings
+None open.
+
+### False positives
+- (Local Review cross-model, round 2) Gemini's CMake-regex point — moot: CMakeLists.txt has a single `install(PROGRAMS` block.
