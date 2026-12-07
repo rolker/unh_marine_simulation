@@ -41,6 +41,8 @@
   <exec_depend>rclcpp_components</exec_depend>
   <!-- fastdds, the discovery server tool (issue 116) -->
   <exec_depend>fastrtps</exec_depend>
+  <!-- the middleware scripts/simulator.bash runs the sim on (issue 133) -->
+  <exec_depend>rmw_cyclonedds_cpp</exec_depend>
   <exec_depend>marine_nav_interfaces</exec_depend>
   <exec_depend>tf2_ros_py</exec_depend>
   <exec_depend>launch_manager_proto</exec_depend>

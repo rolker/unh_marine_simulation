@@ -29,6 +29,8 @@ install(PROGRAMS
   scripts/place_windows.py
   scripts/run_demo.sh
   scripts/publish_survey_area.py
+  scripts/simulator.bash
+  scripts/simulator_env.bash
   DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
@@ -65,6 +67,8 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_demo_costmap test/test_demo_costmap.py)
   ament_add_pytest_test(test_demo_cube test/test_demo_cube.py)
   ament_add_pytest_test(test_install_demo_shortcut test/test_install_demo_shortcut.py)
+  # the signal tests wait up to 10 s each: the default 60 s CTest timeout may be short
+  ament_add_pytest_test(test_simulator_scripts test/test_simulator_scripts.py TIMEOUT 120)
 endif()
 
 ament_package()
