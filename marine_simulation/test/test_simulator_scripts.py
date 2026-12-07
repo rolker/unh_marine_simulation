@@ -93,7 +93,7 @@ def test_script_is_installed_by_cmake(name):
     assert any(f'scripts/{name}' in block.split() for block in blocks), name
 
 
-def test_ben_sim_env_refuses_to_run_unsourced():
+def test_simulator_env_refuses_to_run_unsourced():
     path = SCRIPTS_DIR / 'simulator_env.bash'
     result = subprocess.run(['bash', str(path)], capture_output=True, text=True)
     assert result.returncode == 1
@@ -119,7 +119,7 @@ def test_sim_uri_keeps_cyclone_on_loopback_without_a_participant_cap():
     assert domain.find('Discovery/ParticipantIndex').text == 'none'
 
 
-def test_ben_sim_env_stops_the_ros2_daemon(tmp_path):
+def test_simulator_env_stops_the_ros2_daemon(tmp_path):
     path = SCRIPTS_DIR / 'simulator_env.bash'
     stub = tmp_path / 'ros2'
     stub.write_text(f'#!/bin/sh\necho "$*" >> "{tmp_path}/calls"\n')
@@ -130,7 +130,7 @@ def test_ben_sim_env_stops_the_ros2_daemon(tmp_path):
     assert (tmp_path / 'calls').read_text().splitlines() == ['daemon stop']
 
 
-def test_ben_sim_env_sets_the_rmw_when_sourced(tmp_path):
+def test_simulator_env_sets_the_rmw_when_sourced(tmp_path):
     path = SCRIPTS_DIR / 'simulator_env.bash'
     # A stub ros2 first on PATH: the daemon stop must not reach a real daemon.
     stub = tmp_path / 'ros2'
@@ -145,7 +145,8 @@ def test_ben_sim_env_sets_the_rmw_when_sourced(tmp_path):
     assert 'rmw=rmw_cyclonedds_cpp' in result.stdout
     assert f'uri={SIM_URI}' in result.stdout
     assert 'replacing inherited CYCLONEDDS_URI=/stub/uri.xml' in result.stderr
-    assert 'replacing inherited RMW_IMPLEMENTATION=rmw_fastrtps_cpp' in result.stderr
+    assert ('simulator_env: replacing inherited RMW_IMPLEMENTATION=rmw_fastrtps_cpp'
+            in result.stderr)
 
 
 # Inherited discovery settings: rmw_cyclonedds_cpp applies them before
@@ -185,8 +186,8 @@ def assert_discovery_named(stderr, discovery_range, peers, named_range, named_pe
 
 
 @pytest.mark.parametrize('discovery_range, peers, named_range, named_peers', DISCOVERY_CASES)
-def test_ben_sim_env_sets_the_discovery_range(tmp_path, discovery_range, peers,
-                                              named_range, named_peers):
+def test_simulator_env_sets_the_discovery_range(tmp_path, discovery_range, peers,
+                                                named_range, named_peers):
     path = SCRIPTS_DIR / 'simulator_env.bash'
     stub = tmp_path / 'ros2'
     stub.write_text('#!/bin/sh\nexit 0\n')
@@ -203,9 +204,9 @@ def test_ben_sim_env_sets_the_discovery_range(tmp_path, discovery_range, peers,
     assert_discovery_named(result.stderr, discovery_range, peers, named_range, named_peers)
 
 
-# start_ben_sim.bash against a stub ros2 on PATH (ben_project11#35, #36): no
-# ROS process starts. The stub launch records its environment and its
-# ignored signals.
+# simulator.bash against a stub ros2 on PATH (ben_project11#35,
+# ben_project11#36): no ROS process starts. The stub launch records its
+# environment and its ignored signals.
 
 STUB_ROS2 = """#!/bin/bash
 case "$1" in
@@ -258,7 +259,7 @@ def stub_environment(tmp_path, **extra):
     return environment
 
 
-def start_ben_sim(environment):
+def start_simulator(environment):
     # SIGINT and SIGQUIT at their defaults, whatever the test runner set.
     def defaults():
         signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -270,7 +271,7 @@ def start_ben_sim(environment):
 
 
 def temp_dirs_left(tmp_path):
-    # What start_ben_sim.bash left of its marker directory: nothing, on every exit.
+    # What simulator.bash left of its marker directory: nothing, on every exit.
     return sorted(p.name for p in (tmp_path / 'tmpdir').iterdir())
 
 
@@ -283,8 +284,8 @@ def wait_for(path, timeout=10.0):
 
 
 @pytest.mark.parametrize('package', ['rmw_cyclonedds_cpp', 'marine_simulation'])
-def test_start_ben_sim_needs_its_packages(tmp_path, package):
-    process = start_ben_sim(stub_environment(tmp_path, STUB_MISSING=package))
+def test_simulator_needs_its_packages(tmp_path, package):
+    process = start_simulator(stub_environment(tmp_path, STUB_MISSING=package))
     _, stderr = process.communicate(timeout=30)
     assert process.returncode == 2, stderr
     assert f'package {package} not found' in stderr
@@ -293,30 +294,30 @@ def test_start_ben_sim_needs_its_packages(tmp_path, package):
 
 
 @pytest.mark.parametrize('inherited', [None, '/stub/uri.xml'])
-def test_start_ben_sim_runs_the_launch_on_cyclone(tmp_path, inherited):
+def test_simulator_runs_the_launch_on_cyclone(tmp_path, inherited):
     extra = {'RMW_IMPLEMENTATION': 'rmw_fastrtps_cpp'}
     if inherited:
         extra['CYCLONEDDS_URI'] = inherited
-    process = start_ben_sim(stub_environment(tmp_path, **extra))
+    process = start_simulator(stub_environment(tmp_path, **extra))
     stdout, stderr = process.communicate(timeout=30)
     assert process.returncode == 0, stdout + stderr
     lines = (tmp_path / 'launch_env').read_text().splitlines()
     assert lines == ['rmw=rmw_cyclonedds_cpp', f'uri={SIM_URI}',
                      'range=SUBNET', 'peers=unset']
-    assert 'RMW_IMPLEMENTATION=rmw_cyclonedds_cpp (was rmw_fastrtps_cpp)' in stdout
+    assert 'simulator: RMW_IMPLEMENTATION=rmw_cyclonedds_cpp (was rmw_fastrtps_cpp)' in stdout
     # The stub answers `ros2 pkg prefix` with $STUB_DIR/prefix.
     join = (f'other shells join with: source '
-            f'"{tmp_path}/prefix/lib/ben_project11/ben_sim_env.bash"')
+            f'"{tmp_path}/prefix/lib/marine_simulation/simulator_env.bash"')
     assert join in stdout, stdout
     assert ('replacing inherited CYCLONEDDS_URI' in stderr) == bool(inherited)
     assert temp_dirs_left(tmp_path) == []
 
 
 @pytest.mark.parametrize('discovery_range, peers, named_range, named_peers', DISCOVERY_CASES)
-def test_start_ben_sim_sets_the_discovery_range(tmp_path, discovery_range, peers,
-                                                named_range, named_peers):
+def test_simulator_sets_the_discovery_range(tmp_path, discovery_range, peers,
+                                            named_range, named_peers):
     environment = discovery_environment(stub_environment(tmp_path), discovery_range, peers)
-    process = start_ben_sim(environment)
+    process = start_simulator(environment)
     stdout, stderr = process.communicate(timeout=30)
     assert process.returncode == 0, stdout + stderr
     lines = (tmp_path / 'launch_env').read_text().splitlines()
@@ -324,16 +325,16 @@ def test_start_ben_sim_sets_the_discovery_range(tmp_path, discovery_range, peers
     assert_discovery_named(stderr, discovery_range, peers, named_range, named_peers)
 
 
-def test_start_ben_sim_returns_the_launch_status(tmp_path):
-    process = start_ben_sim(stub_environment(tmp_path, STUB_LAUNCH_STATUS='5'))
+def test_simulator_returns_the_launch_status(tmp_path):
+    process = start_simulator(stub_environment(tmp_path, STUB_LAUNCH_STATUS='5'))
     _, stderr = process.communicate(timeout=30)
     assert process.returncode == 5, stderr
 
 
 @pytest.mark.parametrize('signum, forwarded', [
     (signal.SIGINT, 'INT'), (signal.SIGTERM, 'TERM'), (signal.SIGHUP, 'TERM')])
-def test_start_ben_sim_forwards_signals_to_the_launch(tmp_path, signum, forwarded):
-    process = start_ben_sim(stub_environment(tmp_path, STUB_LAUNCH_WAITS='1'))
+def test_simulator_forwards_signals_to_the_launch(tmp_path, signum, forwarded):
+    process = start_simulator(stub_environment(tmp_path, STUB_LAUNCH_WAITS='1'))
     wait_for(tmp_path / 'launch_ready')
     process.send_signal(signum)
     _, stderr = process.communicate(timeout=20)
@@ -344,8 +345,8 @@ def test_start_ben_sim_forwards_signals_to_the_launch(tmp_path, signum, forwarde
 
 @pytest.mark.parametrize('signum, status', [
     (signal.SIGINT, 130), (signal.SIGTERM, 143), (signal.SIGHUP, 129)])
-def test_start_ben_sim_ends_on_a_signal_before_the_launch(tmp_path, signum, status):
-    process = start_ben_sim(stub_environment(tmp_path, STUB_PKG_WAITS='1'))
+def test_simulator_ends_on_a_signal_before_the_launch(tmp_path, signum, status):
+    process = start_simulator(stub_environment(tmp_path, STUB_PKG_WAITS='1'))
     wait_for(tmp_path / 'pkg_ready')
     process.send_signal(signum)
     # bash takes the signal now and runs its trap once the package check
@@ -367,7 +368,7 @@ def script_functions():
                    for name in SIGNAL_FUNCTIONS)
 
 
-def test_start_ben_sim_forwards_int_as_term_until_the_job_execs(tmp_path):
+def test_simulator_forwards_int_as_term_until_the_job_execs(tmp_path):
     # While the job is still the script's bash (a subshell, the same command
     # line), INT goes as TERM; once it has exec'ed, INT goes as INT. kill only
     # records here; both jobs are then killed.
@@ -425,8 +426,8 @@ def launch_block_with_a_held_signal(tmp_path, received):
 # A held INT is forwarded as TERM to the job's bash, which can end it (143)
 # between its trap reset and its marker check.
 @pytest.mark.parametrize('received, statuses', [('INT', {'130', '143'}), ('TERM', {'143'})])
-def test_start_ben_sim_ends_the_job_on_a_signal_held_during_the_start(tmp_path, received,
-                                                                      statuses):
+def test_simulator_ends_the_job_on_a_signal_held_during_the_start(tmp_path, received,
+                                                                  statuses):
     fields = launch_block_with_a_held_signal(tmp_path, received)
     assert fields['pending'] == received
     assert (tmp_path / 'signal_dir' / 'signal').read_text().strip() == received
@@ -449,8 +450,8 @@ def ignored_signals(path):
             if mask & (1 << (signum - 1))}
 
 
-def test_start_ben_sim_launch_keeps_int_and_quit(tmp_path):
-    process = start_ben_sim(stub_environment(tmp_path))
+def test_simulator_launch_keeps_int_and_quit(tmp_path):
+    process = start_simulator(stub_environment(tmp_path))
     stdout, stderr = process.communicate(timeout=30)
     assert process.returncode == 0, stdout + stderr
     assert ignored_signals(tmp_path / 'launch_sigign') == set()

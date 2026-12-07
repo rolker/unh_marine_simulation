@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Start the ben standalone sim on rmw_cyclonedds_cpp.
 #
-#   ros2 run ben_project11 start_ben_sim.bash [launch arguments]
+#   ros2 run marine_simulation simulator.bash [launch arguments]
 #
 # Run it from a shell with the Rolling chain sourced. It:
 #   1. checks that rmw_cyclonedds_cpp and marine_simulation are installed
 #      (exit 2);
 #   2. exports RMW_IMPLEMENTATION=rmw_cyclonedds_cpp,
-#      CYCLONEDDS_URI=$BEN_SIM_CYCLONEDDS_URI (below) and
+#      CYCLONEDDS_URI=$SIM_CYCLONEDDS_URI (below) and
 #      ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET, and unsets ROS_STATIC_PEERS,
 #      naming each inherited value it replaces or drops;
 #   3. prints the domain and the line other shells source to join;
@@ -25,7 +25,7 @@
 # (ben_project11#36, rolker/s57_tools#70). On Cyclone every grid arrived in
 # every run of #36.
 #
-# The configuration (BEN_SIM_CYCLONEDDS_URI):
+# The configuration (SIM_CYCLONEDDS_URI):
 # - <NetworkInterface name="lo" multicast="true"/>: the sim is local to
 #   this machine. Cyclone uses only the loopback interface, so nothing,
 #   the chart grids included, goes out on the LAN, and no other host sees
@@ -57,7 +57,7 @@
 # the LAN).
 #
 # Other shells (a separately started CAMP, ros2 CLI, rviz) join the sim with
-#   source "$(ros2 pkg prefix ben_project11)/lib/ben_project11/ben_sim_env.bash"
+#   source "$(ros2 pkg prefix marine_simulation)/lib/marine_simulation/simulator_env.bash"
 # and the same ROS_DOMAIN_ID. A shell left on Fast DDS sees nothing.
 #
 # Known limits:
@@ -79,10 +79,10 @@
 
 set -u
 
-ME=start_ben_sim
+ME=simulator
 RMW=rmw_cyclonedds_cpp
-# Keep in step with ben_sim_env.bash.
-BEN_SIM_CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo" multicast="true"/></Interfaces></General><Discovery><ParticipantIndex>none</ParticipantIndex></Discovery></Domain></CycloneDDS>'
+# Keep in step with simulator_env.bash.
+SIM_CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo" multicast="true"/></Interfaces></General><Discovery><ParticipantIndex>none</ParticipantIndex></Discovery></Domain></CycloneDDS>'
 
 say() { echo "$ME: $*"; }
 err() { echo "$ME: $*" >&2; }
@@ -142,7 +142,7 @@ on_signal() {   # $1: the signal to forward (INT or TERM); $2: the exit status b
 trap 'on_signal INT 130' INT
 trap 'on_signal TERM 143' TERM
 trap 'on_signal TERM 129' HUP
-signal_dir=$(mktemp -d "${TMPDIR:-/tmp}/start_ben_sim.XXXXXX") || {
+signal_dir=$(mktemp -d "${TMPDIR:-/tmp}/simulator.XXXXXX") || {
   err "cannot create a temporary directory"
   exit 2
 }
@@ -163,12 +163,12 @@ if [ -n "$previous_rmw" ] && [ "$previous_rmw" != "$RMW" ]; then
 else
   say "RMW_IMPLEMENTATION=$RMW"
 fi
-if [ -n "${CYCLONEDDS_URI+x}" ] && [ "$CYCLONEDDS_URI" != "$BEN_SIM_CYCLONEDDS_URI" ]; then
+if [ -n "${CYCLONEDDS_URI+x}" ] && [ "$CYCLONEDDS_URI" != "$SIM_CYCLONEDDS_URI" ]; then
   err "replacing inherited CYCLONEDDS_URI=$CYCLONEDDS_URI"
 fi
-export CYCLONEDDS_URI="$BEN_SIM_CYCLONEDDS_URI"
+export CYCLONEDDS_URI="$SIM_CYCLONEDDS_URI"
 # Discovery range and static peers (see the header). Keep in step with
-# ben_sim_env.bash.
+# simulator_env.bash.
 if [ -n "${ROS_AUTOMATIC_DISCOVERY_RANGE:-}" ] && [ "$ROS_AUTOMATIC_DISCOVERY_RANGE" != SUBNET ]; then
   err "replacing inherited ROS_AUTOMATIC_DISCOVERY_RANGE=$ROS_AUTOMATIC_DISCOVERY_RANGE"
 fi
@@ -180,7 +180,7 @@ unset ROS_STATIC_PEERS
 
 # 3. Domain, and how other shells join
 say "ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0 (unset)}"
-say "other shells join with: source \"$(ros2 pkg prefix ben_project11)/lib/ben_project11/ben_sim_env.bash\""
+say "other shells join with: source \"$(ros2 pkg prefix marine_simulation)/lib/marine_simulation/simulator_env.bash\""
 
 # 4. The sim, in the background, with signals forwarded (see on_signal).
 # A non-interactive bash starts `&` jobs with INT and QUIT ignored, and an
