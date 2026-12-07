@@ -349,3 +349,13 @@ Round 3. The round-2 open finding is fixed: fc9a66b changes only the header comm
 
 ### False positives
 None.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-07 12:54 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner
+**After**: merge
+**Decision**: merge
+
+Owner chose "Merge now". CI at the time: run 47871737199 on fa52b00 had Jazzy pass and Rolling fail one test outside this PR (asv_sim test_tide_integration.test_altitude_varies_with_tide, "Altitude range 0.333m is too small", timing-sensitive per #122); run 47881957614 on 707512d still in progress on both distros. project11 ci_wait=never.
