@@ -72,3 +72,48 @@ Owner chose "Accept, plan next" for the four Actions (F1 unchanged move then ren
 **Plan**: `.agent/work-plans/issue-133/plan.md` at `8419f4c`
 
 Seven steps: byte-for-byte copy of the scripts and their tests, wire CMake/package.xml and run the unchanged tests, then rename inside, write the stopgap header and README, verify with build.sh/test.sh at explicit job counts, and hand off the ben_project11#39 removal list. Nothing under ~/project11/rolling is touched. Open: renaming BEN_SIM_CYCLONEDDS_URI; test path convention (source tree).
+
+## Plan Review
+**Status**: complete
+**When**: 2026-12-07 11:26 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Verdict**: ready
+
+**Issue**: #133 — Move the sim start script into marine_simulation as simulator.bash (a stopgap until the sim runs on every middleware)
+**Plan**: `.agent/work-plans/issue-133/plan.md` at `8419f4c`
+**Branch**: `feature/issue-133`
+
+### Evaluation
+
+| Dimension | Verdict | Notes |
+|---|---|---|
+| Scope | Good | Two scripts, one test file, CMakeLists, package.xml, README in one package. One PR. |
+| Issue alignment | Good | Covers all four "Done when" items for this repository (ben_project11 removal is ben_project11#39) and all four accepted Issue Review actions: unchanged move then rename (steps 1-4), stopgap header and README (step 5), hand-off (step 7), nothing under ~/project11/rolling (Context, step 6). Serves: "Ben sim on Rolling first (owner's goal 1); the 4-boat multi-agent sim can reuse the script later. Project goals/design document: none consulted." No project goals document, so not flagged. |
+| File targeting | Good | Checked against the sources at ben_project11 origin/rolling: the script section is lines 450-819 of test_launch_and_config.py; the RMW-warning tests start at 820 and stay. Test path convention matches this package (`test_install_demo_shortcut.py` reads `parents[1] / 'scripts'`). |
+| Consequences | Needs work | The hand-off list for ben_project11#39 names ben_core_launch.py lines 79 and 88 only; lines 69, 73 (docstring) and 166 (comment) also name start_ben_sim.bash (finding 4). |
+| Principle alignment | Needs work | Test what breaks: the renamed join line (`ros2 pkg prefix marine_simulation`, `lib/marine_simulation/simulator_env.bash`) has no test, old or planned (finding 2). Behaviour preservation is otherwise well protected by running the unchanged tests before the rename. |
+| ADR compliance | Good | ADR-0013 only; no workspace infrastructure touched. |
+| ROS conventions | Needs work | marine_simulation runs ament_lint_common (copyright, flake8, pep257), which ben_project11's test file was never held to (finding 1). Install to lib/marine_simulation and `ros2 run` use are standard. |
+
+### Findings
+
+1. **[ROS conventions]** — The new `test/test_simulator_scripts.py` needs this package's BSD copyright header (as in `test/test_run_demo.py`) and the D213 docstring style `.agents/README.md` asks of new files; the source file has neither. marine_simulation's lint already fails on older launch files (`.agents/README.md` line 161), so step 6's "lint clean" should read "no lint failures in the new or changed files". Do not carry the old file's autouse `this_install_first` fixture: it reads the dropped `PREFIX`.
+2. **[Principle alignment: test what breaks]** — No test checks the join line the script prints, and step 4 changes it (package and file name). Add an assertion to the moved `runs_the_launch_on_cyclone` test that stdout carries `other shells join with: source "<prefix>/lib/marine_simulation/simulator_env.bash"` (the stub answers `pkg prefix` with `$STUB_DIR/prefix`). Step 4 also says the tests follow "the `ben_project11` strings in the stub": the stub has none; nothing to change there.
+3. **[Issue alignment]** — In this repository a bare `#35` or `#36` names an unh_marine_simulation issue. The stopgap paragraph (step 5 writes "(#35)", "(#36)") and the README must qualify them: ben_project11#35, ben_project11#36, as the old header does.
+4. **[Consequences]** — Extend the step 7 hand-off for ben_project11#39 with ben_core_launch.py lines 69 and 73 (the `rmw_warning` docstring) and 166 (comment), besides the warning text at 79 and 88 and the test assertions.
+5. **[Principle alignment]** — Given that the owner confirmed the current script works live, make the behaviour check explicit in the PR: a `diff` of `simulator.bash` against `git show origin/rolling:scripts/start_ben_sim.bash` (and the env file likewise) showing only the renames listed in step 4 and the header. Cheap, and it shows reviewers the code body is untouched.
+6. **[Open question, answered]** — Renaming `BEN_SIM_CYCLONEDDS_URI` is safe: it is script-local, not exported, and nothing in ben_project11 (launch, tests, README) or elsewhere under ~/project11/rolling reads it. The header comment that names it must follow.
+7. **[Verify]** — Run build.sh first with a counted `--parallel-workers N`; test.sh builds without a job count when there is no install directory, then pass `--packages-select marine_simulation` and a counted job flag to test.sh.
+
+### Summary
+
+A sound, minimal move plan whose order (unchanged tests first, then rename) protects the behaviour the owner confirmed live. The findings are small and can be handled during implementation: lint header for the new test file, a test for the renamed join line, qualified cross-repository references, and a fuller hand-off list.
+
+### Recommended Actions
+
+- [ ] Give test_simulator_scripts.py the package's copyright header and D213 docstrings; drop the `this_install_first` fixture; judge lint by the new and changed files.
+- [ ] Add a stdout assertion for the join line (`lib/marine_simulation/simulator_env.bash`).
+- [ ] Write ben_project11#35 / ben_project11#36 in the header and README, not bare numbers.
+- [ ] Add ben_core_launch.py lines 69, 73 and 166 to the ben_project11#39 hand-off.
+- [ ] Show, in the PR, the diff of each new script against its origin/rolling source, limited to the step 4 renames and the header.
+- [ ] Run build.sh before test.sh, both with counted job flags, test.sh with `--packages-select marine_simulation`.
