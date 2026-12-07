@@ -47,7 +47,8 @@ What is checked:
   CYCLONEDDS_URI, an inherited one replaced and named, and SUBNET with no
   static peers whatever was inherited; it prints the line other shells
   source to join; signals are forwarded to the launch (HUP as TERM) and its
-  status returned; a signal during the package checks ends the script (130,
+  status returned; the launch is exactly `ros2 launch marine_simulation
+  simulator_launch.py` with the script's arguments unchanged; a signal during the package checks ends the script (130,
   143, 129) with no launch; a signal held while the launch is being started
   is written to the marker file and forwarded by the held-signal line, and
   the job exits on the marker (130, 143) without running launch; INT is
@@ -223,6 +224,7 @@ case "$1" in
     fi
     echo "$STUB_DIR/prefix" ;;
   launch)
+    printf '%s\n' "$@" > "$STUB_DIR/launch_args"
     grep SigIgn /proc/self/status > "$STUB_DIR/launch_sigign"
     echo "rmw=$RMW_IMPLEMENTATION" > "$STUB_DIR/launch_env"
     echo "uri=$CYCLONEDDS_URI" >> "$STUB_DIR/launch_env"
@@ -259,13 +261,13 @@ def stub_environment(tmp_path, **extra):
     return environment
 
 
-def start_simulator(environment):
+def start_simulator(environment, args=()):
     # SIGINT and SIGQUIT at their defaults, whatever the test runner set.
     def defaults():
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         signal.signal(signal.SIGQUIT, signal.SIG_DFL)
     return subprocess.Popen(
-        ['bash', str(SCRIPTS_DIR / 'simulator.bash')],
+        ['bash', str(SCRIPTS_DIR / 'simulator.bash'), *args],
         env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, preexec_fn=defaults)
 
@@ -323,6 +325,17 @@ def test_simulator_sets_the_discovery_range(tmp_path, discovery_range, peers,
     lines = (tmp_path / 'launch_env').read_text().splitlines()
     assert lines[2:] == ['range=SUBNET', 'peers=unset']
     assert_discovery_named(stderr, discovery_range, peers, named_range, named_peers)
+
+
+@pytest.mark.parametrize('args', [[], ['use_sim_time:=true', 'name:=a b', '', '--debug']])
+def test_simulator_launches_simulator_launch_py_with_its_arguments(tmp_path, args):
+    # Exactly `ros2 launch marine_simulation simulator_launch.py "$@"`: the
+    # arguments unchanged, one per line (spaces and an empty one kept).
+    process = start_simulator(stub_environment(tmp_path), args)
+    stdout, stderr = process.communicate(timeout=30)
+    assert process.returncode == 0, stdout + stderr
+    recorded = (tmp_path / 'launch_args').read_text().split('\n')[:-1]
+    assert recorded == ['launch', 'marine_simulation', 'simulator_launch.py', *args]
 
 
 def test_simulator_returns_the_launch_status(tmp_path):
