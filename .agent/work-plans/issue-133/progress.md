@@ -195,3 +195,21 @@ Owner chose "Fix F1-F3, publish": address suggestions 1-3 of the round-1 Local R
 - `./build.sh --packages-select marine_simulation --parallel-workers 2`: 1 package finished
 - `./test.sh --packages-select marine_simulation --parallel-workers 2`: Summary: 1896 tests, 0 errors, 0 failures, 17 skipped (the first run caught an over-long docstring line from this pass, fixed in 36b0187)
 - Scripts' executable lines unchanged; not pushed.
+
+## Local Review (Pre-Push)
+**Status**: complete
+**When**: 2026-12-07 11:51 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Dispatch**: resumed (agent a5bb5af490cd97046, resume 1 of 3)
+**Verdict**: approved
+
+**Branch**: feature/issue-133 at `060b71d`
+**Base**: origin/rolling
+**Depth**: Standard (reason: whole-diff classification, fix round 2; 6 package files, new executable scripts and tests)
+**Must-fix**: 0 | **Suggestions**: 0
+**Round**: 2 | **Ship**: recommended — no must-fix findings; remaining suggestions can be applied or tracked
+
+Round-1 suggestions 1-3 are addressed. dbd0eec: the stub records the launch arguments, and a test asserts exactly `launch marine_simulation simulator_launch.py` plus the arguments unchanged (none; a space, an empty one, a flag). 0ca7e7a: the README scopes HUP and exit 2 to the script; through `ros2 run` only INT and TERM reach it (checked in ros2run/api: it handles SIGINT and SIGTERM only), and ros2 run fails first if marine_simulation is missing. 8cd13b8: `.agents/README.md` lists the scripts and the test. Neither script changed since round 1 (`git diff ee51936..HEAD -- marine_simulation/scripts` is empty). The test file passes directly (38 passed). Cross-model: gemini and codex complete. Their must-fix claims (no shebang in simulator_env.bash; a hung `ros2 pkg prefix` defers the trap) and suggestions (signals during `end()`; join-line quoting; signal-test cleanup) all concern the originals' executable code, which the owner deferred to one follow-up issue (round-1 suggestion 4), so they are not counted here. Gemini's CMake-regex point is moot: CMakeLists.txt has a single `install(PROGRAMS` block.
+
+### Findings
+- [ ] No issues found. LGTM.
