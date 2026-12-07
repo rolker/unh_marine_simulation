@@ -163,8 +163,8 @@ Equivalence check (the owner's key question): `diff` of `simulator.bash` against
 ### Findings
 - [x] (suggestion) No test checks the launch command line or `"$@"` forwarding (stub's `launch)` branch ignores its arguments); "same arguments" rests on the diff only — `marine_simulation/test/test_simulator_scripts.py:225`
 - [x] (suggestion) README's HUP-forwarding and exit-2 claims hold for the script, not the `ros2 run` entry (ros2 run forwards only INT/TERM and resolves the package first); scope the wording — `marine_simulation/README.md:19`
-- [ ] (suggestion) `.agents/README.md` scripts/test listing does not name simulator.bash, simulator_env.bash or test_simulator_scripts.py — `.agents/README.md:58`
-- [ ] (suggestion) Follow-up only, not this move (pre-existing in the originals, cross-model): simulator_env.bash has no shebang though installed executable; marker write is not atomic; a pending TERM can be downgraded by a later INT; join line interpolates the prefix unquoted-safe; signal tests lack process cleanup on failure — `marine_simulation/scripts/simulator.bash:141`
+- [x] (suggestion) `.agents/README.md` scripts/test listing does not name simulator.bash, simulator_env.bash or test_simulator_scripts.py — `.agents/README.md:58`
+- [x] (suggestion) Follow-up only, not this move (pre-existing in the originals, cross-model): simulator_env.bash has no shebang though installed executable; marker write is not atomic; a pending TERM can be downgraded by a later INT; join line interpolates the prefix unquoted-safe; signal tests lack process cleanup on failure — `marine_simulation/scripts/simulator.bash:141` (deferred: owner deferred at the checkpoint: carried-over weaknesses of the originals; the scripts' executable code stays unchanged in this move)
 
 ## Checkpoint
 **Status**: complete
