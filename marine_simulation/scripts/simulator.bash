@@ -31,7 +31,7 @@
 #   (ben_project11#36, rolker/s57_tools#70).
 # - Cyclone, loopback only, works: 30 of 30 bringups (ben_project11#35),
 #   10 of 10 line runs, every grid arriving (ben_project11#36).
-# Making it unnecessary is separate work (rolker/unh_marine_simulation#133).
+# Making it unnecessary is separate work.
 #
 # The configuration (SIM_CYCLONEDDS_URI):
 # - <NetworkInterface name="lo" multicast="true"/>: the sim is local to
