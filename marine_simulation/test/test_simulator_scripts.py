@@ -48,9 +48,10 @@ What is checked:
   static peers whatever was inherited; it prints the line other shells
   source to join; signals are forwarded to the launch (HUP as TERM) and its
   status returned; the launch is exactly `ros2 launch marine_simulation
-  simulator_launch.py` with the script's arguments unchanged; a signal during the package checks ends the script (130,
-  143, 129) with no launch; a signal held while the launch is being started
-  is written to the marker file and forwarded by the held-signal line, and
+  simulator_launch.py` with the script's arguments unchanged; a signal
+  during the package checks ends the script (130, 143, 129) with no launch;
+  a signal held while the launch is being started is written to the marker
+  file and forwarded by the held-signal line, and
   the job exits on the marker (130, 143) without running launch; INT is
   forwarded as TERM while the job is still the script's bash and as INT
   once it has exec'ed; the marker directory is gone after every exit; the
