@@ -175,3 +175,23 @@ Equivalence check (the owner's key question): `diff` of `simulator.bash` against
 **Decision**: address
 
 Owner chose "Fix F1-F3, publish": address suggestions 1-3 of the round-1 Local Review (Pre-Push) (a test of the launched command and argument pass-through; README wording that ros2 run forwards only INT/TERM and fails itself when marine_simulation is missing; list the new scripts and test in .agents/README.md). Suggestion 4 (carried-over weaknesses of the originals) is deferred to one follow-up issue, not fixed here, to keep the move unchanged.
+
+## Implementation
+**Status**: complete
+**When**: 2026-12-07 11:46 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+
+**Branch**: feature/issue-133 at `36b0187`
+**Addressed**: Local Review (Pre-Push) at `fe8eaaa` (2026-12-07 11:40 -05:00)
+**Commits**: dbd0eec, 0ca7e7a, 8cd13b8, 36b0187
+
+### Actions
+- [x] Test that the script launches exactly `ros2 launch marine_simulation simulator_launch.py` with its arguments unchanged (stub's `launch)` branch records its arguments; cases: none, and ones with a space, an empty one and a flag) — `marine_simulation/test/test_simulator_scripts.py` (dbd0eec; docstring rewrapped for flake8 in 36b0187)
+- [x] README scopes HUP forwarding and the exit-2 check to the script; through `ros2 run` only INT and TERM reach it and a missing marine_simulation fails in `ros2 run` first — `marine_simulation/README.md:19` (0ca7e7a)
+- [x] simulator.bash, simulator_env.bash and test_simulator_scripts.py listed — `.agents/README.md:58` (8cd13b8)
+- [x] Carried-over weaknesses of the originals — `marine_simulation/scripts/simulator.bash:141` (deferred: owner deferred at the checkpoint; the scripts' executable code stays unchanged in this move)
+
+### Checks
+- `./build.sh --packages-select marine_simulation --parallel-workers 2`: 1 package finished
+- `./test.sh --packages-select marine_simulation --parallel-workers 2`: Summary: 1896 tests, 0 errors, 0 failures, 17 skipped (the first run caught an over-long docstring line from this pass, fixed in 36b0187)
+- Scripts' executable lines unchanged; not pushed.
