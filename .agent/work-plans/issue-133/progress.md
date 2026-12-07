@@ -117,3 +117,13 @@ A sound, minimal move plan whose order (unchanged tests first, then rename) prot
 - [ ] Add ben_core_launch.py lines 69, 73 and 166 to the ben_project11#39 hand-off.
 - [ ] Show, in the PR, the diff of each new script against its origin/rolling source, limited to the step 4 renames and the header.
 - [ ] Run build.sh before test.sh, both with counted job flags, test.sh with `--packages-select marine_simulation`.
+
+## Checkpoint
+**Status**: complete
+**When**: 2026-12-07 11:28 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Decided-by**: owner
+**After**: plan
+**Decision**: proceed
+
+Owner chose "Approve, implement": the plan at 8419f4c with the Plan Review's F1-F7 folded in during implementation (lint on new/changed files only, a join-line test, ben_project11#35/#36 references, ben_core_launch.py lines 69/73/166 to ben_project11#39, a script diff in the PR, the SIM_CYCLONEDDS_URI rename, build before test with counted jobs).
