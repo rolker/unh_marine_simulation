@@ -259,3 +259,26 @@ Codex raised 3 findings (2 as must-fix). All three are in executable lines carri
 - [ ] (suggestion) Inherited: a caller that starts `ros2 run` in the background from a non-interactive shell leaves SIGINT ignored on entry, so bash cannot trap INT and an INT to `ros2 run` leaves the sim running; tests reset SIGINT first. Not yet listed in #135 — `marine_simulation/scripts/simulator.bash:148`
 - [ ] (suggestion) Inherited, already in #135: printed join line puts the resolved prefix unescaped inside double quotes (use printf %q) — `marine_simulation/scripts/simulator.bash:189`
 - [ ] (suggestion) Inherited: recovery wait treats any 127 as "status unavailable", so a launch that really exits 127 during a signal is reported with the signal status. Not yet listed in #135 — `marine_simulation/scripts/simulator.bash:225`
+
+## Integrated Review
+**Status**: complete
+**When**: 2026-12-07 11:55 -05:00
+**By**: Claude Code Agent (claude-opus-5-5)
+**Dispatch**: resumed (agent ae39e6089b312e75e, resume 1 of 3)
+**Reviews-read**: none
+
+**PR**: #134 at `efeea95` (GitHub head `fa52b00`; the local commits since are progress.md only, not pushed)
+**Sources**: 3 (Local Review @ `fa52b00` cold read, codex (covers `efeea95` via bookkeeping); cold-read reviewer's own note on the PR's new text; CI rollup); no human or Copilot review on the PR, no conversation comments
+**Cross-source confirmations**: 0
+**CI**: pending
+
+Round 2. Builds on the Integrated Review at `fa52b00` (round 1 closed, nothing open). The cold read's three codex suggestions are all in executable lines carried over unchanged from start_ben_sim.bash and are tracked on rolker/unh_marine_simulation#135 (the join-line quoting in its body; SIGINT-ignored-on-entry and the 127 status in issuecomment-7489451153), so they are deferred, not open work here. CI on `fa52b00` (run 47871737199): build-and-test (jazzy) and build-and-test (rolling) both pending; ci_wait is `never`, recorded as read.
+
+### Findings
+- [ ] (suggestion, cold-read reviewer) Header comment in the PR's own new text points at this move as the future work: "Making it unnecessary is separate work (rolker/unh_marine_simulation#133)", but #133 is the issue this PR closes; point it at the right follow-up (or drop the reference). Small comment fix, owner decides — `marine_simulation/scripts/simulator.bash:34`
+- [x] (suggestion, Local Review @ `fa52b00` codex) SIGINT ignored on entry when started in the background from a non-interactive shell, so INT to `ros2 run` leaves the sim running — `marine_simulation/scripts/simulator.bash:148` (deferred: carried over unchanged; tracked on rolker/unh_marine_simulation#135 comment 7489451153)
+- [x] (suggestion, Local Review @ `fa52b00` codex) Printed join line puts the resolved prefix unescaped inside double quotes — `marine_simulation/scripts/simulator.bash:189` (deferred: carried over unchanged; tracked in rolker/unh_marine_simulation#135 body)
+- [x] (suggestion, Local Review @ `fa52b00` codex) Recovery wait treats any 127 as "status unavailable", so a real 127 exit during a signal is reported with the signal status — `marine_simulation/scripts/simulator.bash:225` (deferred: carried over unchanged; tracked on rolker/unh_marine_simulation#135 comment 7489451153)
+
+### False positives
+None.
